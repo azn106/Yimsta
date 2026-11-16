@@ -1,0 +1,8 @@
+{
+  "name": "Yimsta",
+  "description": "A lightweight, self-hosted karaoke media server for managing local audio, instrumental tracks, and synchronized lyrics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

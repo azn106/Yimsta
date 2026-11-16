@@ -1,0 +1,43 @@
+services:
+  yimly:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: yimly:latest
+    container_name: yimly
+    restart: unless-stopped
+    expose:
+      - "3000"
+    networks:
+      cloudflared_bridge:
+        aliases:
+          - yimly
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - JWT_SECRET=${JWT_SECRET:?Set a unique JWT_SECRET in .env before starting Yimly}
+      - DATA_DIR=/app/data
+      - WATCH_POLL_INTERVAL_MS=${WATCH_POLL_INTERVAL_MS:-3000}
+      - FANART_TV_API_KEY=${FANART_TV_API_KEY:-}
+    volumes:
+      # Persistent SQLite database and configuration (never wiped on rebuild)
+      - ${DATA_PATH:-./data}:/app/data
+      # Host media directory for MP3/LRC files
+      - ${MEDIA_PATH:-./media}:/media
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+networks:
+  cloudflared_bridge:
+    external: true

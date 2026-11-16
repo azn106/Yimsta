@@ -1,0 +1,386 @@
+@import "tailwindcss";
+
+@font-face{font-family:'LTKaraoke';src:url('./components/font/LTKaraoke-Light.ttf') format('truetype');font-weight:300;font-style:normal;font-display:swap}
+@font-face{font-family:'LTKaraoke';src:url('./components/font/LTKaraoke-Regular.ttf') format('truetype');font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:'LTKaraoke';src:url('./components/font/LTKaraoke-Medium.ttf') format('truetype');font-weight:500;font-style:normal;font-display:swap}
+@font-face{font-family:'LTKaraoke';src:url('./components/font/LTKaraoke-SemiBold.ttf') format('truetype');font-weight:600;font-style:normal;font-display:swap}
+@font-face{font-family:'LTKaraoke';src:url('./components/font/LTKaraoke-Bold.ttf') format('truetype');font-weight:700;font-style:normal;font-display:swap}
+@font-face{font-family:'Dongle';src:url('./components/font/Dongle-Light.ttf') format('truetype');font-weight:300;font-style:normal;font-display:swap}
+@font-face{font-family:'Dongle';src:url('./components/font/Dongle-Regular.ttf') format('truetype');font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:'Dongle';src:url('./components/font/Dongle-Bold.ttf') format('truetype');font-weight:700;font-style:normal;font-display:swap}
+@font-face{font-family:'Lobster';src:url('./components/font/Lobster.ttf') format('truetype');font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:'Super Sale';src:url('./components/font/Super Sale.otf') format('opentype');font-weight:400;font-style:normal;font-display:swap}
+
+:root {
+  --accent: #F472B6;
+  --accent-hover: #DB2777;
+  --accent-glow: rgba(244, 114, 182, 0.25);
+  --bg-main: #0a0b10;
+  --bg-surface: #12131c;
+  --bg-card: #181926;
+  --bg-elevated: #222436;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+}
+
+html, body {
+  background-color: #0a0b10;
+  color: #f3f4f6;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  overflow-x: hidden;
+}
+
+/* Inertia touch scrolling on iOS */
+.overflow-y-auto, .overflow-x-auto, .overflow-auto, aside, main, .scrollable {
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Viewport height fix for mobile Safari */
+.min-h-screen {
+  min-height: 100vh;
+  min-height: calc(var(--vh, 1vh) * 100);
+  min-height: 100dvh;
+}
+
+.h-screen {
+  height: 100vh;
+  height: calc(var(--vh, 1vh) * 100);
+  height: 100dvh;
+}
+
+/* Flex gap fallback for iOS 12 Safari when no-flex-gap is present */
+.no-flex-gap .flex:not(.flex-col) > * + *,
+.no-flex-gap .inline-flex:not(.flex-col) > * + * {
+  margin-left: var(--flex-gap, 0.5rem);
+}
+
+.no-flex-gap .flex.flex-col > * + *,
+.no-flex-gap .inline-flex.flex-col > * + * {
+  margin-top: var(--flex-gap, 0.5rem);
+}
+
+.no-flex-gap .gap-1 { --flex-gap: 0.25rem; }
+.no-flex-gap .gap-1\.5 { --flex-gap: 0.375rem; }
+.no-flex-gap .gap-2 { --flex-gap: 0.5rem; }
+.no-flex-gap .gap-2\.5 { --flex-gap: 0.625rem; }
+.no-flex-gap .gap-3 { --flex-gap: 0.75rem; }
+.no-flex-gap .gap-4 { --flex-gap: 1rem; }
+.no-flex-gap .gap-5 { --flex-gap: 1.25rem; }
+.no-flex-gap .gap-6 { --flex-gap: 1.5rem; }
+.no-flex-gap .gap-8 { --flex-gap: 2rem; }
+
+/* Backdrop-filter fallback for older WebKit without backdrop-filter */
+@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .backdrop-blur-xl, .backdrop-blur-lg, .backdrop-blur-md, .backdrop-blur-sm {
+    background-color: rgba(18, 19, 28, 0.96) !important;
+  }
+}
+
+/* Custom sleek scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(244, 114, 182, 0.4);
+}
+
+/* Fallback immersive view for legacy browsers (iOS 10 Safari) lacking native Element Fullscreen API */
+.ios-fullscreen-fallback {
+  position: fixed !important;
+  top: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  z-index: 99999 !important;
+  overflow: hidden !important;
+}
+
+
+
+/* Shared artwork and surface rules keep the Jukebox, player and catalog views cohesive. */
+.yk-artwork-image {
+  display: block;
+  object-fit: cover;
+  object-position: center;
+  background-color: var(--bg-elevated);
+}
+
+
+:where(button, a, input, select, textarea):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* TV remote focus should feel like pointer hover, not a focus border.
+   The navigation layer applies .yk-tv-focused to the active target. */
+#room-session-root .yk-tv-focused {
+  outline: none !important;
+  outline-offset: 0 !important;
+  box-shadow: none !important;
+  filter: brightness(1.18);
+  transform: scale(1.025);
+  transition: filter 140ms ease, transform 140ms ease, background-color 140ms ease, color 140ms ease;
+  position: relative;
+  z-index: 1;
+}
+
+#room-session-root .yk-kb-key.yk-tv-focused {
+  background-color: #F472B6 !important;
+  border-color: #fbcfe8 !important;
+  color: #ffffff !important;
+  box-shadow: 0 0 12px rgba(244, 114, 182, 0.55) !important;
+  transform: scale(1.07);
+  z-index: 2;
+}
+
+#room-session-root .yk-kb-key-primary.yk-tv-focused {
+  background-color: #DB2777 !important;
+  border-color: #ffffff !important;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.9), 0 0 14px rgba(244, 114, 182, 0.65) !important;
+}
+
+/* Responsive Layout System: Default mobile / narrow-device styles (mobile-first) */
+.yk-desktop-layout {
+  display: flex;
+  flex-direction: column;
+}
+
+.yk-desktop-sidebar {
+  display: none;
+}
+
+.yk-mobile-header {
+  display: flex;
+}
+
+.yk-main-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+}
+
+/* Desktop and Landscape TV layout:
+   1. Standard desktop / laptop viewports (min-width: 900px and min-height: 500px)
+   2. TV and tablet landscape viewports (orientation: landscape, min-width: 800px, min-height: 480px)
+   Narrow landscape phones (height < 480px or width < 800px) preserve the mobile layout.
+*/
+@media (min-width: 900px) and (min-height: 500px),
+       (orientation: landscape) and (min-width: 800px) and (min-height: 480px) {
+  .yk-desktop-layout {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-columns: 230px minmax(0, 1fr);
+  }
+
+  .yk-desktop-sidebar {
+    display: flex;
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .yk-mobile-header,
+  .yk-mobile-drawer {
+    display: none !important;
+    pointer-events: none;
+    visibility: hidden;
+  }
+
+  .yk-main-content {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .yk-right-panel {
+    grid-column: 3;
+    grid-row: 1;
+  }
+}
+
+/* Wide desktop breakpoint: 3-column layout when right Now Playing panel is active */
+@media (min-width: 1280px) {
+  .yk-desktop-layout.yk-has-right-panel {
+    grid-template-columns: 230px minmax(0, 1fr) 346px;
+  }
+}
+
+
+/* TV fallback: use the physical landscape display when its CSS viewport is reported too small. */
+.yk-desktop-layout.yk-tv-landscape {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: 230px minmax(0, 1fr);
+}
+
+.yk-desktop-layout.yk-tv-landscape.yk-has-right-panel {
+  grid-template-columns: 230px minmax(0, 1fr) 346px;
+}
+
+.yk-desktop-layout.yk-tv-landscape .yk-desktop-sidebar {
+  display: flex;
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.yk-desktop-layout.yk-tv-landscape .yk-mobile-header,
+.yk-desktop-layout.yk-tv-landscape .yk-mobile-drawer {
+  display: none !important;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.yk-desktop-layout.yk-tv-landscape .yk-main-content {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+/* Horizontal Library rails: static artwork with native swipe/scroll. */
+.yk-horizontal-rail {
+  scroll-behavior: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: none;
+}
+.yk-horizontal-rail::-webkit-scrollbar { display: none; }
+
+/* Now Playing: the image breathes while a conic-gradient border sweeps clockwise. */
+.yk-audio-reactive-border {
+  border-style: solid;
+  background-origin: border-box;
+  background-clip: border-box;
+}
+
+/* Now Playing: only the artwork image breathes; transient hits animate its frame. */
+@keyframes yk-artwork-image-breathe {
+  0%, 100% { transform: scale(1.005); }
+  50% { transform: scale(calc(1.005 + var(--yk-breathe-depth, 0.035))); }
+}
+
+.yk-artwork-image-breathe {
+  transform-origin: center center;
+  animation: yk-artwork-image-breathe 4.6s ease-in-out infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yk-artwork-image-breathe {
+    animation: none !important;
+    transform: none !important;
+  }
+}
+
+/* Inline Equalizer indicator for current playing song */
+@keyframes yk-eq-1 {
+  0%, 100% { transform: scaleY(0.25); }
+  50% { transform: scaleY(0.9); }
+}
+
+@keyframes yk-eq-2 {
+  0%, 100% { transform: scaleY(0.65); }
+  50% { transform: scaleY(0.2); }
+}
+
+@keyframes yk-eq-3 {
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
+}
+
+@keyframes yk-eq-4 {
+  0%, 100% { transform: scaleY(0.85); }
+  50% { transform: scaleY(0.3); }
+}
+
+@keyframes yk-eq-5 {
+  0%, 100% { transform: scaleY(0.2); }
+  50% { transform: scaleY(0.85); }
+}
+
+.yk-eq-bar {
+  display: block;
+  transition: transform 0.2s ease;
+}
+
+.yk-eq-playing .yk-eq-bar-1 { animation: yk-eq-1 0.68s ease-in-out infinite alternate; }
+.yk-eq-playing .yk-eq-bar-2 { animation: yk-eq-2 0.82s ease-in-out infinite alternate; }
+.yk-eq-playing .yk-eq-bar-3 { animation: yk-eq-3 0.54s ease-in-out infinite alternate; }
+.yk-eq-playing .yk-eq-bar-4 { animation: yk-eq-4 0.76s ease-in-out infinite alternate; }
+.yk-eq-playing .yk-eq-bar-5 { animation: yk-eq-5 0.62s ease-in-out infinite alternate; }
+
+.yk-eq-paused .yk-eq-bar {
+  animation: none !important;
+}
+
+.yk-eq-paused .yk-eq-bar-1 { transform: scaleY(0.3); }
+.yk-eq-paused .yk-eq-bar-2 { transform: scaleY(0.55); }
+.yk-eq-paused .yk-eq-bar-3 { transform: scaleY(0.75); }
+.yk-eq-paused .yk-eq-bar-4 { transform: scaleY(0.45); }
+.yk-eq-paused .yk-eq-bar-5 { transform: scaleY(0.25); }
+
+@media (prefers-reduced-motion: reduce) {
+  .yk-eq-playing .yk-eq-bar {
+    animation: none !important;
+    transform: scaleY(0.6) !important;
+  }
+}
+
+/* Touch-first controls: keep navigation targets comfortable on phones, tablets,
+   and touchscreen desktops without enlarging every compact player button. */
+@media (pointer: coarse) {
+  .yk-mobile-header > button,
+  .yk-mobile-drawer button,
+  .yk-desktop-sidebar nav a,
+  .yk-desktop-sidebar nav button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+/* Short landscape viewports have limited vertical room (especially phones).
+   Keep the mobile header compact; layout selection remains based on the live
+   viewport rather than a guessed device category. */
+@media (orientation: landscape) and (max-height: 500px) and (max-width: 900px) {
+  .yk-mobile-header {
+    padding-block: 0.375rem;
+  }
+
+  .yk-mobile-header > button {
+    min-height: 40px;
+  }
+
+  .yk-mobile-drawer > div:last-child {
+    padding-block: 0.75rem;
+  }
+}
+
+/* In short landscape viewports, constrain square artwork by available height as
+   well as width so the transport controls and queue remain reachable. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .yk-now-playing-artwork-size {
+    width: min(28vw, 34dvh, 220px);
+    height: min(28vw, 34dvh, 220px);
+    min-width: 96px;
+    min-height: 96px;
+    max-width: 220px;
+    max-height: 220px;
+  }
+}
+
