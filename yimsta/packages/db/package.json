@@ -1,0 +1,29 @@
+{
+  "name": "@yimsta/db",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "migrate": "tsx src/migrate.ts",
+    "import-sqlite": "tsx src/sqlite-importer.ts"
+  },
+  "dependencies": {
+    "@yimsta/config": "workspace:*",
+    "@yimsta/contracts": "workspace:*",
+    "drizzle-orm": "^0.41.0",
+    "pg": "^8.15.6"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.11.13",
+    "drizzle-kit": "^0.30.6"
+  }
+}

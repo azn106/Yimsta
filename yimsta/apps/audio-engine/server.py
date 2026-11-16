@@ -1,0 +1,162 @@
+from __future__ import annotations
+
+import json
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Any, Optional
+
+from demucs_runner import CudaUnavailableError, RUNNER_SINGLETON
+from transcoder import TranscodeError, transcode_to_320k_mp3
+
+
+def handle_health(runner: Any = RUNNER_SINGLETON) -> tuple[int, dict[str, Any]]:
+    caps = runner.get_capabilities()
+    return 200, {"status": "ok", "engine": "yimsta-audio-engine", **caps}
+
+
+def handle_transcode(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    try:
+        res = transcode_to_320k_mp3(
+            body["input_path"],
+            body["output_path"],
+            title=body.get("title"),
+            artist=body.get("artist"),
+            album=body.get("album"),
+            artwork_path=body.get("artwork_path"),
+            bitrate=body.get("bitrate", "320k"),
+        )
+        return 200, {
+            "ok": True,
+            "output_path": body["output_path"],
+            "duration_seconds": res.duration_seconds,
+            "byte_size": res.byte_size,
+        }
+    except (KeyError, TranscodeError) as exc:
+        return 400, {"ok": False, "error": str(exc)}
+
+
+def handle_separate(body: dict[str, Any], runner: Any = RUNNER_SINGLETON) -> tuple[int, dict[str, Any]]:
+    try:
+        res = runner.separate_to_instrumental_mp3(
+            body["input_path"],
+            body["output_instrumental_path"],
+            output_vocal_path=body.get("output_vocal_path"),
+            title=body.get("title"),
+            artist=body.get("artist"),
+            album=body.get("album"),
+            artwork_path=body.get("artwork_path"),
+        )
+        return 200, {
+            "ok": True,
+            "instrumental_mp3_path": res.instrumental_mp3_path,
+            "vocal_mp3_path": res.vocal_mp3_path,
+            "device": res.device,
+            "duration_seconds": res.verification.duration_seconds,
+            "byte_size": res.verification.byte_size,
+        }
+    except CudaUnavailableError as exc:
+        return 503, {"ok": False, "code": "CUDA_UNAVAILABLE", "error": str(exc)}
+    except Exception as exc:
+        return 500, {"ok": False, "error": str(exc)}
+
+
+class FallbackHttpHandler(BaseHTTPRequestHandler):
+    def _send(self, code: int, payload: dict[str, Any]) -> None:
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self) -> None:
+        if self.path.split("?")[0] == "/health":
+            code, payload = handle_health()
+            self._send(code, payload)
+            return
+        self._send(404, {"error": "Not found"})
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except Exception:
+            self._send(400, {"error": "Invalid JSON body"})
+            return
+
+        path = self.path.split("?")[0]
+        if path == "/transcode":
+            code, payload = handle_transcode(body)
+        elif path == "/separate":
+            code, payload = handle_separate(body)
+        else:
+            code, payload = 404, {"error": "Not found"}
+        self._send(code, payload)
+
+
+def create_app():
+    try:
+        from fastapi import FastAPI, Response
+        from pydantic import BaseModel
+
+        app = FastAPI(title="Yimsta Audio Engine", version="1.0.0")
+
+        class TranscodeReq(BaseModel):
+            input_path: str
+            output_path: str
+            title: Optional[str] = None
+            artist: Optional[str] = None
+            album: Optional[str] = None
+            artwork_path: Optional[str] = None
+            bitrate: str = "320k"
+
+        class SeparateReq(BaseModel):
+            input_path: str
+            output_instrumental_path: str
+            output_vocal_path: Optional[str] = None
+            title: Optional[str] = None
+            artist: Optional[str] = None
+            album: Optional[str] = None
+            artwork_path: Optional[str] = None
+
+        @app.get("/health")
+        def health():
+            _, payload = handle_health()
+            return payload
+
+        @app.post("/transcode")
+        def transcode(req: TranscodeReq, response: Response):
+            code, payload = handle_transcode(req.model_dump())
+            response.status_code = code
+            return payload
+
+        @app.post("/separate")
+        def separate(req: SeparateReq, response: Response):
+            code, payload = handle_separate(req.model_dump())
+            response.status_code = code
+            return payload
+
+        return app
+    except ImportError:
+        return None
+
+
+app = create_app()
+
+
+def main() -> None:
+    port = int(os.environ.get("AUDIO_ENGINE_PORT", "8090"))
+    host = os.environ.get("AUDIO_ENGINE_HOST", "0.0.0.0")
+    if app is not None:
+        import uvicorn  # type: ignore
+
+        uvicorn.run(app, host=host, port=port)
+    else:
+        server = HTTPServer((host, port), FallbackHttpHandler)
+        print(f"Yimsta audio engine stdlib fallback listening on {host}:{port}")
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

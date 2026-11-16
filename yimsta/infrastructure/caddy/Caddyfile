@@ -1,0 +1,28 @@
+# Default LAN HTTP entrypoint for Smart TVs & mobile phones without self-signed cert warnings.
+# For HTTPS deployments with a custom domain or internal CA, see the commented TLS block below.
+:80 {
+  encode gzip zstd
+
+  @api path /api/* /socket.io/*
+  handle @api {
+    reverse_proxy api:3001
+  }
+
+  handle {
+    reverse_proxy web:8080 {
+      @spa status 404
+      handle_response @spa {
+        rewrite * /index.html
+        reverse_proxy web:8080
+      }
+    }
+  }
+}
+
+# Example HTTPS configuration:
+# karaoke.example.com {
+#   encode gzip zstd
+#   reverse_proxy /api/* api:3001
+#   reverse_proxy /socket.io/* api:3001
+#   reverse_proxy web:8080
+# }

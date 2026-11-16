@@ -1,0 +1,131 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-yimsta}
+      POSTGRES_USER: ${POSTGRES_USER:-yimsta}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-yimsta_dev_password}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infrastructure/database/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-yimsta} -d ${POSTGRES_DB:-yimsta}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  audio-engine:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/audio-engine.Dockerfile
+    restart: unless-stopped
+    environment:
+      AUDIO_ENGINE_PORT: "8000"
+      REQUIRE_CUDA: ${REQUIRE_CUDA:-true}
+      FFMPEG_BIN: ffmpeg
+      DEMUCS_MODEL: ${DEMUCS_MODEL:-htdemucs}
+      YIMSTA_DATA_DIR: /data
+    volumes:
+      - yimsta_storage:/data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health').read()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/api.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: "3001"
+      DATABASE_URL: postgres://${POSTGRES_USER:-yimsta}:${POSTGRES_PASSWORD:-yimsta_dev_password}@postgres:5432/${POSTGRES_DB:-yimsta}
+      REDIS_URL: redis://redis:6379
+      AUDIO_ENGINE_URL: http://audio-engine:8000
+      YIMSTA_DATA_DIR: /data
+      JWT_SECRET: ${JWT_SECRET}
+      GUEST_JWT_SECRET: ${GUEST_JWT_SECRET}
+      COOKIE_SECURE: ${COOKIE_SECURE:-auto}
+    volumes:
+      - yimsta_storage:/data
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://localhost:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  worker:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/worker.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      audio-engine:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER:-yimsta}:${POSTGRES_PASSWORD:-yimsta_dev_password}@postgres:5432/${POSTGRES_DB:-yimsta}
+      REDIS_URL: redis://redis:6379
+      AUDIO_ENGINE_URL: http://audio-engine:8000
+      YIMSTA_DATA_DIR: /data
+      WORKER_DOWNLOAD_CONCURRENCY: ${WORKER_DOWNLOAD_CONCURRENCY:-2}
+    volumes:
+      - yimsta_storage:/data
+
+  web:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/web.Dockerfile
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+      - web
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./infrastructure/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pgdata:
+  redisdata:
+  yimsta_storage:
+  caddy_data:
+  caddy_config:

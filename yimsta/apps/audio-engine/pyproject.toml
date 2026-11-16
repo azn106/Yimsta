@@ -1,0 +1,16 @@
+[project]
+name = "yimsta-audio-engine"
+version = "1.0.0"
+description = "Yimsta CUDA PyTorch Demucs stem separation & FFmpeg MP3 audio engine"
+requires-python = ">=3.10"
+dependencies = [
+  "fastapi>=0.115.0",
+  "uvicorn>=0.34.0",
+  "pydantic>=2.10.0",
+  "torch>=2.4.0",
+  "torchaudio>=2.4.0",
+  "demucs>=4.0.1",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

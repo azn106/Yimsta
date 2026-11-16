@@ -1,0 +1,14 @@
+node_modules/
+dist/
+build/
+.turbo/
+.env
+.env.local
+storage/
+storage-preview/
+*.log
+playwright-report/
+test-results/
+coverage/
+__pycache__/
+*.pyc

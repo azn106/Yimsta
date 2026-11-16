@@ -1,0 +1,74 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { YimstaLogger } from '@yimsta/config';
+import { CatalogService, SUPPORTED_AUDIO_EXTENSIONS } from '@yimsta/domain';
+
+/**
+ * Hybrid fs.watch + periodic reconciliation scanner for media libraries.
+ */
+export class LibraryWatcher {
+  private readonly watchers = new Map<number, fs.FSWatcher>();
+  private pollTimer: NodeJS.Timeout | null = null;
+  private readonly pendingDirs = new Set<number>();
+
+  constructor(
+    private readonly catalog: CatalogService,
+    private readonly logger: YimstaLogger,
+    private readonly pollIntervalMs = 60_000,
+  ) {}
+
+  start(libraryListProvider: () => Promise<Array<{ id: number; path: string }>>): void {
+    const syncWatchers = async () => {
+      const libs = await libraryListProvider();
+      for (const lib of libs) {
+        if (!this.watchers.has(lib.id) && fs.existsSync(lib.path)) {
+          try {
+            const watcher = fs.watch(lib.path, { recursive: true }, (_ev, filename) => {
+              if (!filename) return;
+              const ext = path.extname(filename).toLowerCase();
+              const lower = filename.toLowerCase();
+              if (
+                SUPPORTED_AUDIO_EXTENSIONS.has(ext) ||
+                lower.endsWith('.lrc') ||
+                lower.endsWith('.elrc.lrc')
+              ) {
+                this.pendingDirs.add(lib.id);
+              }
+            });
+            this.watchers.set(lib.id, watcher);
+          } catch (err) {
+            this.logger.warn({ libraryId: lib.id, err }, 'Failed recursive fs.watch; relying on periodic poll');
+          }
+        }
+      }
+    };
+
+    void syncWatchers();
+    this.pollTimer = setInterval(async () => {
+      try {
+        await syncWatchers();
+        const libs = await libraryListProvider();
+        for (const lib of libs) {
+          if (this.pendingDirs.delete(lib.id) || true) {
+            await this.catalog.scanLibrary(lib.id);
+          }
+        }
+      } catch (err) {
+        this.logger.warn({ err }, 'Periodic library scan tick failed');
+      }
+    }, this.pollIntervalMs);
+  }
+
+  stop(): void {
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    for (const w of this.watchers.values()) {
+      try {
+        w.close();
+      } catch {}
+    }
+    this.watchers.clear();
+  }
+}

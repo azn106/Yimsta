@@ -16,9 +16,12 @@
     "allowJs": true,
     "jsx": "react-jsx",
     "paths": {
-      "@/*": [
-        "./*"
-      ]
+      "@/*": ["./*"],
+      "@yimsta/config": ["./yimsta/packages/config/src/index.ts"],
+      "@yimsta/shared": ["./yimsta/packages/shared/src/index.ts"],
+      "@yimsta/contracts": ["./yimsta/packages/contracts/src/index.ts"],
+      "@yimsta/db": ["./yimsta/packages/db/src/index.ts"],
+      "@yimsta/domain": ["./yimsta/packages/domain/src/index.ts"]
     },
     "allowImportingTsExtensions": true,
     "noEmit": true

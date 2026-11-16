@@ -1,0 +1,108 @@
+import type { Request } from 'express';
+import type { GuestJwtClaims, UserJwtClaims } from '@yimsta/contracts';
+import { DomainAuthError } from '@yimsta/domain';
+import type { YimstaContext } from './yimsta-context.js';
+
+export type AuthenticatedActor =
+  | { kind: 'user'; claims: UserJwtClaims }
+  | { kind: 'guest'; claims: GuestJwtClaims };
+
+export function extractBearerOrCookieToken(req: Request, cookieName = 'yimsta_token'): string | null {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token) return token;
+  }
+  const xGuest = req.headers['x-guest-token'];
+  if (typeof xGuest === 'string' && xGuest.trim()) {
+    return xGuest.trim();
+  }
+  const cookies = (req as Request & { cookies?: Record<string, string> }).cookies;
+  if (cookies?.[cookieName]) {
+    return cookies[cookieName];
+  }
+  if (typeof req.query?.token === 'string' && req.query.token.trim()) {
+    return req.query.token.trim();
+  }
+  return null;
+}
+
+export function extractGuestToken(req: Request): string | null {
+  const xGuest = req.headers['x-guest-token'];
+  if (typeof xGuest === 'string' && xGuest.trim()) {
+    return xGuest.trim();
+  }
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token) return token;
+  }
+  const cookies = (req as Request & { cookies?: Record<string, string> }).cookies;
+  if (cookies?.yimsta_guest_token) {
+    return cookies.yimsta_guest_token;
+  }
+  if (typeof req.query?.guestToken === 'string' && req.query.guestToken.trim()) {
+    return req.query.guestToken.trim();
+  }
+  return null;
+}
+
+export async function requireUser(ctx: YimstaContext, req: Request): Promise<UserJwtClaims> {
+  const token = extractBearerOrCookieToken(req, 'yimsta_token');
+  if (!token) {
+    throw new DomainAuthError(401, 'UNAUTHORIZED', 'Authentication required');
+  }
+  const claims = ctx.authService.verifyUserToken(token);
+  const user = await ctx.usersRepo.findById(claims.sub);
+  if (!user) {
+    throw new DomainAuthError(401, 'USER_NOT_FOUND', 'User account no longer exists');
+  }
+  return claims;
+}
+
+export async function requireAdmin(ctx: YimstaContext, req: Request): Promise<UserJwtClaims> {
+  const claims = await requireUser(ctx, req);
+  if (claims.role !== 'admin') {
+    throw new DomainAuthError(403, 'FORBIDDEN_ADMIN_ONLY', 'Administrator role required');
+  }
+  return claims;
+}
+
+export async function tryOptionalUser(ctx: YimstaContext, req: Request): Promise<UserJwtClaims | null> {
+  const token = extractBearerOrCookieToken(req, 'yimsta_token');
+  if (!token) return null;
+  try {
+    return ctx.authService.verifyUserToken(token);
+  } catch {
+    return null;
+  }
+}
+
+export async function requireUserOrBoundGuest(
+  ctx: YimstaContext,
+  req: Request,
+  sessionId: string,
+): Promise<AuthenticatedActor> {
+  const userToken = extractBearerOrCookieToken(req, 'yimsta_token');
+  if (userToken) {
+    try {
+      const claims = ctx.authService.verifyUserToken(userToken);
+      return { kind: 'user', claims };
+    } catch {
+      // May be a guest token passed via Authorization: Bearer
+    }
+  }
+
+  const guestToken = extractGuestToken(req);
+  if (!guestToken) {
+    throw new DomainAuthError(
+      401,
+      'GUEST_OR_USER_REQUIRED',
+      'Signed guestJwt or authenticated user token required',
+    );
+  }
+
+  const claims = ctx.authService.verifyGuestToken(guestToken, sessionId);
+  await ctx.sessionCoordinator.assertValidGuestController(sessionId, claims.controllerId);
+  return { kind: 'guest', claims };
+}

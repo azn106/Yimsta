@@ -1,0 +1,422 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
+import path from 'node:path';
+import * as mm from 'music-metadata';
+import {
+  formatArtistDisplay,
+  matchSong,
+  parseArtists,
+  isLrcContentValid,
+} from '@yimsta/shared';
+import type {
+  SongDto,
+  SongFilterQuery,
+} from '@yimsta/contracts';
+import type {
+  AlbumRecord,
+  ArtistRecord,
+  LibraryRecord,
+  LyricRecord,
+  PlaylistRecord,
+  SongRecord,
+} from '@yimsta/db';
+
+export const SUPPORTED_AUDIO_EXTENSIONS = new Set([
+  '.mp3',
+  '.flac',
+  '.m4a',
+  '.mp4',
+  '.aac',
+  '.ogg',
+  '.oga',
+  '.opus',
+  '.wav',
+  '.wave',
+  '.wma',
+  '.aiff',
+  '.aif',
+  '.webm',
+]);
+
+export function cleanSongTitle(rawTitle: string): string {
+  if (!rawTitle) return '';
+  let title = rawTitle.trim();
+  title = title.replace(
+    /\s*[\(\[\{]\s*(?:official\s+)?(?:instrumental|inst\.?|karaoke|backing\s+version|backing\s+track|backing|vocals?|vocal|acapella|acappella)\s*(?:version|track)?\s*[\)\]\}]\s*$/gi,
+    '',
+  );
+  title = title.replace(
+    /\s*-\s*(?:official\s+)?(?:instrumental|inst\.?|karaoke|backing\s+version|backing\s+track|backing|vocals?|vocal|acapella|acappella)\s*(?:version|track)?\s*$/gi,
+    '',
+  );
+  title = title.replace(/\s*\((instrumental|karaoke|vocals|backing version|backing)\)\s*/gi, '');
+  return title.trim() || rawTitle.trim();
+}
+
+export function normalizeSongTitle(title: string): string {
+  return cleanSongTitle(title).toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+export function detectAudioVariant(
+  baseName: string,
+  title?: string,
+): 'original' | 'instrumental' | 'vocal' {
+  const lowerBase = baseName.toLowerCase();
+  const lowerTitle = (title || '').toLowerCase();
+  const isInst = (t: string) =>
+    /\b(instrumental|karaoke|backing)\b/i.test(t) ||
+    /[\(\[\{_\-\s](inst|inst\.)[\)\]\}_\-\s]/i.test(t) ||
+    /[\(\[\{_\-\s](inst|inst\.)\s*$/i.test(t) ||
+    /^inst[\-_\s]/i.test(t) ||
+    t.endsWith('(inst)') ||
+    t.endsWith('[inst]') ||
+    t.endsWith('_inst') ||
+    t.endsWith('-inst');
+  const isVoc = (t: string) => /\b(vocals?|acapella|acappella)\b/i.test(t);
+  if (isInst(lowerBase) || isInst(lowerTitle)) return 'instrumental';
+  if (isVoc(lowerBase) || isVoc(lowerTitle)) return 'vocal';
+  return 'original';
+}
+
+export interface CatalogRepositoryPort {
+  listLibraries(): Promise<LibraryRecord[]>;
+  findLibraryById(id: number): Promise<LibraryRecord | null>;
+  findLibraryByPath(libPath: string): Promise<LibraryRecord | null>;
+  createLibrary(name: string, libPath: string): Promise<LibraryRecord>;
+  deleteLibrary(id: number): Promise<boolean>;
+  updateLibraryScanTimestamp(id: number, at: Date): Promise<void>;
+
+  getOrCreateArtist(name: string): Promise<ArtistRecord>;
+  getOrCreateAlbum(params: {
+    artistId: number;
+    title: string;
+    year?: number | null;
+    artworkPath?: string | null;
+  }): Promise<AlbumRecord>;
+  listArtists(): Promise<Array<ArtistRecord & { songCount: number }>>;
+  listAlbums(): Promise<Array<AlbumRecord & { artistName: string; songCount: number }>>;
+
+  listSongs(filter?: {
+    playlistId?: number;
+    artistId?: number;
+    albumId?: number;
+    favoritesForUserId?: number;
+  }): Promise<SongRecord[]>;
+  findSongById(id: number): Promise<SongRecord | null>;
+  findSongsByLibrary(libraryId: number): Promise<SongRecord[]>;
+  upsertSongFromScan(params: {
+    libraryId: number;
+    primaryArtistId: number;
+    artistIds: number[];
+    albumId: number | null;
+    title: string;
+    normalizedTitle: string;
+    audioPath: string;
+    isInstrumental: boolean;
+    duration: number;
+    fileSize: number;
+    format: string;
+    year?: number | null;
+    artworkPath?: string | null;
+  }): Promise<SongRecord>;
+  updateSongPathsAndVersion(
+    songId: number,
+    patch: Partial<SongRecord>,
+  ): Promise<SongRecord | null>;
+  getSongArtists(songId: number): Promise<ArtistRecord[]>;
+  getAlbumById(albumId: number): Promise<AlbumRecord | null>;
+  getLyricsBySongId(songId: number): Promise<LyricRecord | null>;
+  upsertLyricsPaths(params: {
+    songId: number;
+    lrcPath?: string;
+    elrcPath?: string | null;
+    source?: string | null;
+  }): Promise<LyricRecord>;
+
+  listPlaylistsForUser(userId: number): Promise<Array<PlaylistRecord & { songCount: number; shared: boolean }>>;
+  getPlaylistWithSongs(playlistId: number, userId: number): Promise<{ playlist: PlaylistRecord; songIds: number[]; sharedUserIds: number[] } | null>;
+  createPlaylist(userId: number, name: string, description?: string | null): Promise<PlaylistRecord>;
+  updatePlaylist(playlistId: number, userId: number, patch: { name?: string; description?: string | null }): Promise<PlaylistRecord | null>;
+  deletePlaylist(playlistId: number, userId: number): Promise<boolean>;
+  addSongsToPlaylist(playlistId: number, userId: number, songIds: number[]): Promise<void>;
+  removeSongFromPlaylist(playlistId: number, userId: number, songId: number): Promise<void>;
+  sharePlaylist(playlistId: number, userId: number, targetUserIds: number[]): Promise<void>;
+
+  addFavorite(userId: number, songId: number): Promise<void>;
+  removeFavorite(userId: number, songId: number): Promise<void>;
+  listFavoriteSongIds(userId: number): Promise<number[]>;
+}
+
+export interface CanonicalImportMetadata {
+  title?: string;
+  artist?: string;
+  artists?: string[];
+  album?: string;
+  duration?: number;
+  year?: number;
+  artworkBuffer?: Buffer;
+  artworkMime?: string;
+}
+
+export class CatalogService {
+  constructor(
+    private readonly repo: CatalogRepositoryPort,
+    private readonly artworkDir: string,
+  ) {}
+
+  async saveArtworkBuffer(data: Buffer, mime?: string): Promise<string> {
+    await fs.mkdir(this.artworkDir, { recursive: true });
+    let ext = 'jpg';
+    const fmt = (mime || '').toLowerCase();
+    if (fmt.includes('png')) ext = 'png';
+    else if (fmt.includes('webp')) ext = 'webp';
+    else if (data.length >= 4 && data[0] === 0x89 && data[1] === 0x50) ext = 'png';
+
+    const sha = crypto.createHash('sha256').update(data).digest('hex');
+    const filename = `${sha}.${ext}`;
+    const target = path.join(this.artworkDir, filename);
+    if (!fsSync.existsSync(target)) {
+      await fs.writeFile(target, data);
+    }
+    return filename;
+  }
+
+  async resolveArtworkFile(artworkPath: string): Promise<string | null> {
+    const safeBase = path.basename(artworkPath);
+    const full = path.resolve(this.artworkDir, safeBase);
+    if (!full.startsWith(path.resolve(this.artworkDir))) return null;
+    return fsSync.existsSync(full) ? full : null;
+  }
+
+  async toSongDto(song: SongRecord): Promise<SongDto> {
+    const artistRows = await this.repo.getSongArtists(song.id);
+    const album = song.albumId ? await this.repo.getAlbumById(song.albumId) : null;
+    const lyric = await this.repo.getLyricsBySongId(song.id);
+
+    const hasLrc = Boolean(
+      (lyric?.lrcPath && fsSync.existsSync(lyric.lrcPath)) ||
+        (lyric?.elrcPath && fsSync.existsSync(lyric.elrcPath)),
+    );
+    const hasElrc = Boolean(lyric?.elrcPath && fsSync.existsSync(lyric.elrcPath));
+
+    return {
+      id: song.id,
+      libraryId: song.libraryId,
+      artistId: song.artistId,
+      artist: formatArtistDisplay(artistRows),
+      artists: artistRows.map((a) => ({ id: a.id, name: a.name })),
+      albumId: song.albumId,
+      album: album?.title ?? null,
+      title: song.title,
+      duration: song.duration,
+      variant: song.variant,
+      hasOriginal: Boolean(song.mainAudioPath),
+      hasInstrumental: Boolean(song.instrumentalAudioPath),
+      hasLrc,
+      hasElrc,
+      lrcOffsetMs: song.lrcOffsetMs,
+      elrcOffsetMs: song.elrcOffsetMs,
+      artworkUrl: song.artworkPath ? `/api/songs/${song.id}/artwork` : null,
+      activeAssetVersion: song.activeAssetVersion,
+      createdAt: song.createdAt.toISOString(),
+    };
+  }
+
+  async querySongs(filter: SongFilterQuery, userId?: number): Promise<{ items: SongDto[]; total: number }> {
+    const rows = await this.repo.listSongs({
+      playlistId: filter.playlistId,
+      artistId: filter.artistId,
+      albumId: filter.albumId,
+      favoritesForUserId: filter.favoritesOnly ? userId : undefined,
+    });
+
+    let dtos = await Promise.all(rows.map((s) => this.toSongDto(s)));
+
+    if (filter.audioMode === 'instrumental') {
+      dtos = dtos.filter((d) => d.hasInstrumental);
+    } else if (filter.audioMode === 'original') {
+      dtos = dtos.filter((d) => d.hasOriginal);
+    }
+
+    if (filter.query?.trim()) {
+      dtos = dtos.filter((d) => matchSong(d, filter.query!));
+    }
+
+    const dir = filter.order === 'desc' ? -1 : 1;
+    dtos.sort((a, b) => {
+      switch (filter.sort) {
+        case 'artist':
+          return a.artist.localeCompare(b.artist) * dir;
+        case 'album':
+          return (a.album ?? '').localeCompare(b.album ?? '') * dir;
+        case 'duration':
+          return (a.duration - b.duration) * dir;
+        case 'recent':
+          return a.createdAt.localeCompare(b.createdAt) * dir;
+        case 'title':
+        default:
+          return a.title.localeCompare(b.title) * dir;
+      }
+    });
+
+    const total = dtos.length;
+    const items = dtos.slice(filter.offset, filter.offset + filter.limit);
+    return { items, total };
+  }
+
+  async scanLibrary(libraryId: number): Promise<{ scannedFiles: number; importedSongs: number }> {
+    const lib = await this.repo.findLibraryById(libraryId);
+    if (!lib) throw new Error(`Library ${libraryId} not found`);
+    if (!fsSync.existsSync(lib.path)) return { scannedFiles: 0, importedSongs: 0 };
+
+    const audioFiles: string[] = [];
+    const walk = async (dir: string): Promise<void> => {
+      const entries = await fs.readdir(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          await walk(full);
+        } else if (entry.isFile()) {
+          const ext = path.extname(entry.name).toLowerCase();
+          if (SUPPORTED_AUDIO_EXTENSIONS.has(ext)) {
+            audioFiles.push(full);
+          }
+        }
+      }
+    };
+
+    await walk(lib.path);
+    let importedSongs = 0;
+
+    for (const filePath of audioFiles) {
+      await this.importAudioFile(libraryId, filePath);
+      importedSongs++;
+    }
+
+    await this.repo.updateLibraryScanTimestamp(libraryId, new Date());
+    return { scannedFiles: audioFiles.length, importedSongs };
+  }
+
+  async importAudioFile(
+    libraryId: number,
+    audioFullPath: string,
+    canonical?: CanonicalImportMetadata,
+  ): Promise<SongRecord> {
+    const stat = await fs.stat(audioFullPath);
+    const baseName = path.basename(audioFullPath, path.extname(audioFullPath));
+    let rawTitle = baseName;
+    let parsedArtists: string[] = [];
+    let albumTitle = 'Unknown Album';
+    let duration = 0;
+    let year: number | null = null;
+    let artworkPath: string | null = null;
+
+    try {
+      const parsed = await mm.parseFile(audioFullPath, { duration: true });
+      if (parsed.format.duration) duration = Math.round(parsed.format.duration);
+      if (parsed.common.title) rawTitle = parsed.common.title.trim();
+      if (parsed.common.artists?.length) {
+        parsedArtists = parseArtists(parsed.common.artist, parsed.common.artists);
+      } else if (parsed.common.artist) {
+        parsedArtists = parseArtists(parsed.common.artist);
+      } else if (parsed.common.albumartist) {
+        parsedArtists = parseArtists(parsed.common.albumartist);
+      }
+      if (parsed.common.album) albumTitle = parsed.common.album.trim();
+      if (parsed.common.year) year = parsed.common.year;
+      if (parsed.common.picture?.length) {
+        const pic = parsed.common.picture[0];
+        artworkPath = await this.saveArtworkBuffer(Buffer.from(pic.data), pic.format);
+      }
+    } catch {
+      // Fallback to filename pattern "Artist - Title"
+    }
+
+    const variant = detectAudioVariant(baseName, rawTitle);
+    const dashMatch = baseName.match(
+      /^(.*?)\s*-\s*(.*?)(?:\s*[\(\[\{](?:Instrumental|Karaoke|Vocals|Backing|Inst|Inst\.)[^\)\]\}]*[\)\]\}])?$/i,
+    );
+    if (dashMatch) {
+      if (parsedArtists.length === 0 && dashMatch[1]) parsedArtists = parseArtists(dashMatch[1]);
+      if (rawTitle === baseName && dashMatch[2]) rawTitle = dashMatch[2].trim();
+    }
+
+    if (canonical) {
+      if (canonical.title) rawTitle = canonical.title;
+      if (canonical.artists?.length) parsedArtists = parseArtists(undefined, canonical.artists);
+      else if (canonical.artist) parsedArtists = parseArtists(canonical.artist);
+      if (canonical.album) albumTitle = canonical.album;
+      if (canonical.duration && canonical.duration > 0) duration = canonical.duration;
+      if (canonical.year) year = canonical.year;
+      if (!artworkPath && canonical.artworkBuffer) {
+        artworkPath = await this.saveArtworkBuffer(canonical.artworkBuffer, canonical.artworkMime);
+      }
+    }
+
+    if (parsedArtists.length === 0) parsedArtists = ['Unknown Artist'];
+    const title = cleanSongTitle(rawTitle);
+    const normalizedTitle = normalizeSongTitle(title);
+
+    const artistRows: ArtistRecord[] = [];
+    for (const name of parsedArtists) {
+      artistRows.push(await this.repo.getOrCreateArtist(name));
+    }
+    const primaryArtistId = artistRows[0].id;
+    const album = await this.repo.getOrCreateAlbum({
+      artistId: primaryArtistId,
+      title: albumTitle,
+      year,
+      artworkPath,
+    });
+
+    const song = await this.repo.upsertSongFromScan({
+      libraryId,
+      primaryArtistId,
+      artistIds: artistRows.map((a) => a.id),
+      albumId: album.id,
+      title,
+      normalizedTitle,
+      audioPath: audioFullPath,
+      isInstrumental: variant === 'instrumental',
+      duration,
+      fileSize: stat.size,
+      format: path.extname(audioFullPath).replace(/^\./, '') || 'mp3',
+      year,
+      artworkPath,
+    });
+
+    // Sidecar LRC / eLRC discovery in directory
+    const dir = path.dirname(audioFullPath);
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    let lrcPath: string | undefined;
+    let elrcPath: string | null | undefined;
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const lower = entry.name.toLowerCase();
+      if (!lower.endsWith('.elrc.lrc') && !lower.endsWith('.lrc')) continue;
+      const sideBase = lower.endsWith('.elrc.lrc')
+        ? entry.name.slice(0, -9)
+        : entry.name.slice(0, -4);
+      if (
+        sideBase.toLowerCase() === baseName.toLowerCase() ||
+        normalizeSongTitle(sideBase) === normalizedTitle
+      ) {
+        const candidate = path.join(dir, entry.name);
+        try {
+          const content = await fs.readFile(candidate, 'utf8');
+          if (isLrcContentValid(content)) {
+            if (lower.endsWith('.elrc.lrc')) elrcPath = candidate;
+            else lrcPath = candidate;
+          }
+        } catch {}
+      }
+    }
+
+    if (lrcPath || elrcPath) {
+      await this.repo.upsertLyricsPaths({ songId: song.id, lrcPath, elrcPath, source: 'local' });
+    }
+
+    return song;
+  }
+}

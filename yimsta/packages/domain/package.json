@@ -1,0 +1,28 @@
+{
+  "name": "@yimsta/domain",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@yimsta/config": "workspace:*",
+    "@yimsta/contracts": "workspace:*",
+    "@yimsta/db": "workspace:*",
+    "@yimsta/shared": "workspace:*",
+    "bcryptjs": "^2.4.3",
+    "music-metadata": "^11.1.0"
+  },
+  "devDependencies": {
+    "@types/bcryptjs": "^2.4.6"
+  }
+}

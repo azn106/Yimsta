@@ -1,0 +1,95 @@
+from __future__ import annotations
+
+import math
+import struct
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from demucs_runner import CudaUnavailableError, WarmDemucsRunner
+from server import handle_health, handle_separate, handle_transcode
+from transcoder import transcode_to_320k_mp3, verify_valid_mp3
+
+
+def write_sine_wav(target: Path, duration_sec: float = 0.6, sample_rate: int = 22050) -> None:
+    n_samples = int(duration_sec * sample_rate)
+    with wave.open(str(target), "w") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        frames = bytearray()
+        for i in range(n_samples):
+            val = int(12000 * math.sin(2 * math.pi * 440.0 * i / sample_rate))
+            frames.extend(struct.pack("<h", val))
+        wf.writeframes(bytes(frames))
+
+
+class AudioEngineTests(unittest.TestCase):
+    def test_verify_valid_mp3_rejects_missing_and_corrupt_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            missing = verify_valid_mp3(tmp_path / "missing.mp3")
+            self.assertFalse(missing.valid)
+
+            corrupt = tmp_path / "corrupt.mp3"
+            corrupt.write_bytes(b"NOT_A_REAL_MP3_STREAM" * 30)
+            corrupt_res = verify_valid_mp3(corrupt)
+            self.assertFalse(corrupt_res.valid)
+
+    def test_real_ffmpeg_transcodes_and_verifies_mp3(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            wav_in = tmp_path / "tone.wav"
+            mp3_out = tmp_path / "tone.mp3"
+            write_sine_wav(wav_in)
+
+            result = transcode_to_320k_mp3(
+                wav_in,
+                mp3_out,
+                title="Test Tone",
+                artist="Yimsta Test",
+                album="Reference",
+            )
+            self.assertTrue(result.valid)
+            self.assertGreater(result.byte_size, 1000)
+            self.assertGreater(result.duration_seconds, 0.3)
+
+    def test_separate_fails_closed_when_cuda_unavailable(self) -> None:
+        class NoCudaRunner(WarmDemucsRunner):
+            def _ensure_loaded(self):
+                raise CudaUnavailableError("CUDA unavailable in CI sandbox")
+
+        runner = NoCudaRunner()
+        code, payload = handle_separate(
+            {
+                "input_path": "/tmp/nonexistent.mp3",
+                "output_instrumental_path": "/tmp/out.mp3",
+            },
+            runner=runner,
+        )
+        self.assertEqual(code, 503)
+        self.assertEqual(payload["code"], "CUDA_UNAVAILABLE")
+
+    def test_http_handlers_health_and_transcode(self) -> None:
+        code, health = handle_health()
+        self.assertEqual(code, 200)
+        self.assertEqual(health["status"], "ok")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            wav_in = tmp_path / "tone.wav"
+            mp3_out = tmp_path / "out.mp3"
+            write_sine_wav(wav_in)
+            status, body = handle_transcode(
+                {"input_path": str(wav_in), "output_path": str(mp3_out), "title": "API Tone"}
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(body["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,32 @@
+{
+  "name": "yimsta-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Yimsta - SingStar-inspired karaoke and jukebox platform (Architecture V1.0)",
+  "packageManager": "pnpm@12.21.0",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "build": "corepack pnpm -r --workspace-concurrency=1 build",
+    "dev:api": "corepack pnpm --filter @yimsta/api dev",
+    "dev:worker": "corepack pnpm --filter @yimsta/worker dev",
+    "dev:web": "corepack pnpm --filter @yimsta/web dev",
+    "typecheck": "corepack pnpm -r typecheck",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:migrate": "corepack pnpm --filter @yimsta/db migrate",
+    "db:import-sqlite": "corepack pnpm --filter @yimsta/db import-sqlite"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.52.0",
+    "@types/node": "^22.15.18",
+    "@vitejs/plugin-react": "^4.4.1",
+    "supertest": "^7.1.1",
+    "@types/supertest": "^6.0.3",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  }
+}
