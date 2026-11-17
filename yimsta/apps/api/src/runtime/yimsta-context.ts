@@ -415,6 +415,39 @@ export async function createYimstaContext(
   });
 
   const catalogService = new CatalogService(catalogRepo, config.storage.artworkDir);
+
+  // The AI Studio preview uses the isolated in-memory catalog. Re-register the
+  // repository's existing sample folder there so the preview can display real
+  // tracks without copying media into persistent storage or touching user data.
+  if (
+    mode === 'memory' &&
+    config.nodeEnv !== 'production' &&
+    process.env.AUTO_REGISTER_SAMPLE_LIBRARY === 'true'
+  ) {
+    const sampleDir = path.resolve(process.cwd(), 'sample');
+    try {
+      await fs.access(sampleDir);
+      let sampleLibrary = await catalogRepo.findLibraryByPath(sampleDir);
+
+      if (!sampleLibrary && (await catalogRepo.listLibraries()).length === 0) {
+        sampleLibrary = await catalogRepo.createLibrary('Sample Library', sampleDir);
+      }
+
+      if (sampleLibrary) {
+        const existingSongs = await catalogRepo.findSongsByLibrary(sampleLibrary.id);
+        if (existingSongs.length === 0) {
+          const scan = await catalogService.scanLibrary(sampleLibrary.id);
+          logger.info(
+            { libraryId: sampleLibrary.id, ...scan },
+            'Preview sample library registration and scan completed',
+          );
+        }
+      }
+    } catch (err) {
+      logger.warn({ sampleDir, err }, 'Preview sample library registration failed');
+    }
+  }
+
   const lyricsService = new LyricsService(
     [new LrcLibProviderAdapter()],
     config.storage.musixmatchTokenPath,
