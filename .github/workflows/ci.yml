@@ -8,10 +8,14 @@ on:
 jobs:
   legacy-root:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.21.0
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -19,6 +23,10 @@ jobs:
           cache: npm
       - name: Install root dependencies
         run: npm ci
+      - name: Install Yimsta workspace dependencies
+        run: pnpm --dir yimsta install --frozen-lockfile
+      - name: Build Yimsta API and its workspace dependencies
+        run: pnpm --dir yimsta --filter @yimsta/api... build
       - name: Type-check root app
         run: npm run lint
       - name: Run root tests

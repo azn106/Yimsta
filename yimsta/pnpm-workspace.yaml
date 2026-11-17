@@ -1,10 +1,10 @@
 packages:
   - "apps/*"
   - "packages/*"
-onlyBuiltDependencies:
-  - "@nestjs/core"
-  - "@tailwindcss/oxide"
-  - "core-js"
-  - "esbuild"
-  - "msgpackr-extract"
 
+allowBuilds:
+  "@nestjs/core": true
+  "@tailwindcss/oxide": true
+  "core-js": true
+  "esbuild": true
+  "msgpackr-extract": true
