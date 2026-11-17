@@ -6,7 +6,7 @@ on:
     branches: [main]
 
 jobs:
-  verify:
+  legacy-root:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -17,11 +17,39 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - name: Install dependencies
+      - name: Install root dependencies
         run: npm ci
-      - name: Type-check
+      - name: Type-check root app
         run: npm run lint
-      - name: Run tests
+      - name: Run root tests
         run: npm test
-      - name: Build production app
+      - name: Build root app
         run: npm run build
+
+  yimsta-workspace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: yimsta
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.21.0
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: yimsta/pnpm-lock.yaml
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build all workspace packages
+        run: pnpm build
+      - name: Type-check all workspace packages
+        run: pnpm typecheck
+      - name: Run workspace tests
+        run: pnpm test
