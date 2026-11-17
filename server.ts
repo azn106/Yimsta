@@ -56,7 +56,6 @@ async function startYimstaServer() {
   });
 
   const nestExpress = nestHandle.app.getHttpAdapter().getInstance();
-  app.use(nestExpress);
 
   if (!isProd) {
     console.log('[Yimsta] Attaching Vite dev server middleware for apps/web...');
@@ -66,8 +65,20 @@ async function startYimstaServer() {
       server: { middlewareMode: true },
       appType: 'spa',
     });
-    app.use(vite.middlewares);
+
+    // Let Vite serve the SPA and its assets first, but keep API and Socket.IO
+    // requests for NestJS. Nest's Express adapter otherwise terminates unknown
+    // GET / requests with its JSON 404 before Vite can serve index.html.
+    app.use((req, res, next) => {
+      if (req.path.startsWith('/api') || req.path.startsWith('/socket.io')) {
+        next();
+        return;
+      }
+      vite.middlewares(req, res, next);
+    });
   }
+
+  app.use(nestExpress);
 
   isStarting = false;
 
