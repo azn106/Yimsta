@@ -37,7 +37,7 @@ services:
       REQUIRE_CUDA: ${REQUIRE_CUDA:-true}
       FFMPEG_BIN: ffmpeg
       DEMUCS_MODEL: ${DEMUCS_MODEL:-htdemucs}
-      YIMSTA_DATA_DIR: /data
+      DATA_DIR: /data
     volumes:
       - yimsta_storage:/data
     deploy:
@@ -69,7 +69,7 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-yimsta}:${POSTGRES_PASSWORD:-yimsta_dev_password}@postgres:5432/${POSTGRES_DB:-yimsta}
       REDIS_URL: redis://redis:6379
       AUDIO_ENGINE_URL: http://audio-engine:8000
-      YIMSTA_DATA_DIR: /data
+      DATA_DIR: /data
       JWT_SECRET: ${JWT_SECRET}
       GUEST_JWT_SECRET: ${GUEST_JWT_SECRET}
       COOKIE_SECURE: ${COOKIE_SECURE:-auto}
@@ -98,7 +98,7 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-yimsta}:${POSTGRES_PASSWORD:-yimsta_dev_password}@postgres:5432/${POSTGRES_DB:-yimsta}
       REDIS_URL: redis://redis:6379
       AUDIO_ENGINE_URL: http://audio-engine:8000
-      YIMSTA_DATA_DIR: /data
+      DATA_DIR: /data
       WORKER_DOWNLOAD_CONCURRENCY: ${WORKER_DOWNLOAD_CONCURRENCY:-2}
     volumes:
       - yimsta_storage:/data
