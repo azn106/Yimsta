@@ -5,7 +5,7 @@ import cookieParser from 'cookie-parser';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'url';
-import { createYimstaNestApp } from './yimsta/apps/api/dist/create-app.js';
+import { execSync } from 'node:child_process';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -32,6 +32,19 @@ let isShuttingDown = false;
 async function startYimstaServer() {
   const dataDir = process.env.YIMSTA_DATA_DIR || path.resolve(process.cwd(), 'data');
   fs.mkdirSync(dataDir, { recursive: true });
+
+  const nestAppPath = path.resolve(__dirname, 'yimsta/apps/api/dist/create-app.js');
+  if (!fs.existsSync(nestAppPath)) {
+    console.log('[Yimsta] API dist not found. Building @yimsta/api workspace packages...');
+    try {
+      execSync('pnpm --dir yimsta --filter @yimsta/api... build', { stdio: 'inherit' });
+    } catch (e) {
+      console.error('[Yimsta] Failed to build yimsta api package:', e);
+    }
+  }
+
+  const targetModulePath = './yimsta/apps/api/dist/create-app.js';
+  const { createYimstaNestApp } = await import(/* @vite-ignore */ targetModulePath);
 
   const webDistDir = path.resolve(__dirname, 'yimsta/apps/web/dist');
 
