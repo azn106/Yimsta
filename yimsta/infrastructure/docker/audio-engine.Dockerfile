@@ -15,4 +15,4 @@ ENV AUDIO_ENGINE_PORT=8000
 ENV REQUIRE_CUDA=true
 
 EXPOSE 8000
-CMD ["python3", "apps/audio-engine/audio_engine/server.py"]
+CMD ["python3", "apps/audio-engine/server.py"]
