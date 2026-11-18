@@ -119,6 +119,18 @@ export class MediaAssetStorage {
     await fs.mkdir(stageDir, { recursive: true });
     const stagedFile = path.join(stageDir, `audio.${ext}`);
 
+    const versionDir = path.join(this.getVariantRoot(input.songId, input.variant), `v${version}`);
+    const pointerPath = this.getPointerPath(input.songId, input.variant);
+    const pointerTmp = `${pointerPath}.tmp-${assetId}`;
+
+    let assetInserted = false;
+    let promotedFile: string | null = null;
+    let pointerTmpWritten = false;
+    let pointerSwapped = false;
+    const previousPointerContent = fsSync.existsSync(pointerPath)
+      ? await fs.readFile(pointerPath, 'utf8').catch(() => null)
+      : null;
+
     try {
       await fs.copyFile(input.sourceFilePath, stagedFile);
       await fsyncFile(stagedFile);
@@ -146,25 +158,23 @@ export class MediaAssetStorage {
         activatedAt: null,
       };
       await this.repo.insertAsset(record);
+      assetInserted = true;
 
       // Promote to immutable version directory (preserving prior active versions)
-      const versionDir = path.join(this.getVariantRoot(input.songId, input.variant), `v${version}`);
       await fs.mkdir(versionDir, { recursive: true });
       const activeFilePath = path.join(versionDir, `audio.${ext}`);
 
       await fs.rename(stagedFile, activeFilePath);
+      promotedFile = activeFilePath;
       await fsyncDirectory(versionDir);
 
       // Verify promoted file again before flipping active pointer
       const promotedCheck = await computeFileDigestAndSize(activeFilePath);
       if (promotedCheck.sha256 !== sha256 || promotedCheck.byteSize !== byteSize) {
-        await this.repo.markAssetFailed(assetId);
         throw new MediaVerificationError(`Post-promotion verification failed for ${assetId}`);
       }
 
       // Write pointer temp + fsync + atomic rename
-      const pointerPath = this.getPointerPath(input.songId, input.variant);
-      const pointerTmp = `${pointerPath}.tmp-${assetId}`;
       const existingAssets = await this.repo.listAssetsBySong(input.songId);
       const prevActive = existingAssets.find(
         (a) => a.variant === input.variant && a.state === 'active' && a.version < version,
@@ -184,8 +194,11 @@ export class MediaAssetStorage {
         }),
         'utf8',
       );
+      pointerTmpWritten = true;
       await fsyncFile(pointerTmp);
       await fs.rename(pointerTmp, pointerPath);
+      pointerTmpWritten = false;
+      pointerSwapped = true;
       await fsyncDirectory(path.dirname(pointerPath));
 
       await this.repo.markAssetActivated(assetId, input.songId, input.variant, version);
@@ -199,6 +212,23 @@ export class MediaAssetStorage {
         previousVersionPreserved: prevActive ? prevActive.version : null,
       };
     } catch (err) {
+      if (pointerTmpWritten) {
+        await fs.rm(pointerTmp, { force: true }).catch(() => {});
+      }
+      if (pointerSwapped) {
+        if (previousPointerContent !== null) {
+          await fs.writeFile(pointerPath, previousPointerContent, 'utf8').catch(() => {});
+        } else {
+          await fs.rm(pointerPath, { force: true }).catch(() => {});
+        }
+      }
+      if (promotedFile) {
+        await fs.rm(promotedFile, { force: true }).catch(() => {});
+        await fs.rmdir(versionDir).catch(() => {});
+      }
+      if (assetInserted) {
+        await this.repo.markAssetFailed(assetId).catch(() => {});
+      }
       await fs.rm(stageDir, { recursive: true, force: true }).catch(() => {});
       throw err;
     } finally {

@@ -353,9 +353,14 @@ export class TrackPipelineProcessor {
     return null;
   }
 
-  private async assertNotCancelled(trackJobId: string): Promise<void> {
+  private async isTrackCancelled(trackJobId: string, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return true;
     const found = await this.findTrackWithJob(trackJobId);
-    if (!found || found.track.status === 'cancelled' || found.jobStatus === 'cancelled') {
+    return !found || found.track.status === 'cancelled' || found.jobStatus === 'cancelled';
+  }
+
+  private async assertNotCancelled(trackJobId: string, signal?: AbortSignal): Promise<void> {
+    if (await this.isTrackCancelled(trackJobId, signal)) {
       throw new JobCancelledError(trackJobId);
     }
   }
@@ -410,6 +415,10 @@ export class TrackPipelineProcessor {
     album?: string;
     signal?: AbortSignal;
   }): Promise<string | null> {
+    if (params.signal?.aborted) {
+      throw new JobCancelledError('separation');
+    }
+
     if (this.deps.previewMode) {
       const sampleSrc = this.deps.sampleAudioPath ?? findSampleAudioFile();
       if (!sampleSrc || !fsSync.existsSync(sampleSrc)) {
@@ -417,19 +426,21 @@ export class TrackPipelineProcessor {
       }
       await fs.mkdir(path.dirname(params.outputInstrumentalPath), { recursive: true });
       await fs.copyFile(sampleSrc, params.outputInstrumentalPath);
+      if (params.signal?.aborted) {
+        throw new JobCancelledError('separation');
+      }
       await verifyValidMp3File(params.outputInstrumentalPath);
       return params.outputInstrumentalPath;
     }
 
     const engineHealth = await this.deps.audioEngine.health();
+    if (params.signal?.aborted) {
+      throw new JobCancelledError('separation');
+    }
     if (!engineHealth.ok || !engineHealth.cudaAvailable) {
       throw new Error(
         'Audio engine GPU separation unavailable; CPU fallback is disabled by policy',
       );
-    }
-
-    if (params.signal?.aborted) {
-      throw new JobCancelledError('separation');
     }
 
     const runGpu = this.deps.withGpuLock ?? ((fn) => fn());
@@ -442,6 +453,10 @@ export class TrackPipelineProcessor {
         album: params.album,
       }),
     );
+
+    if (params.signal?.aborted) {
+      throw new JobCancelledError('separation');
+    }
 
     if (!sep.ok || !sep.instrumental_mp3_path) {
       throw new Error(sep.error || sep.code || 'Audio engine rejected instrumental separation');
@@ -590,6 +605,11 @@ export class TrackPipelineProcessor {
     const safeTitle = sanitizeMediaFilename(`${track.artist} - ${track.title}`);
     const rawDownloadPath = path.join(this.deps.downloadsDir, `${track.id}-${safeTitle}.mp3`);
     const finalOriginalPath = path.join(libraryRoot, `${safeTitle}.mp3`);
+    const instOut = path.join(libraryRoot, `${safeTitle} (Instrumental).mp3`);
+    const stagedInstPath = path.join(
+      this.deps.downloadsDir,
+      `tmp_inst_${track.id}_${safeTitle} (Instrumental).mp3`,
+    );
     const abortController = new AbortController();
     const cancelWatch = setInterval(() => {
       void this.findTrackWithJob(track.id)
@@ -600,6 +620,10 @@ export class TrackPipelineProcessor {
         })
         .catch(() => {});
     }, 500);
+
+    let cleanupSeparatedPath: string | null = null;
+    let instrumentalInstalled = false;
+    let terminalEventEmitted = false;
 
     try {
       const runtimeSettings = await this.deps.pipelineRepo.getRuntimePipelineSettings();
@@ -613,7 +637,7 @@ export class TrackPipelineProcessor {
         status: 'downloading',
       } satisfies DownloadTrackProcessingPayload);
 
-      await this.assertNotCancelled(track.id);
+      await this.assertNotCancelled(track.id, abortController.signal);
 
       // Resolve YouTube URL via scored matcher when only Spotify/search metadata exists
       let effectiveYoutubeUrl = track.youtubeUrl ?? null;
@@ -663,10 +687,10 @@ export class TrackPipelineProcessor {
           bitrateKbps: runtimeSettings.downloader.audioBitrateKbps,
           youtubeUrl: effectiveYoutubeUrl ?? undefined,
         });
-        await this.assertNotCancelled(track.id);
+        await this.assertNotCancelled(track.id, abortController.signal);
         await validateOriginalRecordingFile(rawDownloadPath);
       } else {
-        await this.assertNotCancelled(track.id);
+        await this.assertNotCancelled(track.id, abortController.signal);
       }
 
       // 2. Processing state -> Outbox
@@ -678,7 +702,7 @@ export class TrackPipelineProcessor {
         status: 'processing',
       } satisfies DownloadTrackProcessingPayload);
 
-      await this.assertNotCancelled(track.id);
+      await this.assertNotCancelled(track.id, abortController.signal);
 
       if (!reuseExistingOriginal) {
         await atomicInstallFile(rawDownloadPath, finalOriginalPath);
@@ -716,11 +740,10 @@ export class TrackPipelineProcessor {
           .catch(() => {});
       }
 
-      await this.assertNotCancelled(track.id);
+      await this.assertNotCancelled(track.id, abortController.signal);
 
-      // Instrumental stem separation (honors autoSeparateInstrumental setting)
+      // Instrumental stem separation (honors autoSeparateInstrumental setting strictly)
       if (runtimeSettings.downloader.autoSeparateInstrumental) {
-        const instOut = path.join(libraryRoot, `${safeTitle} (Instrumental).mp3`);
         let reuseExistingInst = false;
         if (fsSync.existsSync(instOut)) {
           try {
@@ -728,47 +751,68 @@ export class TrackPipelineProcessor {
             reuseExistingInst = true;
           } catch {
             reuseExistingInst = false;
+            // Remove invalid/corrupt pre-existing instrumental before regenerating
+            await fs.rm(instOut, { force: true }).catch(() => {});
           }
         }
 
+        await this.assertNotCancelled(track.id, abortController.signal);
+
         if (reuseExistingInst) {
-          await this.deps.mediaStorage.stageAndActivate({
+          const activatedInst = await this.deps.mediaStorage.stageAndActivate({
             songId: song.id,
             variant: 'instrumental',
             sourceFilePath: instOut,
           });
+          if (
+            !activatedInst?.activePath ||
+            !this.deps.mediaStorage.resolveActivePath(song.id, 'instrumental')
+          ) {
+            throw new Error(`Instrumental asset activation failed for song ${song.id}`);
+          }
           await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
             instrumentalAudioPath: instOut,
           });
+          instrumentalInstalled = true;
         } else {
-          try {
-            const separatedPath = await this.runInstrumentalSeparation({
-              inputPath: activatedOrig.activePath,
-              outputInstrumentalPath: instOut,
-              title: track.title,
-              artist: track.artist,
-              album: track.album ?? undefined,
-              signal: abortController.signal,
-            });
-            if (separatedPath) {
-              await this.deps.mediaStorage.stageAndActivate({
-                songId: song.id,
-                variant: 'instrumental',
-                sourceFilePath: separatedPath,
-              });
-              await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
-                instrumentalAudioPath: separatedPath,
-              });
-            }
-          } catch (sepErr) {
-            if (sepErr instanceof JobCancelledError || abortController.signal.aborted) {
-              throw sepErr;
-            }
-            this.deps.logger.warn(
-              { trackJobId, songId: song.id, err: sepErr },
-              'Instrumental stem separation skipped or failed; original track preserved',
-            );
+          const separatedPath = await this.runInstrumentalSeparation({
+            inputPath: activatedOrig.activePath,
+            outputInstrumentalPath: stagedInstPath,
+            title: track.title,
+            artist: track.artist,
+            album: track.album ?? undefined,
+            signal: abortController.signal,
+          });
+          if (separatedPath) {
+            cleanupSeparatedPath = separatedPath;
           }
+
+          await this.assertNotCancelled(track.id, abortController.signal);
+
+          if (!separatedPath) {
+            throw new Error('Audio engine did not produce an instrumental output file');
+          }
+          await verifyValidMp3File(separatedPath);
+
+          await this.assertNotCancelled(track.id, abortController.signal);
+
+          const activatedInst = await this.deps.mediaStorage.stageAndActivate({
+            songId: song.id,
+            variant: 'instrumental',
+            sourceFilePath: separatedPath,
+          });
+          if (
+            !activatedInst?.activePath ||
+            !this.deps.mediaStorage.resolveActivePath(song.id, 'instrumental')
+          ) {
+            throw new Error(`Instrumental asset activation failed for song ${song.id}`);
+          }
+
+          await atomicInstallFile(separatedPath, instOut);
+          await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
+            instrumentalAudioPath: instOut,
+          });
+          instrumentalInstalled = true;
         }
       }
 
@@ -790,9 +834,10 @@ export class TrackPipelineProcessor {
         }
       }
 
-      await this.assertNotCancelled(track.id);
+      await this.assertNotCancelled(track.id, abortController.signal);
 
       // 3. Emit ready outbox event atomically with track ready status
+      terminalEventEmitted = true;
       await this.emitTrackEvent(
         track,
         'media.track.ready',
@@ -812,29 +857,39 @@ export class TrackPipelineProcessor {
         song.id,
       );
     } catch (err) {
-      if (err instanceof JobCancelledError || abortController.signal.aborted) {
+      if (
+        err instanceof JobCancelledError ||
+        (await this.isTrackCancelled(track.id, abortController.signal).catch(() => false))
+      ) {
         this.deps.logger.info({ trackJobId: track.id }, 'Cancelled track pipeline stopped cleanly');
         return;
       }
-      const reason = err instanceof Error ? err.message : String(err);
-      await this.emitTrackEvent(
-        track,
-        'download.track.failed',
-        'failed',
-        nextVersion++,
-        {
-          downloadJobId: track.downloadJobId,
-          trackJobId: track.id,
+      if (!terminalEventEmitted) {
+        terminalEventEmitted = true;
+        const reason = err instanceof Error ? err.message : String(err);
+        await this.emitTrackEvent(
+          track,
+          'download.track.failed',
+          'failed',
+          nextVersion++,
+          {
+            downloadJobId: track.downloadJobId,
+            trackJobId: track.id,
+            reason,
+            sessionId: track.sessionId,
+            queueItemId: track.queueItemId,
+          } satisfies DownloadTrackFailedPayload,
+          null,
           reason,
-          sessionId: track.sessionId,
-          queueItemId: track.queueItemId,
-        } satisfies DownloadTrackFailedPayload,
-        null,
-        reason,
-      );
+        );
+      }
     } finally {
       clearInterval(cancelWatch);
       await fs.rm(rawDownloadPath, { force: true }).catch(() => {});
+      await fs.rm(stagedInstPath, { force: true }).catch(() => {});
+      if (!instrumentalInstalled && cleanupSeparatedPath && cleanupSeparatedPath !== instOut) {
+        await fs.rm(cleanupSeparatedPath, { force: true }).catch(() => {});
+      }
     }
   }
 

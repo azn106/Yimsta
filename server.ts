@@ -43,6 +43,22 @@ async function startYimstaServer() {
     fs.mkdirSync(dataDir, { recursive: true });
   }
 
+  const webTanstackPath = path.resolve(
+    workspaceRoot,
+    'yimsta/apps/web/node_modules/@tanstack/react-query/package.json',
+  );
+  const webSocketClientPath = path.resolve(
+    workspaceRoot,
+    'yimsta/apps/web/node_modules/socket.io-client/package.json',
+  );
+  if (!fs.existsSync(webTanstackPath) || !fs.existsSync(webSocketClientPath)) {
+    console.log('[Yimsta] Installing workspace dependencies...');
+    execSync('corepack pnpm --dir yimsta install', {
+      cwd: workspaceRoot,
+      stdio: 'inherit',
+    });
+  }
+
   const nestAppPath = path.resolve(workspaceRoot, 'yimsta/apps/api/dist/create-app.js');
   const sharedDistPath = path.resolve(workspaceRoot, 'yimsta/packages/shared/dist/index.js');
   if (!fs.existsSync(nestAppPath) || !fs.existsSync(sharedDistPath)) {
