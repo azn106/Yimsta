@@ -238,7 +238,7 @@ export default function Settings() {
             <div>
               <label className="block text-xs text-zinc-400 mb-1">Default Audio Stem</label>
               <select
-                value={karaokeDefaults.audioMode}
+                value={karaokeDefaults?.audioMode ?? 'instrumental'}
                 onChange={(e) =>
                   setKaraokeDefaults((c) => ({ ...c, audioMode: e.target.value as 'instrumental' | 'original' }))
                 }
@@ -251,7 +251,7 @@ export default function Settings() {
             <div>
               <label className="block text-xs text-zinc-400 mb-1">Default Lyrics Format</label>
               <select
-                value={karaokeDefaults.lyricsMode}
+                value={karaokeDefaults?.lyricsMode ?? 'elrc'}
                 onChange={(e) => setKaraokeDefaults((c) => ({ ...c, lyricsMode: e.target.value as 'elrc' | 'lrc' }))}
                 className="w-full bg-[#08090E] border border-white/15 rounded-xl px-3 py-2 text-sm text-white"
               >
@@ -271,18 +271,18 @@ export default function Settings() {
             <span>Enable Idle Background Music</span>
             <input
               type="checkbox"
-              checked={bgm.enabled}
+              checked={bgm?.enabled ?? false}
               onChange={(e) => setBgm((c) => ({ ...c, enabled: e.target.checked }))}
               className="accent-[#F472B6]"
             />
           </label>
           <div>
-            <label className="block text-xs text-zinc-400 mb-1">Volume ({bgm.volume}%)</label>
+            <label className="block text-xs text-zinc-400 mb-1">Volume ({bgm?.volume ?? 25}%)</label>
             <input
               type="range"
               min={0}
               max={100}
-              value={bgm.volume}
+              value={bgm?.volume ?? 25}
               onChange={(e) => setBgm((c) => ({ ...c, volume: parseInt(e.target.value, 10) }))}
               className="w-full accent-[#F472B6]"
             />
@@ -307,16 +307,16 @@ export default function Settings() {
 
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
           <div>
-            <label className="block text-xs text-zinc-400 mb-1">Highlight Size ({lyricsSettings.highlighted.size}px)</label>
+            <label className="block text-xs text-zinc-400 mb-1">Highlight Size ({lyricsSettings?.highlighted?.size ?? 32}px)</label>
             <input
               type="range"
               min={24}
               max={84}
-              value={lyricsSettings.highlighted.size}
+              value={lyricsSettings?.highlighted?.size ?? 32}
               onChange={(e) =>
                 setLyricsSettings((c) => ({
                   ...c,
-                  highlighted: { ...c.highlighted, size: parseInt(e.target.value, 10) },
+                  highlighted: { ...(c?.highlighted ?? {}), size: parseInt(e.target.value, 10) },
                 }))
               }
               className="w-full accent-[#F472B6]"
@@ -326,11 +326,11 @@ export default function Settings() {
             <label className="block text-xs text-zinc-400 mb-1">Highlight Color</label>
             <input
               type="color"
-              value={lyricsSettings.highlighted.color ?? '#F472B6'}
+              value={lyricsSettings?.highlighted?.color ?? '#F472B6'}
               onChange={(e) =>
                 setLyricsSettings((c) => ({
                   ...c,
-                  highlighted: { ...c.highlighted, color: e.target.value },
+                  highlighted: { ...(c?.highlighted ?? {}), color: e.target.value },
                 }))
               }
               className="w-full h-9 rounded-lg bg-[#08090E] border border-white/15"
@@ -339,7 +339,7 @@ export default function Settings() {
           <div>
             <label className="block text-xs text-zinc-400 mb-1">Visible Lines</label>
             <select
-              value={lyricsSettings.visibleLines}
+              value={lyricsSettings?.visibleLines ?? 2}
               onChange={(e) => {
                 const count = parseInt(e.target.value, 10);
                 setLyricsSettings((c) => ({
@@ -361,14 +361,14 @@ export default function Settings() {
           <div>
             <label className="block text-xs text-zinc-400 mb-1">Font Family</label>
             <select
-              value={lyricsSettings.customFontName || lyricsSettings.highlighted.font}
+              value={lyricsSettings?.customFontName || lyricsSettings?.highlighted?.font || 'ltkaraoke'}
               onChange={(e) => {
                 const val = e.target.value;
                 const isCustom = (fontsQuery.data?.fonts ?? []).some((f) => f.family === val);
                 setLyricsSettings((c) => ({
                   ...c,
                   customFontName: isCustom ? val : null,
-                  highlighted: { ...c.highlighted, font: isCustom ? 'custom' : val },
+                  highlighted: { ...(c?.highlighted ?? {}), font: isCustom ? 'custom' : val },
                 }));
               }}
               className="w-full bg-[#08090E] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"

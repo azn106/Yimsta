@@ -420,7 +420,6 @@ export async function createYimstaContext(
   // repository's existing sample folder there so the preview can display real
   // tracks without copying media into persistent storage or touching user data.
   if (
-    mode === 'memory' &&
     config.nodeEnv !== 'production' &&
     process.env.AUTO_REGISTER_SAMPLE_LIBRARY === 'true'
   ) {
@@ -429,7 +428,7 @@ export async function createYimstaContext(
       await fs.access(sampleDir);
       let sampleLibrary = await catalogRepo.findLibraryByPath(sampleDir);
 
-      if (!sampleLibrary && (await catalogRepo.listLibraries()).length === 0) {
+      if (!sampleLibrary) {
         sampleLibrary = await catalogRepo.createLibrary('Sample Library', sampleDir);
       }
 
@@ -444,7 +443,7 @@ export async function createYimstaContext(
         }
       }
     } catch (err) {
-      logger.warn({ sampleDir, err }, 'Preview sample library registration failed');
+      logger.error({ sampleDir, err }, 'Preview sample library registration failed');
     }
   }
 

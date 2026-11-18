@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { SongDto } from '@yimsta/contracts';
+import { getAuthToken } from '../../lib/auth.js';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
@@ -116,8 +117,9 @@ export const JukeboxAudioProvider: React.FC<{ children: React.ReactNode }> = ({ 
     const audio = audioRef.current;
     if (!audio || !currentSong) return;
 
-    const src = `/api/songs/${currentSong.id}/audio?variant=original`;
-    if (!audio.src.endsWith(src)) {
+    const token = getAuthToken() || '';
+    const src = `/api/songs/${currentSong.id}/audio?variant=original${token ? `&token=${encodeURIComponent(token)}` : ''}`;
+    if (!audio.src.includes(`/api/songs/${currentSong.id}/audio`)) {
       audio.src = src;
       audio.currentTime = 0;
       setCurrentTime(0);
@@ -131,7 +133,7 @@ export const JukeboxAudioProvider: React.FC<{ children: React.ReactNode }> = ({ 
     // Preload next track cleanly
     const nextTrack = queue[queueIndex + 1];
     if (nextTrack && preloadRef.current) {
-      preloadRef.current.src = `/api/songs/${nextTrack.id}/audio?variant=original`;
+      preloadRef.current.src = `/api/songs/${nextTrack.id}/audio?variant=original${token ? `&token=${encodeURIComponent(token)}` : ''}`;
     }
 
     if (typeof navigator !== 'undefined' && 'mediaSession' in navigator && typeof MediaMetadata !== 'undefined') {

@@ -1,5 +1,6 @@
 import type { PlaybackSyncPulse } from '@yimsta/contracts';
 import type { Socket } from 'socket.io-client';
+import { getAuthToken } from '../../lib/auth.js';
 
 /**
  * Authoritative TV Stage audio engine.
@@ -89,8 +90,9 @@ export class StageAudioEngine {
       return;
     }
 
-    const desiredSrc = `/api/songs/${pulse.songId}/audio?variant=${pulse.variant}`;
-    if (trackChanged || this.currentSrc !== desiredSrc) {
+    const token = getAuthToken() || '';
+    const desiredSrc = `/api/songs/${pulse.songId}/audio?variant=${pulse.variant}${token ? `&token=${encodeURIComponent(token)}` : ''}`;
+    if (trackChanged || !this.primaryAudio.src.includes(`/api/songs/${pulse.songId}/audio`)) {
       const targetPos = pulse.positionSeconds || 0;
       this.currentSrc = desiredSrc;
       this.primaryAudio.src = desiredSrc;
@@ -130,8 +132,9 @@ export class StageAudioEngine {
       if (!this.bgmAudio.paused) this.bgmAudio.pause();
       return;
     }
-    const bgmSrc = `/api/songs/${params.songId}/audio?variant=${params.audioMode}`;
-    if (!this.bgmAudio.src.endsWith(bgmSrc)) {
+    const token = getAuthToken() || '';
+    const bgmSrc = `/api/songs/${params.songId}/audio?variant=${params.audioMode}${token ? `&token=${encodeURIComponent(token)}` : ''}`;
+    if (!this.bgmAudio.src.includes(`/api/songs/${params.songId}/audio`)) {
       this.bgmAudio.src = bgmSrc;
     }
     this.bgmAudio.volume = Math.max(0, Math.min(1, params.volume / 100));
