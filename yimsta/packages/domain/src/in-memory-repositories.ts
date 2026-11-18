@@ -124,6 +124,43 @@ export class InMemoryMediaAssetRepository implements MediaAssetRepositoryPort {
     }
   }
 
+  async deactivateAndRestoreAsset(params: {
+    failedAssetId: string;
+    songId: number;
+    variant: 'original' | 'instrumental';
+    restoreAssetId?: string | null;
+    restoreSongActiveVersion?: number | null;
+  }): Promise<void> {
+    await this.store.withTransaction(async () => {
+      const failedAsset = this.store.data.mediaAssets.find((a) => a.id === params.failedAssetId);
+      if (failedAsset) {
+        failedAsset.state = 'failed';
+        failedAsset.activatedAt = null;
+      }
+      if (params.restoreAssetId) {
+        const restored = this.store.data.mediaAssets.find(
+          (a) =>
+            a.id === params.restoreAssetId &&
+            a.songId === params.songId &&
+            a.variant === params.variant,
+        );
+        if (restored) {
+          restored.state = 'active';
+        }
+      }
+      if (
+        params.restoreSongActiveVersion !== undefined &&
+        params.restoreSongActiveVersion !== null
+      ) {
+        const song = this.store.data.songs.find((s) => s.id === params.songId);
+        if (song) {
+          song.activeAssetVersion = params.restoreSongActiveVersion;
+          song.updatedAt = new Date();
+        }
+      }
+    });
+  }
+
   async markAssetFailed(assetId: string): Promise<void> {
     const asset = this.store.data.mediaAssets.find((a) => a.id === assetId);
     if (asset) asset.state = 'failed';

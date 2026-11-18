@@ -38,6 +38,7 @@ async function createTestHarness(baseDir: string, options?: {
   mediaStorage?: MediaAssetStorage;
   mediaRepo?: InMemoryMediaAssetRepository;
   executor?: TrackDownloadExecutor;
+  notifyOutbox?: (channel: string, payload: string) => Promise<void>;
 }) {
   const libDir = path.join(baseDir, 'library');
   const mediaRoot = path.join(baseDir, 'media');
@@ -121,6 +122,7 @@ async function createTestHarness(baseDir: string, options?: {
     defaultLibraryId: library.id,
     logger: createLogger({ service: 'normal-download-test', level: 'error' }),
     previewMode: false,
+    notifyOutbox: options?.notifyOutbox,
   });
 
   return {
@@ -507,5 +509,210 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(trackEvents.map((e) => e.aggregateVersion)).toEqual([1, 2, 3, 4]);
     expect(trackEvents.some((e) => e.eventType === 'media.track.ready')).toBe(false);
     expect(trackEvents.filter((e) => e.eventType === 'download.track.failed')).toHaveLength(1);
+  });
+
+  it('11. Fix 1.1: Generated instrumental catalogue update failure rolls back active pointer, media asset, song version, and library file', async () => {
+    const dir = path.join(tmpRoot, 'case-11-generated-catalog-fail-rollback');
+    const h = await createTestHarness(dir, { autoSeparateInstrumental: true });
+
+    const stageSpy = vi.spyOn(h.mediaStorage, 'stageAndActivate');
+    vi.spyOn(h.catalogRepo, 'updateSongPathsAndVersion').mockRejectedValue(
+      new Error('Simulated DB error during catalogue update'),
+    );
+
+    const created = await enqueueSingleTrack(h);
+    const trackId = created.tracks[0].id;
+    await h.processor.processTrackJob(trackId);
+
+    // Ensure instrumental stageAndActivate actually succeeded before the catalogue failure
+    expect(stageSpy).toHaveBeenCalledTimes(2);
+    const jobState = await h.pipelineRepo.findDownloadJob(created.job.id);
+    expect(jobState?.tracks[0].status).toBe('failed');
+    expect(jobState?.tracks[0].error).toContain('Simulated DB error during catalogue update');
+
+    const song = (await h.catalogRepo.listSongs())[0];
+    expect(song.instrumentalAudioPath).toBeNull();
+    expect(song.activeAssetVersion).toBe(1);
+    expect(h.mediaStorage.resolveActivePath(song.id, 'instrumental')).toBeNull();
+
+    const instPointer = path.join(h.mediaRoot, 'songs', String(song.id), 'instrumental', 'active.json');
+    expect(fsSync.existsSync(instPointer)).toBe(false);
+
+    const instAssets = (await h.mediaRepo.listAssetsBySong(song.id)).filter(
+      (a) => a.variant === 'instrumental',
+    );
+    expect(instAssets).toHaveLength(1);
+    expect(instAssets[0].state).toBe('failed');
+    expect(fsSync.existsSync(path.join(h.mediaRoot, instAssets[0].relativePath))).toBe(false);
+
+    // Library must not retain an unreferenced instrumental file from the failed attempt
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA - Snooze (Instrumental).mp3'))).toBe(false);
+    expect(await fs.readdir(h.downloadsDir)).toHaveLength(0);
+    expect(await fs.readdir(h.stagingRoot)).toHaveLength(0);
+
+    const trackEvents = h.store.data.outboxEvents.filter((e) => e.aggregateId === trackId);
+    expect(trackEvents.map((e) => e.eventType)).toEqual([
+      'download.track.queued',
+      'download.track.downloading',
+      'download.track.processing',
+      'download.track.failed',
+    ]);
+    expect(trackEvents.map((e) => e.aggregateVersion)).toEqual([1, 2, 3, 4]);
+  });
+
+  it('12. Fix 1.1: Reused instrumental catalogue update failure rolls back activation without deleting pre-existing library file', async () => {
+    const dir = path.join(tmpRoot, 'case-12-reused-catalog-fail-rollback');
+    const h = await createTestHarness(dir, { autoSeparateInstrumental: true });
+
+    const instDest = path.join(h.libDir, 'SZA - Snooze (Instrumental).mp3');
+    await fs.copyFile(h.samplePath, instDest);
+
+    vi.spyOn(h.catalogRepo, 'updateSongPathsAndVersion').mockRejectedValue(
+      new Error('Simulated DB error on reused instrumental catalogue update'),
+    );
+
+    const created = await enqueueSingleTrack(h);
+    const trackId = created.tracks[0].id;
+    await h.processor.processTrackJob(trackId);
+
+    const jobState = await h.pipelineRepo.findDownloadJob(created.job.id);
+    expect(jobState?.tracks[0].status).toBe('failed');
+    expect(jobState?.tracks[0].error).toContain('Simulated DB error on reused instrumental');
+
+    const song = (await h.catalogRepo.listSongs())[0];
+    expect(song.instrumentalAudioPath).toBeNull();
+    expect(song.activeAssetVersion).toBe(1);
+    expect(h.mediaStorage.resolveActivePath(song.id, 'instrumental')).toBeNull();
+    expect(
+      fsSync.existsSync(path.join(h.mediaRoot, 'songs', String(song.id), 'instrumental', 'active.json')),
+    ).toBe(false);
+
+    const instAssets = (await h.mediaRepo.listAssetsBySong(song.id)).filter(
+      (a) => a.variant === 'instrumental',
+    );
+    expect(instAssets).toHaveLength(1);
+    expect(instAssets[0].state).toBe('failed');
+
+    // Pre-existing valid library file must not be deleted
+    expect(fsSync.existsSync(instDest)).toBe(true);
+  });
+
+  it('13. Fix 1.1: Pre-existing working v1 instrumental asset, pointer, and file are preserved when v2 catalogue update fails', async () => {
+    const dir = path.join(tmpRoot, 'case-13-preserve-prior-v1-on-rollback');
+    const h = await createTestHarness(dir, { autoSeparateInstrumental: true });
+
+    // First download succeeds and installs v1 original + v1 instrumental
+    const first = await enqueueSingleTrack(h);
+    await h.processor.processTrackJob(first.tracks[0].id);
+
+    const songAfterV1 = (await h.catalogRepo.listSongs())[0];
+    const v1ActivePath = h.mediaStorage.resolveActivePath(songAfterV1.id, 'instrumental');
+    expect(v1ActivePath && fsSync.existsSync(v1ActivePath)).toBe(true);
+    const instAssetsAfterV1 = (await h.mediaRepo.listAssetsBySong(songAfterV1.id)).filter(
+      (a) => a.variant === 'instrumental',
+    );
+    expect(instAssetsAfterV1).toHaveLength(1);
+    expect(instAssetsAfterV1[0].state).toBe('active');
+    const instDest = path.join(h.libDir, 'SZA - Snooze (Instrumental).mp3');
+    expect(songAfterV1.instrumentalAudioPath).toBe(instDest);
+
+    // Second download activates instrumental v2 then fails in catalogue update
+    vi.spyOn(h.catalogRepo, 'updateSongPathsAndVersion').mockRejectedValueOnce(
+      new Error('Simulated v2 catalogue update failure'),
+    );
+
+    const second = await enqueueSingleTrack(h);
+    await h.processor.processTrackJob(second.tracks[0].id);
+
+    const secondState = await h.pipelineRepo.findDownloadJob(second.job.id);
+    expect(secondState?.tracks[0].status).toBe('failed');
+
+    // Prior v1 instrumental pointer, v1 active asset, v1 media file, and library file are preserved
+    expect(h.mediaStorage.resolveActivePath(songAfterV1.id, 'instrumental')).toBe(v1ActivePath);
+    expect(fsSync.existsSync(v1ActivePath!)).toBe(true);
+    expect(fsSync.existsSync(instDest)).toBe(true);
+
+    const songAfterRollback = await h.catalogRepo.findSongById(songAfterV1.id);
+    expect(songAfterRollback?.instrumentalAudioPath).toBe(instDest);
+
+    const instAssetsAfterRollback = (await h.mediaRepo.listAssetsBySong(songAfterV1.id))
+      .filter((a) => a.variant === 'instrumental')
+      .sort((a, b) => a.version - b.version);
+    expect(instAssetsAfterRollback).toHaveLength(2);
+    expect(instAssetsAfterRollback[0].state).toBe('active');
+    expect(instAssetsAfterRollback[1].state).toBe('failed');
+    expect(
+      fsSync.existsSync(path.join(h.mediaRoot, instAssetsAfterRollback[1].relativePath)),
+    ).toBe(false);
+  });
+
+  it('14. Fix 1.1: Ready-event persistence failure transitions track cleanly to failed at contiguous aggregateVersion', async () => {
+    const dir = path.join(tmpRoot, 'case-14-ready-persistence-failure');
+    const h = await createTestHarness(dir, { autoSeparateInstrumental: false });
+
+    const origUpdate = h.pipelineRepo.updateDownloadTrackStatusWithOutbox.bind(h.pipelineRepo);
+    vi.spyOn(h.pipelineRepo, 'updateDownloadTrackStatusWithOutbox').mockImplementation(async (params) => {
+      if (params.status === 'ready') {
+        throw new Error('Simulated outbox commit failure on media.track.ready');
+      }
+      return origUpdate(params);
+    });
+
+    const created = await enqueueSingleTrack(h);
+    const trackId = created.tracks[0].id;
+    await h.processor.processTrackJob(trackId);
+
+    const jobState = await h.pipelineRepo.findDownloadJob(created.job.id);
+    expect(jobState?.tracks[0].status).toBe('failed');
+    expect(jobState?.tracks[0].error).toContain('Simulated outbox commit failure on media.track.ready');
+
+    const trackEvents = h.store.data.outboxEvents
+      .filter((e) => e.aggregateId === trackId)
+      .sort((a, b) => a.aggregateVersion - b.aggregateVersion);
+    expect(trackEvents.map((e) => e.eventType)).toEqual([
+      'download.track.queued',
+      'download.track.downloading',
+      'download.track.processing',
+      'download.track.failed',
+    ]);
+    expect(trackEvents.map((e) => e.aggregateVersion)).toEqual([1, 2, 3, 4]);
+
+    // Verify Outbox consumer processes all 4 events in order without version gap errors
+    for (const ev of trackEvents) {
+      const res = await h.store.runAtomicConsume('test-consumer', ev, async () => true);
+      expect(res.status).toBe('applied');
+    }
+  });
+
+  it('15. Fix 1.1: Notification failure after ready-event persistence keeps track ready with no duplicate terminal events', async () => {
+    const dir = path.join(tmpRoot, 'case-15-notify-failure-after-ready-persist');
+    const notifyOutbox = vi.fn(async () => {
+      throw new Error('Redis publish failed');
+    });
+    const h = await createTestHarness(dir, {
+      autoSeparateInstrumental: false,
+      notifyOutbox,
+    });
+
+    const created = await enqueueSingleTrack(h);
+    const trackId = created.tracks[0].id;
+    await h.processor.processTrackJob(trackId);
+
+    expect(notifyOutbox).toHaveBeenCalled();
+    const jobState = await h.pipelineRepo.findDownloadJob(created.job.id);
+    expect(jobState?.tracks[0].status).toBe('ready');
+    expect(jobState?.tracks[0].error).toBeNull();
+
+    const trackEvents = h.store.data.outboxEvents
+      .filter((e) => e.aggregateId === trackId)
+      .sort((a, b) => a.aggregateVersion - b.aggregateVersion);
+    expect(trackEvents.map((e) => e.eventType)).toEqual([
+      'download.track.queued',
+      'download.track.downloading',
+      'download.track.processing',
+      'media.track.ready',
+    ]);
+    expect(trackEvents.map((e) => e.aggregateVersion)).toEqual([1, 2, 3, 4]);
+    expect(trackEvents.some((e) => e.eventType === 'download.track.failed')).toBe(false);
   });
 });

@@ -17,6 +17,8 @@ export interface ActivatedMediaResult {
   activePath: string;
   pointerPath: string;
   previousVersionPreserved: number | null;
+  previousAssetId?: string | null;
+  previousPointerContent?: string | null;
 }
 
 export interface ReconciliationSummary {
@@ -77,6 +79,13 @@ export interface MediaAssetRepositoryPort {
     variant: 'original' | 'instrumental',
     version: number,
   ): Promise<void>;
+  deactivateAndRestoreAsset(params: {
+    failedAssetId: string;
+    songId: number;
+    variant: 'original' | 'instrumental';
+    restoreAssetId?: string | null;
+    restoreSongActiveVersion?: number | null;
+  }): Promise<void>;
   markAssetFailed(assetId: string): Promise<void>;
   listAssetsBySong(songId: number): Promise<MediaAssetRecord[]>;
   listAllAssets(): Promise<MediaAssetRecord[]>;
@@ -210,6 +219,8 @@ export class MediaAssetStorage {
         activePath: activeFilePath,
         pointerPath,
         previousVersionPreserved: prevActive ? prevActive.version : null,
+        previousAssetId: prevActive ? prevActive.id : null,
+        previousPointerContent,
       };
     } catch (err) {
       if (pointerTmpWritten) {
@@ -234,6 +245,56 @@ export class MediaAssetStorage {
     } finally {
       await fs.rm(stageDir, { recursive: true, force: true }).catch(() => {});
     }
+  }
+
+  /**
+   * Compensating rollback after stageAndActivate() succeeds when a downstream step
+   * (e.g., library install or catalogue update) fails.
+   * Restores any previous active.json pointer and prior active asset without deleting
+   * any previously valid asset version.
+   */
+  async rollbackActivation(
+    activation: ActivatedMediaResult,
+    options?: { previousSongActiveVersion?: number | null },
+  ): Promise<void> {
+    const pointerPath = activation.pointerPath;
+    const prevPointer = activation.previousPointerContent ?? null;
+
+    if (prevPointer !== null) {
+      await fs.mkdir(path.dirname(pointerPath), { recursive: true });
+      const pointerTmp = `${pointerPath}.rollback-${activation.asset.id}`;
+      await fs.writeFile(pointerTmp, prevPointer, 'utf8');
+      await fsyncFile(pointerTmp);
+      await fs.rename(pointerTmp, pointerPath);
+      await fsyncDirectory(path.dirname(pointerPath));
+    } else {
+      await fs.rm(pointerPath, { force: true });
+    }
+
+    let prevRelativePath: string | null = null;
+    if (prevPointer) {
+      try {
+        prevRelativePath = JSON.parse(prevPointer)?.relativePath ?? null;
+      } catch {
+        prevRelativePath = null;
+      }
+    }
+
+    if (
+      activation.asset.relativePath !== prevRelativePath &&
+      fsSync.existsSync(activation.activePath)
+    ) {
+      await fs.rm(activation.activePath, { force: true }).catch(() => {});
+      await fs.rmdir(path.dirname(activation.activePath)).catch(() => {});
+    }
+
+    await this.repo.deactivateAndRestoreAsset({
+      failedAssetId: activation.asset.id,
+      songId: activation.asset.songId,
+      variant: activation.asset.variant,
+      restoreAssetId: activation.previousAssetId ?? null,
+      restoreSongActiveVersion: options?.previousSongActiveVersion ?? null,
+    });
   }
 
   /**

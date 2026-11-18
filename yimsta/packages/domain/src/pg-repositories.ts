@@ -159,6 +159,36 @@ export class PgMediaAssetRepository implements MediaAssetRepositoryPort {
     });
   }
 
+  async deactivateAndRestoreAsset(params: {
+    failedAssetId: string;
+    songId: number;
+    variant: 'original' | 'instrumental';
+    restoreAssetId?: string | null;
+    restoreSongActiveVersion?: number | null;
+  }): Promise<void> {
+    await this.db.withTransaction(async (_tx, client) => {
+      await client.query(
+        `UPDATE media_assets SET state = 'failed', activated_at = NULL WHERE id = $1`,
+        [params.failedAssetId],
+      );
+      if (params.restoreAssetId) {
+        await client.query(
+          `UPDATE media_assets SET state = 'active' WHERE id = $1 AND song_id = $2 AND variant = $3`,
+          [params.restoreAssetId, params.songId, params.variant],
+        );
+      }
+      if (
+        params.restoreSongActiveVersion !== undefined &&
+        params.restoreSongActiveVersion !== null
+      ) {
+        await client.query(
+          `UPDATE songs SET active_asset_version = $2, updated_at = NOW() WHERE id = $1`,
+          [params.songId, params.restoreSongActiveVersion],
+        );
+      }
+    });
+  }
+
   async markAssetFailed(assetId: string): Promise<void> {
     await this.db.query(`UPDATE media_assets SET state = 'failed' WHERE id = $1`, [assetId]);
   }

@@ -629,13 +629,14 @@ export class TrackPipelineProcessor {
       const runtimeSettings = await this.deps.pipelineRepo.getRuntimePipelineSettings();
 
       // 1. Downloading state -> Outbox
-      await this.emitTrackEvent(track, 'download.track.downloading', 'downloading', nextVersion++, {
+      await this.emitTrackEvent(track, 'download.track.downloading', 'downloading', nextVersion, {
         downloadJobId: track.downloadJobId,
         trackJobId: track.id,
         sessionId: track.sessionId,
         queueItemId: track.queueItemId,
         status: 'downloading',
       } satisfies DownloadTrackProcessingPayload);
+      nextVersion++;
 
       await this.assertNotCancelled(track.id, abortController.signal);
 
@@ -694,13 +695,14 @@ export class TrackPipelineProcessor {
       }
 
       // 2. Processing state -> Outbox
-      await this.emitTrackEvent(track, 'download.track.processing', 'processing', nextVersion++, {
+      await this.emitTrackEvent(track, 'download.track.processing', 'processing', nextVersion, {
         downloadJobId: track.downloadJobId,
         trackJobId: track.id,
         sessionId: track.sessionId,
         queueItemId: track.queueItemId,
         status: 'processing',
       } satisfies DownloadTrackProcessingPayload);
+      nextVersion++;
 
       await this.assertNotCancelled(track.id, abortController.signal);
 
@@ -758,22 +760,41 @@ export class TrackPipelineProcessor {
 
         await this.assertNotCancelled(track.id, abortController.signal);
 
+        const preInstSong = await this.deps.catalogRepo.findSongById(song.id);
+        const previousSongActiveVersion =
+          preInstSong?.activeAssetVersion ?? activatedOrig.asset.version;
+
         if (reuseExistingInst) {
           const activatedInst = await this.deps.mediaStorage.stageAndActivate({
             songId: song.id,
             variant: 'instrumental',
             sourceFilePath: instOut,
           });
-          if (
-            !activatedInst?.activePath ||
-            !this.deps.mediaStorage.resolveActivePath(song.id, 'instrumental')
-          ) {
-            throw new Error(`Instrumental asset activation failed for song ${song.id}`);
+          try {
+            if (
+              !activatedInst?.activePath ||
+              !this.deps.mediaStorage.resolveActivePath(song.id, 'instrumental')
+            ) {
+              throw new Error(`Instrumental asset activation failed for song ${song.id}`);
+            }
+            const updatedSong = await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
+              instrumentalAudioPath: instOut,
+            });
+            if (!updatedSong) {
+              throw new Error(`Song ${song.id} not found during instrumental catalogue update`);
+            }
+            instrumentalInstalled = true;
+          } catch (instErr) {
+            await this.deps.mediaStorage
+              .rollbackActivation(activatedInst, { previousSongActiveVersion })
+              .catch((rbErr) => {
+                this.deps.logger.error(
+                  { trackJobId: track.id, songId: song.id, err: rbErr },
+                  'Failed to roll back reused instrumental activation',
+                );
+              });
+            throw instErr;
           }
-          await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
-            instrumentalAudioPath: instOut,
-          });
-          instrumentalInstalled = true;
         } else {
           const separatedPath = await this.runInstrumentalSeparation({
             inputPath: activatedOrig.activePath,
@@ -801,18 +822,39 @@ export class TrackPipelineProcessor {
             variant: 'instrumental',
             sourceFilePath: separatedPath,
           });
-          if (
-            !activatedInst?.activePath ||
-            !this.deps.mediaStorage.resolveActivePath(song.id, 'instrumental')
-          ) {
-            throw new Error(`Instrumental asset activation failed for song ${song.id}`);
-          }
+          let instOutInstalledThisAttempt = false;
+          try {
+            if (
+              !activatedInst?.activePath ||
+              !this.deps.mediaStorage.resolveActivePath(song.id, 'instrumental')
+            ) {
+              throw new Error(`Instrumental asset activation failed for song ${song.id}`);
+            }
 
-          await atomicInstallFile(separatedPath, instOut);
-          await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
-            instrumentalAudioPath: instOut,
-          });
-          instrumentalInstalled = true;
+            await atomicInstallFile(separatedPath, instOut);
+            instOutInstalledThisAttempt = true;
+
+            const updatedSong = await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
+              instrumentalAudioPath: instOut,
+            });
+            if (!updatedSong) {
+              throw new Error(`Song ${song.id} not found during instrumental catalogue update`);
+            }
+            instrumentalInstalled = true;
+          } catch (instErr) {
+            if (instOutInstalledThisAttempt) {
+              await fs.rm(instOut, { force: true }).catch(() => {});
+            }
+            await this.deps.mediaStorage
+              .rollbackActivation(activatedInst, { previousSongActiveVersion })
+              .catch((rbErr) => {
+                this.deps.logger.error(
+                  { trackJobId: track.id, songId: song.id, err: rbErr },
+                  'Failed to roll back generated instrumental activation',
+                );
+              });
+            throw instErr;
+          }
         }
       }
 
@@ -837,12 +879,11 @@ export class TrackPipelineProcessor {
       await this.assertNotCancelled(track.id, abortController.signal);
 
       // 3. Emit ready outbox event atomically with track ready status
-      terminalEventEmitted = true;
       await this.emitTrackEvent(
         track,
         'media.track.ready',
         'ready',
-        nextVersion++,
+        nextVersion,
         {
           downloadJobId: track.downloadJobId,
           trackJobId: track.id,
@@ -856,6 +897,8 @@ export class TrackPipelineProcessor {
         } satisfies MediaTrackReadyPayload,
         song.id,
       );
+      nextVersion++;
+      terminalEventEmitted = true;
     } catch (err) {
       if (
         err instanceof JobCancelledError ||
@@ -865,13 +908,12 @@ export class TrackPipelineProcessor {
         return;
       }
       if (!terminalEventEmitted) {
-        terminalEventEmitted = true;
         const reason = err instanceof Error ? err.message : String(err);
         await this.emitTrackEvent(
           track,
           'download.track.failed',
           'failed',
-          nextVersion++,
+          nextVersion,
           {
             downloadJobId: track.downloadJobId,
             trackJobId: track.id,
@@ -882,6 +924,8 @@ export class TrackPipelineProcessor {
           null,
           reason,
         );
+        nextVersion++;
+        terminalEventEmitted = true;
       }
     } finally {
       clearInterval(cancelWatch);
@@ -1407,7 +1451,14 @@ export class TrackPipelineProcessor {
     });
 
     if (this.deps.notifyOutbox) {
-      await this.deps.notifyOutbox(OUTBOX_REDIS_CHANNEL, envelope.eventId).catch(() => {});
+      try {
+        await this.deps.notifyOutbox(OUTBOX_REDIS_CHANNEL, envelope.eventId);
+      } catch (notifyErr) {
+        this.deps.logger.warn(
+          { trackJobId: track.id, eventType, eventId: envelope.eventId, err: notifyErr },
+          'Outbox notification failed after durable persistence',
+        );
+      }
     }
   }
 }
