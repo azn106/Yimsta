@@ -99,7 +99,7 @@ async function verifyOutboxDeadLetterConsistency(
   if (event.aggregateType === 'replacement_job') {
     const jobs = await ctx.pipelineRepo.listReplacementJobs();
     const job = jobs.find((j) => j.id === event.aggregateId);
-    if (!job || job.status === 'completed' || job.status === 'failed') {
+    if (!job || job.status === 'ready' || job.status === 'failed') {
       return {
         verified: true,
         notes: `Verified dead-letter: replacement_job ${event.aggregateId} is ${job ? job.status : 'absent'}`,
