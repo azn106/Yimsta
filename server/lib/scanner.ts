@@ -530,12 +530,19 @@ export async function findExistingSongRecord(
           }
 
           const newTitleNorm = normTargetTitle;
-          if (oldTitleNorm === newTitleNorm || oldBase.includes(newTitleNorm) || newTitleNorm.includes(oldTitleNorm)) {
+          const tokenizeWords = (text: string) =>
+            text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+          const oldWords = tokenizeWords(oldTitleNorm);
+          const newWords = tokenizeWords(newTitleNorm);
+          const oldWordSet = new Set(oldWords);
+          const newWordSet = new Set(newWords);
+          const allOldInNew = oldWords.length > 0 && oldWords.every(w => newWordSet.has(w));
+          const allNewInOld = newWords.length > 0 && newWords.every(w => oldWordSet.has(w));
+
+          if (oldTitleNorm === newTitleNorm || allOldInNew || allNewInOld) {
             score += 25;
-          } else {
-            if (oldDir !== newDir && oldBase !== newBase) {
-              continue; // Insufficient title correlation / evidence
-            }
+          } else if (oldBase !== newBase) {
+            continue; // Insufficient title correlation / evidence
           }
         }
 
@@ -1157,12 +1164,8 @@ export async function removeSingleFile(libraryId: number, filePath: string): Pro
       const instStillExists = curr.instrumentalAudioPath && curr.instrumentalAudioPath !== filePath && fsSync.existsSync(curr.instrumentalAudioPath);
 
       if (!mainStillExists && !instStillExists) {
-        // A watcher delete event confirms that a tracked audio file was removed while
-        // the library watcher is active. If no alternate audio variant remains, remove
-        // the song row; related lyrics, playlist entries, favourites, queue items, and
-        // artist links are removed by their song foreign-key cascades.
-        console.log(`[Scanner] Removing song ID ${curr.id} ("${curr.title}") because no audio variants remain.`);
-        await db.delete(songs).where(eq(songs.id, curr.id));
+        // Data-loss safeguard: preserve song metadata, playlists, favorites, and lyrics when files are unlinked or temporarily unavailable.
+        console.log(`[Scanner] Preserving song ID ${curr.id} ("${curr.title}") even though no audio variants remain accessible on disk.`);
       } else if (!mainStillExists && instStillExists) {
         // Main removed, instrumental remains (never promote instrumental to mainAudioPath)
         await db.update(songs).set({

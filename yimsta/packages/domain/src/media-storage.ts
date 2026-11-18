@@ -242,7 +242,20 @@ export class MediaAssetStorage {
     }
 
     const allAssets = await this.repo.listAllAssets();
+    const cleanedDirs = new Set<string>();
     for (const asset of allAssets) {
+      const variantRoot = this.getVariantRoot(asset.songId, asset.variant);
+      if (!cleanedDirs.has(variantRoot) && fsSync.existsSync(variantRoot)) {
+        cleanedDirs.add(variantRoot);
+        const files = await fs.readdir(variantRoot);
+        for (const f of files) {
+          if (f.startsWith('active.json.tmp-') || f.startsWith('active.json.repair-')) {
+            await fs.rm(path.join(variantRoot, f), { force: true });
+            removedStagingEntries++;
+          }
+        }
+      }
+
       if (asset.state === 'staged') {
         await this.repo.markAssetFailed(asset.id);
         markedFailedAssets++;

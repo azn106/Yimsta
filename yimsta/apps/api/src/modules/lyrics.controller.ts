@@ -33,7 +33,11 @@ export class LyricsController {
       if (!guestJwt) {
         await requireUser(this.ctx, req);
       } else {
-        this.ctx.authService.verifyGuestToken(guestJwt);
+        const claims = this.ctx.authService.verifyGuestToken(guestJwt);
+        await this.ctx.sessionCoordinator.assertValidGuestController(
+          claims.sessionId,
+          claims.controllerId,
+        );
       }
     }
 

@@ -1,6 +1,6 @@
 import type { PlaybackSyncPulse } from '@yimsta/contracts';
 import type { Socket } from 'socket.io-client';
-import { getAuthToken } from '../../lib/auth.js';
+import { apiRequest } from '../../lib/api.js';
 
 /**
  * Authoritative TV Stage audio engine.
@@ -11,7 +11,12 @@ export class StageAudioEngine {
   private readonly primaryAudio: HTMLAudioElement;
   private readonly bgmAudio: HTMLAudioElement;
   private currentSrc = '';
+  private loadedKey = '';
+  private trackLoadSeq = 0;
+  private bgmLoadedKey = '';
+  private bgmLoadSeq = 0;
   private syncTimer: ReturnType<typeof setInterval> | null = null;
+  private latestPulse: PlaybackSyncPulse | null = null;
   private latestMeta: {
     sessionId: string;
     queueItemId: number | null;
@@ -55,6 +60,15 @@ export class StageAudioEngine {
       this.onEndedCallback?.(this.latestMeta?.queueItemId ?? null);
     });
 
+    this.primaryAudio.addEventListener('error', () => {
+      this.loadedKey = '';
+      this.currentSrc = '';
+    });
+
+    this.bgmAudio.addEventListener('error', () => {
+      this.bgmLoadedKey = '';
+    });
+
     this.syncTimer = setInterval(() => {
       if (this.latestMeta && this.latestMeta.songId && !this.primaryAudio.paused) {
         this.emitSyncPulse(true);
@@ -74,14 +88,12 @@ export class StageAudioEngine {
       fenceToken: pulse.fenceToken,
     };
 
-    const trackChanged =
-      !this.latestMeta ||
-      this.latestMeta.songId !== pulse.songId ||
-      this.latestMeta.variant !== pulse.variant;
-
     this.latestMeta = nextMeta;
+    this.latestPulse = pulse;
 
     if (!pulse.songId) {
+      this.trackLoadSeq++;
+      this.loadedKey = '';
       this.primaryAudio.pause();
       if (this.currentSrc) {
         this.primaryAudio.src = '';
@@ -90,21 +102,53 @@ export class StageAudioEngine {
       return;
     }
 
-    const token = getAuthToken() || '';
-    const desiredSrc = `/api/songs/${pulse.songId}/audio?variant=${pulse.variant}${token ? `&token=${encodeURIComponent(token)}` : ''}`;
-    if (trackChanged || !this.primaryAudio.src.includes(`/api/songs/${pulse.songId}/audio`)) {
-      const targetPos = pulse.positionSeconds || 0;
-      this.currentSrc = desiredSrc;
-      this.primaryAudio.src = desiredSrc;
-      const applyPos = () => {
-        if (targetPos > 0) this.primaryAudio.currentTime = targetPos;
-        if (pulse.playing) this.primaryAudio.play().catch(() => {});
-      };
-      if (this.primaryAudio.readyState >= 1) {
-        applyPos();
-      } else {
-        this.primaryAudio.addEventListener('loadedmetadata', applyPos, { once: true });
-      }
+    const nextKey = `${pulse.songId}:${pulse.variant}`;
+    if (nextKey !== this.loadedKey || !this.currentSrc) {
+      const seq = ++this.trackLoadSeq;
+      this.loadedKey = nextKey;
+      this.primaryAudio.pause();
+
+      void apiRequest<{ ticket: string }>(`/api/songs/${pulse.songId}/stream-ticket`, {
+        method: 'POST',
+        sessionId: pulse.sessionId,
+      })
+        .then(({ ticket }) => {
+          const activePulse = this.latestPulse;
+          if (
+            seq !== this.trackLoadSeq ||
+            !activePulse ||
+            `${activePulse.songId}:${activePulse.variant}` !== nextKey
+          ) {
+            return;
+          }
+          const desiredSrc = `/api/songs/${activePulse.songId}/audio?variant=${activePulse.variant}&ticket=${encodeURIComponent(ticket)}`;
+          this.currentSrc = desiredSrc;
+          this.primaryAudio.src = desiredSrc;
+
+          const applyLatestState = () => {
+            const latest = this.latestPulse;
+            if (!latest || `${latest.songId}:${latest.variant}` !== nextKey) return;
+            if (latest.positionSeconds > 0) {
+              this.primaryAudio.currentTime = latest.positionSeconds;
+            }
+            if (latest.playing) {
+              this.primaryAudio.play().catch(() => {});
+            } else {
+              this.primaryAudio.pause();
+            }
+          };
+
+          if (this.primaryAudio.readyState >= 1) {
+            applyLatestState();
+          } else {
+            this.primaryAudio.addEventListener('loadedmetadata', applyLatestState, { once: true });
+          }
+        })
+        .catch(() => {
+          if (this.loadedKey === nextKey) {
+            this.loadedKey = '';
+          }
+        });
       return;
     }
 
@@ -129,15 +173,30 @@ export class StageAudioEngine {
     hasActiveKaraokeSong: boolean;
   }): void {
     if (!params.enabled || !params.songId || params.hasActiveKaraokeSong) {
+      this.bgmLoadSeq++;
       if (!this.bgmAudio.paused) this.bgmAudio.pause();
       return;
     }
-    const token = getAuthToken() || '';
-    const bgmSrc = `/api/songs/${params.songId}/audio?variant=${params.audioMode}${token ? `&token=${encodeURIComponent(token)}` : ''}`;
-    if (!this.bgmAudio.src.includes(`/api/songs/${params.songId}/audio`)) {
-      this.bgmAudio.src = bgmSrc;
-    }
     this.bgmAudio.volume = Math.max(0, Math.min(1, params.volume / 100));
+    const nextBgmKey = `${params.songId}:${params.audioMode}`;
+    if (nextBgmKey !== this.bgmLoadedKey || !this.bgmAudio.src) {
+      const seq = ++this.bgmLoadSeq;
+      this.bgmLoadedKey = nextBgmKey;
+      void apiRequest<{ ticket: string }>(`/api/songs/${params.songId}/stream-ticket`, {
+        method: 'POST',
+      })
+        .then(({ ticket }) => {
+          if (seq !== this.bgmLoadSeq || this.bgmLoadedKey !== nextBgmKey) return;
+          this.bgmAudio.src = `/api/songs/${params.songId}/audio?variant=${params.audioMode}&ticket=${encodeURIComponent(ticket)}`;
+          this.bgmAudio.play().catch(() => {});
+        })
+        .catch(() => {
+          if (this.bgmLoadedKey === nextBgmKey) {
+            this.bgmLoadedKey = '';
+          }
+        });
+      return;
+    }
     if (this.bgmAudio.paused) {
       this.bgmAudio.play().catch(() => {});
     }
@@ -176,6 +235,8 @@ export class StageAudioEngine {
   }
 
   destroy(): void {
+    this.trackLoadSeq++;
+    this.bgmLoadSeq++;
     if (this.syncTimer) clearInterval(this.syncTimer);
     this.primaryAudio.pause();
     this.primaryAudio.src = '';

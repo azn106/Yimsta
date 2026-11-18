@@ -2,7 +2,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Queue } from 'bullmq';
 import { Redis } from 'ioredis';
-import { createLogger, loadConfig, type YimstaConfig, type YimstaLogger } from '@yimsta/config';
+import {
+  assertPreviewModeSafety,
+  createLogger,
+  loadConfig,
+  type YimstaConfig,
+  type YimstaLogger,
+} from '@yimsta/config';
 import {
   DownloaderSettingsSchema,
   type DownloaderSettings,
@@ -163,7 +169,7 @@ function createSettingsStore(
       return memoryStore.data.settings.get(key);
     }
     if (dbHandle) {
-      const res = await dbHandle.pool.query('SELECT value FROM settings WHERE key = $1 LIMIT 1', [key]);
+      const res = await dbHandle.query('SELECT value FROM settings WHERE key = $1 LIMIT 1', [key]);
       return res.rows[0]?.value;
     }
     return undefined;
@@ -179,7 +185,7 @@ function createSettingsStore(
       return;
     }
     if (dbHandle) {
-      await dbHandle.pool.query(
+      await dbHandle.query(
         `INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, NOW())
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
         [key, JSON.stringify(value)],
@@ -199,7 +205,7 @@ function createSettingsStore(
         out.backgroundMusic = await this.getBackgroundMusicSettings();
         return out;
       }
-      const res = await dbHandle!.pool.query('SELECT key, value FROM settings');
+      const res = await dbHandle!.query('SELECT key, value FROM settings');
       const out: Record<string, unknown> = {};
       for (const r of res.rows) {
         if (r.key !== 'downloader_concurrency') out[r.key] = r.value;
@@ -301,6 +307,7 @@ function createSettingsStore(
 export interface CreateYimstaContextOptions {
   mode?: 'memory' | 'postgres';
   config?: YimstaConfig;
+  envOverride?: NodeJS.ProcessEnv;
   memoryStore?: InMemoryYimstaStore;
   resolver?: ExternalResolverPort;
   queuePort?: JobQueueEnqueuePort;
@@ -311,7 +318,8 @@ export interface CreateYimstaContextOptions {
 export async function createYimstaContext(
   options: CreateYimstaContextOptions = {},
 ): Promise<YimstaContext> {
-  const config = options.config ?? loadConfig();
+  const config = options.config ?? loadConfig(options.envOverride);
+  assertPreviewModeSafety(config);
   const mode = options.mode ?? (process.env.YIMSTA_STORAGE_MODE === 'memory' ? 'memory' : 'postgres');
   const logger = createLogger({ service: 'yimsta-api', level: config.logLevel });
 
@@ -416,34 +424,53 @@ export async function createYimstaContext(
 
   const catalogService = new CatalogService(catalogRepo, config.storage.artworkDir);
 
-  // The AI Studio preview uses the isolated in-memory catalog. Re-register the
-  // repository's existing sample folder there so the preview can display real
-  // tracks without copying media into persistent storage or touching user data.
+  // The AI Studio preview uses the isolated preview catalog. Register the
+  // repository's existing sample folder only when PREVIEW_MODE=true and
+  // AUTO_REGISTER_SAMPLE_LIBRARY=true in a non-production environment.
   if (
+    config.previewMode &&
     config.nodeEnv !== 'production' &&
-    process.env.AUTO_REGISTER_SAMPLE_LIBRARY === 'true'
+    (config.autoRegisterSampleLibrary || process.env.AUTO_REGISTER_SAMPLE_LIBRARY === 'true')
   ) {
-    const sampleDir = path.resolve(process.cwd(), 'sample');
-    try {
-      await fs.access(sampleDir);
-      let sampleLibrary = await catalogRepo.findLibraryByPath(sampleDir);
-
-      if (!sampleLibrary) {
-        sampleLibrary = await catalogRepo.createLibrary('Sample Library', sampleDir);
+    const sampleCandidates = [
+      path.resolve(process.cwd(), 'sample'),
+      path.resolve(process.cwd(), '../sample'),
+      path.resolve(process.cwd(), '../../sample'),
+    ];
+    let sampleDir: string | null = null;
+    for (const candidate of sampleCandidates) {
+      try {
+        await fs.access(candidate);
+        sampleDir = candidate;
+        break;
+      } catch {
+        // Try next candidate
       }
+    }
 
-      if (sampleLibrary) {
-        const existingSongs = await catalogRepo.findSongsByLibrary(sampleLibrary.id);
-        if (existingSongs.length === 0) {
-          const scan = await catalogService.scanLibrary(sampleLibrary.id);
-          logger.info(
-            { libraryId: sampleLibrary.id, ...scan },
-            'Preview sample library registration and scan completed',
-          );
+    if (sampleDir) {
+      try {
+        let sampleLibrary = await catalogRepo.findLibraryByPath(sampleDir);
+
+        if (!sampleLibrary) {
+          sampleLibrary = await catalogRepo.createLibrary('Sample Library', sampleDir);
         }
+
+        if (sampleLibrary) {
+          const existingSongs = await catalogRepo.findSongsByLibrary(sampleLibrary.id);
+          if (existingSongs.length === 0) {
+            const scan = await catalogService.scanLibrary(sampleLibrary.id);
+            logger.info(
+              { libraryId: sampleLibrary.id, sampleDir, ...scan },
+              'Preview sample library registration and scan completed',
+            );
+          }
+        }
+      } catch (err) {
+        logger.error({ sampleDir, err }, 'Preview sample library registration failed');
       }
-    } catch (err) {
-      logger.error({ sampleDir, err }, 'Preview sample library registration failed');
+    } else {
+      logger.warn({ sampleCandidates }, 'Preview sample library directory not found');
     }
   }
 

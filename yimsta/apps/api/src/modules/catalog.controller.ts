@@ -8,6 +8,7 @@ import {
   Delete,
   Get,
   Head,
+  HttpCode,
   Inject,
   NotFoundException,
   Param,
@@ -27,6 +28,7 @@ import {
   SongFilterQuerySchema,
   UpdatePlaylistSchema,
 } from '@yimsta/contracts';
+import { DomainAuthError } from '@yimsta/domain';
 import { extractGuestToken, requireAdmin, requireUser, tryOptionalUser } from '../runtime/auth-guards.js';
 import { YIMSTA_CONTEXT, type YimstaContext } from '../runtime/yimsta-context.js';
 
@@ -128,6 +130,58 @@ export class CatalogController {
     return { song: await this.ctx.catalogService.toSongDto(song) };
   }
 
+  @Post('songs/:id/stream-ticket')
+  @HttpCode(200)
+  async issueStreamTicket(
+    @Req() req: Request,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    let actor:
+      | { actorKind: 'user'; sub: number }
+      | { actorKind: 'guest'; sub: string; sessionId: string; controllerId: string };
+
+    const user = await tryOptionalUser(this.ctx, req);
+    if (user) {
+      const userRec = await this.ctx.usersRepo.findById(user.sub);
+      if (!userRec) {
+        throw new DomainAuthError(401, 'USER_NOT_FOUND', 'User account no longer exists');
+      }
+      actor = { actorKind: 'user', sub: user.sub };
+    } else {
+      const guestJwt = extractGuestToken(req);
+      if (!guestJwt) {
+        await requireUser(this.ctx, req);
+        throw new DomainAuthError(401, 'UNAUTHORIZED', 'Authentication required');
+      }
+      const claims = this.ctx.authService.verifyGuestToken(guestJwt);
+      await this.ctx.sessionCoordinator.assertValidGuestController(
+        claims.sessionId,
+        claims.controllerId,
+      );
+      actor = {
+        actorKind: 'guest',
+        sub: claims.controllerId,
+        sessionId: claims.sessionId,
+        controllerId: claims.controllerId,
+      };
+    }
+
+    const song = await this.ctx.catalogRepo.findSongById(id);
+    if (!song) {
+      throw new NotFoundException(`Song ${id} not found`);
+    }
+
+    const { ticket, expiresAt } = this.ctx.authService.issueMediaTicket({
+      songId: id,
+      ...actor,
+    });
+    return {
+      ticket,
+      expiresAt,
+      songId: id,
+    };
+  }
+
   @Head('songs/:id/audio')
   async headAudio(
     @Req() req: Request,
@@ -155,13 +209,46 @@ export class CatalogController {
     variantQuery: string | undefined,
     headOnly: boolean,
   ): Promise<void> {
-    const user = await tryOptionalUser(this.ctx, req);
-    if (!user) {
-      const guestJwt = extractGuestToken(req);
-      if (!guestJwt) {
-        await requireUser(this.ctx, req);
+    if (typeof req.query?.token === 'string' || typeof req.query?.guestToken === 'string') {
+      throw new DomainAuthError(
+        401,
+        'QUERY_TOKEN_DISALLOWED',
+        'Query-string account or guest tokens are disallowed; use ?ticket= from POST /api/songs/:id/stream-ticket or Authorization headers',
+      );
+    }
+
+    const ticket = typeof req.query?.ticket === 'string' ? req.query.ticket.trim() : '';
+    if (ticket) {
+      const claims = this.ctx.authService.verifyMediaTicket(ticket, songId);
+      if (claims.actorKind === 'guest' && claims.sessionId && claims.controllerId) {
+        await this.ctx.sessionCoordinator.assertValidGuestController(
+          claims.sessionId,
+          claims.controllerId,
+        );
+      } else if (claims.actorKind === 'user') {
+        const userRec = await this.ctx.usersRepo.findById(Number(claims.sub));
+        if (!userRec) {
+          throw new DomainAuthError(401, 'USER_NOT_FOUND', 'User account no longer exists');
+        }
+      }
+    } else {
+      const user = await tryOptionalUser(this.ctx, req);
+      if (user) {
+        const userRec = await this.ctx.usersRepo.findById(user.sub);
+        if (!userRec) {
+          throw new DomainAuthError(401, 'USER_NOT_FOUND', 'User account no longer exists');
+        }
       } else {
-        this.ctx.authService.verifyGuestToken(guestJwt);
+        const guestJwt = extractGuestToken(req);
+        if (!guestJwt) {
+          await requireUser(this.ctx, req);
+        } else {
+          const claims = this.ctx.authService.verifyGuestToken(guestJwt);
+          await this.ctx.sessionCoordinator.assertValidGuestController(
+            claims.sessionId,
+            claims.controllerId,
+          );
+        }
       }
     }
 
@@ -193,7 +280,8 @@ export class CatalogController {
 
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Content-Type', mimeType);
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
 
     const rangeHeader = req.headers.range;
     if (!rangeHeader) {

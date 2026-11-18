@@ -256,9 +256,22 @@ export class InMemorySessionRepository implements SessionRepositoryPort {
     return this.store.data.roomStates.find((r) => r.sessionId === sessionId) ?? null;
   }
 
-  async updateRoomState(sessionId: string, patch: Partial<RoomStateRecord>): Promise<RoomStateRecord> {
+  async updateRoomState(
+    sessionId: string,
+    patch: Partial<RoomStateRecord>,
+    options?: { expectedFenceToken?: number },
+  ): Promise<RoomStateRecord> {
     const st = this.store.data.roomStates.find((r) => r.sessionId === sessionId);
     if (!st) throw new Error(`Room state missing for ${sessionId}`);
+    if (options?.expectedFenceToken !== undefined) {
+      const session = this.store.data.sessions.find((s) => s.id === sessionId);
+      if (!session || session.fenceToken !== options.expectedFenceToken) {
+        const err = new Error('Stale fence token detected at room state mutation boundary');
+        (err as any).statusCode = 409;
+        (err as any).code = 'STALE_FENCE_TOKEN';
+        throw err;
+      }
+    }
     Object.assign(st, patch, { updatedAt: new Date() });
     return st;
   }

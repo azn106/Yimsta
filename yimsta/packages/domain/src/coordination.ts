@@ -2,6 +2,7 @@ import { CoordinationUnavailableError, DbHandle, InMemoryYimstaStore, acquirePgA
 
 export interface CoordinationLockResult<T> {
   fenceToken: number;
+  previousFenceToken: number;
   degradedCoordination: boolean;
   result: T;
 }
@@ -10,7 +11,11 @@ export interface RoomCoordinationPort {
   isRedisHealthy(): boolean;
   withRoomCoordination<T>(
     sessionId: string,
-    fn: (ctx: { fenceToken: number; degradedCoordination: boolean }) => Promise<T>,
+    fn: (ctx: {
+      fenceToken: number;
+      previousFenceToken: number;
+      degradedCoordination: boolean;
+    }) => Promise<T>,
   ): Promise<CoordinationLockResult<T>>;
   allocateNextFenceToken(sessionId: string): Promise<{ fenceToken: number; degraded: boolean }>;
   getHighestFenceToken(sessionId: string): Promise<number>;
@@ -56,21 +61,13 @@ export class ResilientRoomCoordinator implements RoomCoordinationPort {
     return this.redisHealthy && Boolean(this.options.redis);
   }
 
-  async getHighestFenceToken(sessionId: string): Promise<number> {
-    if (this.isRedisHealthy() && this.options.redis) {
-      try {
-        const val = await this.options.redis.get(`yimsta:room:fence:${sessionId}`);
-        if (val) return Number(val) || 0;
-      } catch {
-        this.redisHealthy = false;
-      }
-    }
+  private async readPersistedFenceToken(sessionId: string): Promise<number> {
     if (this.options.inMemoryStore) {
       const s = this.options.inMemoryStore.data.sessions.find((row) => row.id === sessionId);
       return s?.fenceToken ?? 0;
     }
     if (this.options.dbHandle) {
-      const res = await this.options.dbHandle.pool.query(
+      const res = await this.options.dbHandle.query(
         'SELECT fence_token FROM sessions WHERE id = $1',
         [sessionId],
       );
@@ -79,13 +76,49 @@ export class ResilientRoomCoordinator implements RoomCoordinationPort {
     return 0;
   }
 
+  private async syncPersistedFenceToken(sessionId: string, fenceToken: number): Promise<void> {
+    if (this.options.inMemoryStore) {
+      const s = this.options.inMemoryStore.data.sessions.find((row) => row.id === sessionId);
+      if (s && fenceToken > s.fenceToken) {
+        s.fenceToken = fenceToken;
+      }
+      return;
+    }
+    if (this.options.dbHandle) {
+      await this.options.dbHandle.query(
+        'UPDATE sessions SET fence_token = GREATEST(fence_token, $2) WHERE id = $1',
+        [sessionId, fenceToken],
+      );
+    }
+  }
+
+  async getHighestFenceToken(sessionId: string): Promise<number> {
+    const persisted = await this.readPersistedFenceToken(sessionId);
+    if (this.isRedisHealthy() && this.options.redis) {
+      try {
+        const val = await this.options.redis.get(`yimsta:room:fence:${sessionId}`);
+        if (val) return Math.max(persisted, Number(val) || 0);
+      } catch {
+        this.redisHealthy = false;
+      }
+    }
+    return persisted;
+  }
+
   async allocateNextFenceToken(
     sessionId: string,
   ): Promise<{ fenceToken: number; degraded: boolean }> {
     if (this.isRedisHealthy() && this.options.redis) {
       try {
-        const token = await this.options.redis.incr(`yimsta:room:fence:${sessionId}`);
-        return { fenceToken: Number(token), degraded: false };
+        const persisted = await this.readPersistedFenceToken(sessionId);
+        const fenceKey = `yimsta:room:fence:${sessionId}`;
+        let token = Number(await this.options.redis.incr(fenceKey));
+        if (token <= persisted) {
+          token = persisted + 1;
+          await this.options.redis.set(fenceKey, String(token));
+        }
+        await this.syncPersistedFenceToken(sessionId, token);
+        return { fenceToken: token, degraded: false };
       } catch {
         this.redisHealthy = false;
       }
@@ -127,27 +160,57 @@ export class ResilientRoomCoordinator implements RoomCoordinationPort {
 
   async withRoomCoordination<T>(
     sessionId: string,
-    fn: (ctx: { fenceToken: number; degradedCoordination: boolean }) => Promise<T>,
+    fn: (ctx: {
+      fenceToken: number;
+      previousFenceToken: number;
+      degradedCoordination: boolean;
+    }) => Promise<T>,
   ): Promise<CoordinationLockResult<T>> {
     // 1. Primary path: Redis distributed lock + monotonic fence token
     if (this.isRedisHealthy() && this.options.redis) {
       const lockKey = `yimsta:room:lock:${sessionId}`;
+      const fenceKey = `yimsta:room:fence:${sessionId}`;
       const ownerToken = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       try {
         const acquired = await this.options.redis.set(lockKey, ownerToken, 'PX', 10_000, 'NX');
         if (acquired) {
           try {
-            const fenceToken = await this.options.redis.incr(`yimsta:room:fence:${sessionId}`);
-            const result = await fn({ fenceToken: Number(fenceToken), degradedCoordination: false });
-            return { fenceToken: Number(fenceToken), degradedCoordination: false, result };
+            const persisted = await this.readPersistedFenceToken(sessionId);
+            const rawRedis = Number(await this.options.redis.incr(fenceKey));
+            let fenceToken = rawRedis;
+            let previousFenceToken = Math.max(persisted, rawRedis - 1);
+            if (rawRedis <= persisted) {
+              previousFenceToken = persisted;
+              fenceToken = persisted + 1;
+              await this.options.redis.set(fenceKey, String(fenceToken));
+            }
+            await this.syncPersistedFenceToken(sessionId, fenceToken);
+            const result = await fn({
+              fenceToken,
+              previousFenceToken,
+              degradedCoordination: false,
+            });
+            return {
+              fenceToken,
+              previousFenceToken,
+              degradedCoordination: false,
+              result,
+            };
           } finally {
             try {
               await this.options.redis.eval(RELEASE_LOCK_LUA, 1, lockKey, ownerToken);
             } catch {}
           }
         }
-      } catch {
-        // Fall through to fail-closed PG advisory lock fallback
+        // Contended lock wait/fallthrough -> fail closed if Redis failed or locked out
+      } catch (err) {
+        // Only fall back on transport/Redis errors, propagate domain errors
+        if (err instanceof Error && err.name && err.name !== 'ReplyError' && !('command' in err)) {
+          const msg = err.message.toLowerCase();
+          if (!msg.includes('redis') && !msg.includes('connection') && !msg.includes('econn')) {
+            throw err;
+          }
+        }
         this.redisHealthy = false;
       }
     }
@@ -163,12 +226,13 @@ export class ResilientRoomCoordinator implements RoomCoordinationPort {
       return this.options.dbHandle.withTransaction(async (_tx, client) => {
         await acquirePgAdvisoryXactLock(client, `room:${sessionId}`);
         const res = await client.query(
-          `UPDATE sessions SET fence_token = fence_token + 1 WHERE id = $1 RETURNING fence_token`,
+          `UPDATE sessions SET fence_token = fence_token + 1 WHERE id = $1 RETURNING fence_token, fence_token - 1 AS prev_fence_token`,
           [sessionId],
         );
         const fenceToken = Number(res.rows[0]?.fence_token ?? 1);
-        const result = await fn({ fenceToken, degradedCoordination: true });
-        return { fenceToken, degradedCoordination: true, result };
+        const previousFenceToken = Number(res.rows[0]?.prev_fence_token ?? 0);
+        const result = await fn({ fenceToken, previousFenceToken, degradedCoordination: true });
+        return { fenceToken, previousFenceToken, degradedCoordination: true, result };
       });
     }
 
@@ -177,9 +241,10 @@ export class ResilientRoomCoordinator implements RoomCoordinationPort {
       return store.withLock(`pg_advisory:room:${sessionId}`, async () => {
         return store.withTransaction(async () => {
           const session = store.data.sessions.find((s) => s.id === sessionId);
+          const previousFenceToken = session ? session.fenceToken : 0;
           const fenceToken = session ? ++session.fenceToken : 1;
-          const result = await fn({ fenceToken, degradedCoordination: true });
-          return { fenceToken, degradedCoordination: true, result };
+          const result = await fn({ fenceToken, previousFenceToken, degradedCoordination: true });
+          return { fenceToken, previousFenceToken, degradedCoordination: true, result };
         });
       });
     }

@@ -65,6 +65,7 @@ export interface SessionRepositoryPort {
   updateRoomState(
     sessionId: string,
     patch: Partial<RoomStateRecord>,
+    options?: { expectedFenceToken?: number },
   ): Promise<RoomStateRecord>;
   listQueue(sessionId: string): Promise<QueueItemRecord[]>;
   findQueueItemById(itemId: number): Promise<QueueItemRecord | null>;
@@ -100,6 +101,17 @@ function generateRoomCode(): string {
 }
 
 export class SessionCoordinatorService {
+  private readonly playbackSyncCache = new Map<
+    string,
+    {
+      pulse: PlaybackSyncPulse;
+      persistedAtMs: number;
+      lastPersistedPlaying: boolean;
+      lastPersistedSongId: number | null;
+      lastPersistedPositionSeconds: number;
+    }
+  >();
+
   constructor(
     private readonly repo: SessionRepositoryPort,
     private readonly coordinator: RoomCoordinationPort,
@@ -202,19 +214,36 @@ export class SessionCoordinatorService {
     return ctrl;
   }
 
-  async closeSession(sessionId: string, actingUserId?: number): Promise<SessionRecord> {
-    const coordinated = await this.coordinator.withRoomCoordination(sessionId, async () => {
+  async closeSession(
+    sessionId: string,
+    actingUserId?: number,
+    actingUserRole?: 'admin' | 'user',
+  ): Promise<SessionRecord> {
+    const coordinated = await this.coordinator.withRoomCoordination(sessionId, async (ctx) => {
       const session = await this.repo.findSessionById(sessionId);
       if (!session) {
         throw new SessionDomainError(404, 'SESSION_NOT_FOUND', `Session ${sessionId} not found`);
       }
-      if (actingUserId !== undefined && session.hostUserId !== actingUserId) {
-        // Admin override handled cleanly in caller if needed
+      if (
+        actingUserId !== undefined &&
+        actingUserRole !== 'admin' &&
+        session.hostUserId !== actingUserId
+      ) {
+        throw new DomainAuthError(
+          403,
+          'FORBIDDEN_HOST_ONLY',
+          'Only the room host or an administrator may close this session',
+        );
       }
       const closed = await this.repo.closeSession(sessionId, new Date());
-      await this.repo.updateRoomState(sessionId, {
-        playing: false,
-      });
+      await this.repo.updateRoomState(
+        sessionId,
+        {
+          playing: false,
+        },
+        { expectedFenceToken: ctx.fenceToken },
+      );
+      this.playbackSyncCache.delete(sessionId);
       return closed!;
     });
     return coordinated.result;
@@ -226,13 +255,83 @@ export class SessionCoordinatorService {
       if (!session || session.status !== 'active') {
         throw new SessionDomainError(404, 'SESSION_NOT_ACTIVE', 'Session is not active');
       }
-      if (fenceToken !== undefined && fenceToken > 0 && fenceToken < session.fenceToken - 1) {
+      if (fenceToken !== undefined && fenceToken > 0 && fenceToken < ctx.previousFenceToken) {
         throw new SessionDomainError(409, 'STALE_FENCE_TOKEN', 'Stale host heartbeat fence token');
       }
       await this.repo.updateHostHeartbeat(sessionId, new Date());
       return ctx.fenceToken;
     });
     return { fenceToken: coordinated.fenceToken };
+  }
+
+  async updateLyricsSettings(
+    sessionId: string,
+    settings: Record<string, unknown>,
+  ): Promise<SessionStateDto> {
+    const coordinated = await this.coordinator.withRoomCoordination(sessionId, async (ctx) => {
+      const session = await this.repo.findSessionById(sessionId);
+      if (!session || session.status !== 'active') {
+        throw new SessionDomainError(404, 'SESSION_NOT_ACTIVE', 'Session is not active');
+      }
+      await this.repo.updateRoomState(
+        sessionId,
+        { lyricsSettings: settings },
+        { expectedFenceToken: ctx.fenceToken },
+      );
+    });
+    return this.getSessionState(sessionId, coordinated.degradedCoordination);
+  }
+
+  async recordPlaybackSyncPulse(
+    pulse: PlaybackSyncPulse,
+    nowMs = Date.now(),
+  ): Promise<{ persisted: boolean }> {
+    const session = await this.repo.findSessionById(pulse.sessionId);
+    if (!session || session.status !== 'active') {
+      throw new SessionDomainError(404, 'SESSION_NOT_ACTIVE', 'Session is not active');
+    }
+    if (pulse.fenceToken < session.fenceToken) {
+      throw new SessionDomainError(409, 'STALE_FENCE_TOKEN', 'Playback sync pulse rejected due to stale fenceToken');
+    }
+
+    const prev = this.playbackSyncCache.get(pulse.sessionId);
+    const stateChanged =
+      !prev ||
+      prev.lastPersistedPlaying !== pulse.playing ||
+      prev.lastPersistedSongId !== pulse.songId;
+    const elapsedMs = prev ? nowMs - prev.persistedAtMs : Number.POSITIVE_INFINITY;
+    const driftedSec = prev ? Math.abs(pulse.positionSeconds - prev.lastPersistedPositionSeconds) : Number.POSITIVE_INFINITY;
+    const shouldPersist = stateChanged || (elapsedMs >= 5000 && driftedSec >= 5);
+
+    if (shouldPersist) {
+      await this.repo.updateRoomState(
+        pulse.sessionId,
+        {
+          positionSeconds: Math.round(pulse.positionSeconds),
+          positionMs: Math.round(pulse.positionSeconds * 1000),
+          playing: pulse.playing,
+          durationSeconds: Math.round(pulse.durationSeconds),
+        },
+        { expectedFenceToken: session.fenceToken },
+      );
+      this.playbackSyncCache.set(pulse.sessionId, {
+        pulse,
+        persistedAtMs: nowMs,
+        lastPersistedPlaying: pulse.playing,
+        lastPersistedSongId: pulse.songId,
+        lastPersistedPositionSeconds: pulse.positionSeconds,
+      });
+      return { persisted: true };
+    }
+
+    this.playbackSyncCache.set(pulse.sessionId, {
+      pulse,
+      persistedAtMs: prev.persistedAtMs,
+      lastPersistedPlaying: prev.lastPersistedPlaying,
+      lastPersistedSongId: prev.lastPersistedSongId,
+      lastPersistedPositionSeconds: prev.lastPersistedPositionSeconds,
+    });
+    return { persisted: false };
   }
 
   /**
@@ -262,14 +361,20 @@ export class SessionCoordinatorService {
     const state = await this.repo.getRoomState(sessionId);
     const queue = await this.repo.listQueue(sessionId);
     const currentItem = queue.find((q) => q.status === 'playing' && q.songId !== null) ?? null;
+    const activeSongId = currentItem?.songId ?? state?.currentSongId ?? null;
+    const cachedSync = this.playbackSyncCache.get(sessionId);
+    const useCachedPos =
+      cachedSync &&
+      cachedSync.pulse.songId === activeSongId &&
+      cachedSync.pulse.fenceToken >= session.fenceToken;
 
     const playback: PlaybackSyncPulse = {
       sessionId: session.id,
       queueItemId: currentItem?.id ?? state?.currentQueueItemId ?? null,
-      songId: currentItem?.songId ?? state?.currentSongId ?? null,
-      playing: Boolean(state?.playing && (currentItem?.songId ?? state?.currentSongId)),
-      positionSeconds: state?.positionSeconds ?? 0,
-      durationSeconds: state?.durationSeconds ?? 0,
+      songId: activeSongId,
+      playing: Boolean((useCachedPos ? cachedSync!.pulse.playing : state?.playing) && activeSongId),
+      positionSeconds: useCachedPos ? cachedSync!.pulse.positionSeconds : (state?.positionSeconds ?? 0),
+      durationSeconds: useCachedPos ? cachedSync!.pulse.durationSeconds : (state?.durationSeconds ?? 0),
       variant: state?.variant ?? this.defaults.audioMode,
       lyricsFormat: state?.lyricsFormat ?? this.defaults.lyricsMode,
       lrcOffsetMs: state?.lrcOffsetMs ?? 0,
@@ -303,7 +408,7 @@ export class SessionCoordinatorService {
     controllerId?: string | null;
     singerName?: string | null;
   }): Promise<SessionStateDto> {
-    const coordinated = await this.coordinator.withRoomCoordination(params.sessionId, async () => {
+    const coordinated = await this.coordinator.withRoomCoordination(params.sessionId, async (ctx) => {
       const session = await this.repo.findSessionById(params.sessionId);
       if (!session || session.status !== 'active') {
         throw new SessionDomainError(404, 'SESSION_NOT_ACTIVE', 'Session not found or closed');
@@ -331,16 +436,20 @@ export class SessionCoordinatorService {
       });
 
       if (!hasPlaying) {
-        await this.repo.updateRoomState(params.sessionId, {
-          currentQueueItemId: created.id,
-          currentSongId: found.song.id,
-          durationSeconds: found.song.duration,
-          positionSeconds: 0,
-          positionMs: 0,
-          playing: true,
-          lrcOffsetMs: found.song.lrcOffsetMs,
-          elrcOffsetMs: found.song.elrcOffsetMs,
-        });
+        await this.repo.updateRoomState(
+          params.sessionId,
+          {
+            currentQueueItemId: created.id,
+            currentSongId: found.song.id,
+            durationSeconds: found.song.duration,
+            positionSeconds: 0,
+            positionMs: 0,
+            playing: true,
+            lrcOffsetMs: found.song.lrcOffsetMs,
+            elrcOffsetMs: found.song.elrcOffsetMs,
+          },
+          { expectedFenceToken: ctx.fenceToken },
+        );
       }
       return created;
     });
@@ -389,7 +498,7 @@ export class SessionCoordinatorService {
     actorRole: 'host' | 'admin' | 'guest';
     actorControllerId?: string | null;
   }): Promise<SessionStateDto> {
-    const coordinated = await this.coordinator.withRoomCoordination(params.sessionId, async () => {
+    const coordinated = await this.coordinator.withRoomCoordination(params.sessionId, async (ctx) => {
       const item = await this.repo.findQueueItemById(params.itemId);
       if (!item || item.sessionId !== params.sessionId) {
         throw new SessionDomainError(404, 'QUEUE_ITEM_NOT_FOUND', 'Queue item not found');
@@ -408,7 +517,7 @@ export class SessionCoordinatorService {
       const wasPlaying = item.status === 'playing';
       await this.repo.deleteQueueItem(item.id);
       if (wasPlaying) {
-        await this.promoteNextReadyInRoom(params.sessionId);
+        await this.promoteNextReadyInRoom(params.sessionId, ctx.fenceToken);
       }
     });
     return this.getSessionState(params.sessionId, coordinated.degradedCoordination);
@@ -434,14 +543,14 @@ export class SessionCoordinatorService {
       );
     }
 
-    const coordinated = await this.coordinator.withRoomCoordination(params.sessionId, async () => {
+    const coordinated = await this.coordinator.withRoomCoordination(params.sessionId, async (ctx) => {
       const session = await this.repo.findSessionById(params.sessionId);
       if (!session || session.status !== 'active') {
         throw new SessionDomainError(404, 'SESSION_NOT_ACTIVE', 'Session not active');
       }
 
       const cmdFence = 'fenceToken' in params.command ? params.command.fenceToken : undefined;
-      if (cmdFence !== undefined && cmdFence > 0 && cmdFence < session.fenceToken - 1) {
+      if (cmdFence !== undefined && cmdFence > 0 && cmdFence < ctx.previousFenceToken) {
         throw new SessionDomainError(409, 'STALE_FENCE_TOKEN', 'Command rejected due to stale fenceToken');
       }
 
@@ -452,49 +561,79 @@ export class SessionCoordinatorService {
       switch (params.command.command) {
         case 'PLAY':
           if (!current) {
-            await this.promoteNextReadyInRoom(params.sessionId);
+            await this.promoteNextReadyInRoom(params.sessionId, ctx.fenceToken);
           } else {
-            await this.repo.updateRoomState(params.sessionId, { playing: true });
+            await this.repo.updateRoomState(
+              params.sessionId,
+              { playing: true },
+              { expectedFenceToken: ctx.fenceToken },
+            );
           }
           break;
         case 'PAUSE':
-          await this.repo.updateRoomState(params.sessionId, { playing: false });
+          await this.repo.updateRoomState(
+            params.sessionId,
+            { playing: false },
+            { expectedFenceToken: ctx.fenceToken },
+          );
           break;
         case 'SEEK':
-          await this.repo.updateRoomState(params.sessionId, {
-            positionSeconds: Math.max(0, Math.round(params.command.positionSeconds)),
-            positionMs: Math.max(0, Math.round(params.command.positionSeconds * 1000)),
-          });
+          await this.repo.updateRoomState(
+            params.sessionId,
+            {
+              positionSeconds: Math.max(0, Math.round(params.command.positionSeconds)),
+              positionMs: Math.max(0, Math.round(params.command.positionSeconds * 1000)),
+            },
+            { expectedFenceToken: ctx.fenceToken },
+          );
+          this.playbackSyncCache.delete(params.sessionId);
           break;
         case 'RESTART':
-          await this.repo.updateRoomState(params.sessionId, {
-            positionSeconds: 0,
-            positionMs: 0,
-            playing: true,
-          });
+          await this.repo.updateRoomState(
+            params.sessionId,
+            {
+              positionSeconds: 0,
+              positionMs: 0,
+              playing: true,
+            },
+            { expectedFenceToken: ctx.fenceToken },
+          );
+          this.playbackSyncCache.delete(params.sessionId);
           break;
         case 'SET_VARIANT':
-          await this.repo.updateRoomState(params.sessionId, {
-            variant: params.command.variant,
-            positionSeconds:
-              params.command.positionSeconds !== undefined
-                ? Math.round(params.command.positionSeconds)
-                : state?.positionSeconds ?? 0,
-            playing: params.command.playing ?? state?.playing ?? false,
-          });
+          await this.repo.updateRoomState(
+            params.sessionId,
+            {
+              variant: params.command.variant,
+              positionSeconds:
+                params.command.positionSeconds !== undefined
+                  ? Math.round(params.command.positionSeconds)
+                  : state?.positionSeconds ?? 0,
+              playing: params.command.playing ?? state?.playing ?? false,
+            },
+            { expectedFenceToken: ctx.fenceToken },
+          );
           break;
         case 'SET_LYRICS_FORMAT':
-          await this.repo.updateRoomState(params.sessionId, {
-            lyricsFormat: params.command.format,
-          });
+          await this.repo.updateRoomState(
+            params.sessionId,
+            {
+              lyricsFormat: params.command.format,
+            },
+            { expectedFenceToken: ctx.fenceToken },
+          );
           break;
         case 'SET_OFFSET':
-          await this.repo.updateRoomState(params.sessionId, {
-            lrcOffsetMs:
-              params.command.format === 'lrc' ? params.command.offsetMs : state?.lrcOffsetMs ?? 0,
-            elrcOffsetMs:
-              params.command.format === 'elrc' ? params.command.offsetMs : state?.elrcOffsetMs ?? 0,
-          });
+          await this.repo.updateRoomState(
+            params.sessionId,
+            {
+              lrcOffsetMs:
+                params.command.format === 'lrc' ? params.command.offsetMs : state?.lrcOffsetMs ?? 0,
+              elrcOffsetMs:
+                params.command.format === 'elrc' ? params.command.offsetMs : state?.elrcOffsetMs ?? 0,
+            },
+            { expectedFenceToken: ctx.fenceToken },
+          );
           break;
         case 'SKIP':
         case 'SONG_FINISHED':
@@ -503,7 +642,7 @@ export class SessionCoordinatorService {
               status: params.command.command === 'SKIP' ? 'skipped' : 'played',
             });
           }
-          await this.promoteNextReadyInRoom(params.sessionId);
+          await this.promoteNextReadyInRoom(params.sessionId, ctx.fenceToken);
           break;
       }
     });
@@ -549,11 +688,11 @@ export class SessionCoordinatorService {
       }
 
       for (const sessionId of affectedSessions) {
-        await this.coordinator.withRoomCoordination(sessionId, async () => {
+        await this.coordinator.withRoomCoordination(sessionId, async (ctx) => {
           const queue = await this.repo.listQueue(sessionId);
           const hasPlaying = queue.some((q) => q.status === 'playing' && q.songId !== null);
           if (!hasPlaying) {
-            await this.promoteNextReadyInRoom(sessionId);
+            await this.promoteNextReadyInRoom(sessionId, ctx.fenceToken);
           }
         });
       }
@@ -570,7 +709,7 @@ export class SessionCoordinatorService {
     return Array.from(affectedSessions);
   }
 
-  private async promoteNextReadyInRoom(sessionId: string): Promise<void> {
+  private async promoteNextReadyInRoom(sessionId: string, expectedFenceToken?: number): Promise<void> {
     const queue = await this.repo.listQueue(sessionId);
     const nextReady = queue.find(
       (q) =>
@@ -580,29 +719,39 @@ export class SessionCoordinatorService {
     );
 
     if (!nextReady || nextReady.songId === null) {
-      await this.repo.updateRoomState(sessionId, {
-        currentQueueItemId: null,
-        currentSongId: null,
-        playing: false,
-        positionSeconds: 0,
-        positionMs: 0,
-        durationSeconds: 0,
-      });
+      await this.repo.updateRoomState(
+        sessionId,
+        {
+          currentQueueItemId: null,
+          currentSongId: null,
+          playing: false,
+          positionSeconds: 0,
+          positionMs: 0,
+          durationSeconds: 0,
+        },
+        expectedFenceToken !== undefined ? { expectedFenceToken } : undefined,
+      );
+      this.playbackSyncCache.delete(sessionId);
       return;
     }
 
     await this.repo.updateQueueItem(nextReady.id, { status: 'playing' });
     const summary = await this.repo.findSongSummary(nextReady.songId);
-    await this.repo.updateRoomState(sessionId, {
-      currentQueueItemId: nextReady.id,
-      currentSongId: nextReady.songId,
-      durationSeconds: summary?.song.duration ?? 0,
-      positionSeconds: 0,
-      positionMs: 0,
-      playing: true,
-      lrcOffsetMs: summary?.song.lrcOffsetMs ?? 0,
-      elrcOffsetMs: summary?.song.elrcOffsetMs ?? 0,
-    });
+    await this.repo.updateRoomState(
+      sessionId,
+      {
+        currentQueueItemId: nextReady.id,
+        currentSongId: nextReady.songId,
+        durationSeconds: summary?.song.duration ?? 0,
+        positionSeconds: 0,
+        positionMs: 0,
+        playing: true,
+        lrcOffsetMs: summary?.song.lrcOffsetMs ?? 0,
+        elrcOffsetMs: summary?.song.elrcOffsetMs ?? 0,
+      },
+      expectedFenceToken !== undefined ? { expectedFenceToken } : undefined,
+    );
+    this.playbackSyncCache.delete(sessionId);
   }
 
   private toQueueDto(item: QueueItemRecord): QueueItemDto {

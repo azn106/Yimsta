@@ -32,6 +32,22 @@ import { YIMSTA_CONTEXT, type YimstaContext } from '../runtime/yimsta-context.js
 export class RoomsController {
   constructor(@Inject(YIMSTA_CONTEXT) private readonly ctx: YimstaContext) {}
 
+  private async requireHostOrAdmin(req: Request, sessionId: string) {
+    const user = await requireUser(this.ctx, req);
+    const session = await this.ctx.sessionRepo.findSessionById(sessionId);
+    if (!session) {
+      throw new DomainAuthError(404, 'SESSION_NOT_FOUND', `Session ${sessionId} not found`);
+    }
+    if (session.hostUserId !== user.sub && user.role !== 'admin') {
+      throw new DomainAuthError(
+        403,
+        'FORBIDDEN_HOST_OR_ADMIN',
+        'Only the room host or an administrator can perform this action',
+      );
+    }
+    return user;
+  }
+
   @Get('sessions')
   async listSessions(@Req() req: Request) {
     await requireUser(this.ctx, req);
@@ -76,10 +92,25 @@ export class RoomsController {
     @Body() body?: { controllerId?: string },
   ) {
     const actor = await requireUserOrBoundGuest(this.ctx, req, sessionId);
-    const controllerId =
-      actor.kind === 'guest' ? actor.claims.controllerId : body?.controllerId;
-    if (controllerId) {
-      await this.ctx.sessionCoordinator.leaveSession(sessionId, controllerId);
+    if (actor.kind === 'guest') {
+      if (body?.controllerId && body.controllerId !== actor.claims.controllerId) {
+        throw new DomainAuthError(
+          403,
+          'FORBIDDEN_CONTROLLER_REVOKE',
+          'Guests cannot kick or revoke another controller',
+        );
+      }
+      await this.ctx.sessionCoordinator.leaveSession(sessionId, actor.claims.controllerId);
+    } else if (body?.controllerId) {
+      const session = await this.ctx.sessionRepo.findSessionById(sessionId);
+      if (!session || (session.hostUserId !== actor.claims.sub && actor.claims.role !== 'admin')) {
+        throw new DomainAuthError(
+          403,
+          'FORBIDDEN_HOST_OR_ADMIN',
+          'Only the room host or an administrator can revoke room controllers',
+        );
+      }
+      await this.ctx.sessionCoordinator.leaveSession(sessionId, body.controllerId);
     }
     return { ok: true };
   }
@@ -101,7 +132,7 @@ export class RoomsController {
     @Param('id') sessionId: string,
     @Body() body?: { fenceToken?: number },
   ) {
-    await requireUser(this.ctx, req);
+    await this.requireHostOrAdmin(req, sessionId);
     return this.ctx.sessionCoordinator.recordHostHeartbeat(sessionId, body?.fenceToken);
   }
 
@@ -122,7 +153,7 @@ export class RoomsController {
         sessionId,
         input,
         userId: actor.kind === 'user' ? actor.claims.sub : null,
-        controllerId: actor.kind === 'guest' ? actor.claims.controllerId : input.controllerId ?? null,
+        controllerId: actor.kind === 'guest' ? actor.claims.controllerId : null,
         singerName:
           input.singerName ??
           (actor.kind === 'guest' ? actor.claims.displayName : actor.claims.username),
@@ -195,7 +226,7 @@ export class RoomsController {
     @Param('id') sessionId: string,
     @Body() body: unknown,
   ) {
-    await requireUser(this.ctx, req);
+    await this.requireHostOrAdmin(req, sessionId);
     const input = ReorderQueueRequestSchema.parse(body);
     const state = await this.ctx.sessionCoordinator.reorderQueue(sessionId, input.orderedItemIds);
     await this.ctx.onSessionStateChanged?.(sessionId);
@@ -217,6 +248,17 @@ export class RoomsController {
         'Guests are not permitted to control room playback',
       );
     }
+    const session = await this.ctx.sessionRepo.findSessionById(sessionId);
+    if (!session) {
+      throw new DomainAuthError(404, 'SESSION_NOT_FOUND', `Session ${sessionId} not found`);
+    }
+    if (session.hostUserId !== actor.claims.sub && actor.claims.role !== 'admin') {
+      throw new DomainAuthError(
+        403,
+        'FORBIDDEN_HOST_OR_ADMIN',
+        'Only the room host or an administrator can control room playback',
+      );
+    }
     const command = PlaybackCommandSchema.parse(body);
     const state = await this.ctx.sessionCoordinator.applyPlaybackCommand({
       sessionId,
@@ -230,7 +272,7 @@ export class RoomsController {
   @Post('sessions/:id/play')
   @HttpCode(200)
   async play(@Req() req: Request, @Param('id') sessionId: string) {
-    await requireUser(this.ctx, req);
+    await this.requireHostOrAdmin(req, sessionId);
     const state = await this.ctx.sessionCoordinator.applyPlaybackCommand({
       sessionId,
       command: { command: 'PLAY' },
@@ -243,7 +285,7 @@ export class RoomsController {
   @Post('sessions/:id/pause')
   @HttpCode(200)
   async pause(@Req() req: Request, @Param('id') sessionId: string) {
-    await requireUser(this.ctx, req);
+    await this.requireHostOrAdmin(req, sessionId);
     const state = await this.ctx.sessionCoordinator.applyPlaybackCommand({
       sessionId,
       command: { command: 'PAUSE' },
@@ -256,7 +298,7 @@ export class RoomsController {
   @Post('sessions/:id/skip')
   @HttpCode(200)
   async skip(@Req() req: Request, @Param('id') sessionId: string) {
-    await requireUser(this.ctx, req);
+    await this.requireHostOrAdmin(req, sessionId);
     const state = await this.ctx.sessionCoordinator.applyPlaybackCommand({
       sessionId,
       command: { command: 'SKIP' },
@@ -269,7 +311,7 @@ export class RoomsController {
   @Post('sessions/:id/restart')
   @HttpCode(200)
   async restart(@Req() req: Request, @Param('id') sessionId: string) {
-    await requireUser(this.ctx, req);
+    await this.requireHostOrAdmin(req, sessionId);
     const state = await this.ctx.sessionCoordinator.applyPlaybackCommand({
       sessionId,
       command: { command: 'RESTART' },
@@ -286,7 +328,7 @@ export class RoomsController {
     @Param('id') sessionId: string,
     @Body() body: unknown,
   ) {
-    await requireUser(this.ctx, req);
+    await this.requireHostOrAdmin(req, sessionId);
     const parsed = z
       .object({
         variant: z.enum(['original', 'instrumental']).default('instrumental'),
@@ -314,12 +356,11 @@ export class RoomsController {
     @Param('id') sessionId: string,
     @Body() body: { settings?: Record<string, unknown> },
   ) {
-    await requireUser(this.ctx, req);
+    await this.requireHostOrAdmin(req, sessionId);
     if (!body?.settings || typeof body.settings !== 'object') {
       throw new BadRequestException('settings object required');
     }
-    await this.ctx.sessionRepo.updateRoomState(sessionId, { lyricsSettings: body.settings });
-    const state = await this.ctx.sessionCoordinator.getSessionState(sessionId);
+    const state = await this.ctx.sessionCoordinator.updateLyricsSettings(sessionId, body.settings);
     await this.ctx.onSessionStateChanged?.(sessionId);
     return { state };
   }
@@ -327,8 +368,8 @@ export class RoomsController {
   @Post('sessions/:id/close')
   @HttpCode(200)
   async closeSession(@Req() req: Request, @Param('id') sessionId: string) {
-    const user = await requireUser(this.ctx, req);
-    const closed = await this.ctx.sessionCoordinator.closeSession(sessionId, user.sub);
+    const user = await this.requireHostOrAdmin(req, sessionId);
+    const closed = await this.ctx.sessionCoordinator.closeSession(sessionId, user.sub, user.role);
     await this.ctx.onSessionStateChanged?.(sessionId);
     return { session: closed };
   }

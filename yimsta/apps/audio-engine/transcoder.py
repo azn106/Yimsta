@@ -103,16 +103,17 @@ def transcode_to_320k_mp3(
         cmd.extend(["-metadata", f"album={album}"])
     cmd.append(str(tmp_dst))
 
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if proc.returncode != 0:
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            raise TranscodeError(f"ffmpeg transcode failed: {proc.stderr.strip()}")
+
+        verification = verify_valid_mp3(tmp_dst)
+        if not verification.valid:
+            raise TranscodeError(f"Output MP3 verification failed: {verification.reason}")
+
+        os.replace(tmp_dst, dst)
+        return verify_valid_mp3(dst)
+    finally:
         if tmp_dst.exists():
             tmp_dst.unlink(missing_ok=True)
-        raise TranscodeError(f"ffmpeg transcode failed: {proc.stderr.strip()}")
-
-    verification = verify_valid_mp3(tmp_dst)
-    if not verification.valid:
-        tmp_dst.unlink(missing_ok=True)
-        raise TranscodeError(f"Output MP3 verification failed: {verification.reason}")
-
-    os.replace(tmp_dst, dst)
-    return verify_valid_mp3(dst)

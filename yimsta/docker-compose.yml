@@ -70,6 +70,7 @@ services:
       REDIS_URL: redis://redis:6379
       AUDIO_ENGINE_URL: http://audio-engine:8000
       DATA_DIR: /data
+      TRUST_PROXY: ${TRUST_PROXY:-true}
       JWT_SECRET: ${JWT_SECRET}
       GUEST_JWT_SECRET: ${GUEST_JWT_SECRET}
       COOKIE_SECURE: ${COOKIE_SECURE:-auto}
@@ -91,6 +92,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      api:
+        condition: service_healthy
       audio-engine:
         condition: service_healthy
     environment:
@@ -99,6 +102,8 @@ services:
       REDIS_URL: redis://redis:6379
       AUDIO_ENGINE_URL: http://audio-engine:8000
       DATA_DIR: /data
+      JWT_SECRET: ${JWT_SECRET}
+      GUEST_JWT_SECRET: ${GUEST_JWT_SECRET}
       WORKER_DOWNLOAD_CONCURRENCY: ${WORKER_DOWNLOAD_CONCURRENCY:-2}
     volumes:
       - yimsta_storage:/data

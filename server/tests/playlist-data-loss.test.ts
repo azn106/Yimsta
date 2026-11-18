@@ -132,7 +132,7 @@ test('Playlist Data Loss Safeguards Regression Suite', async (t) => {
     assert.strictEqual(songsAfter.length, existingSongs.length, 'Existing songs must not be wiped when scan finds 0 files');
   });
 
-  await t.test('3. Confirmed audio deletion removes the song and cascading playlist associations', async () => {
+  await t.test('3. Inaccessible or deleted audio preserves the song record and playlist associations (data-loss safeguard)', async () => {
     // Query a song
     const [song] = await db.select().from(songs).where(eq(songs.libraryId, lib.id)).limit(1);
     assert.ok(song, 'A song must exist for this test');
@@ -163,12 +163,12 @@ test('Playlist Data Loss Safeguards Regression Suite', async (t) => {
     // Call removeSingleFile
     await removeSingleFile(lib.id, song.mainAudioPath || '/path/to/missing/file.mp3');
 
-    // A confirmed watcher deletion with no alternate audio variant removes the song.
+    // Data-loss safeguard: song and playlist associations must be preserved.
     const songAfter = await db.select().from(songs).where(eq(songs.id, song.id));
-    assert.strictEqual(songAfter.length, 0, 'Song record should be deleted when its only audio file is removed');
+    assert.strictEqual(songAfter.length, 1, 'Song record should be preserved when audio file is removed or inaccessible');
 
     const associationsAfter = await db.select().from(playlistSongs).where(eq(playlistSongs.playlistId, playlist.id));
-    assert.strictEqual(associationsAfter.length, 0, 'Playlist association should cascade when its song is deleted');
+    assert.strictEqual(associationsAfter.length, 1, 'Playlist association should be preserved when audio file is inaccessible');
   });
 
   await t.test('4. Playlist detail retrieval preserves valid playlist entries and handles missing song records gracefully', async () => {

@@ -20,7 +20,7 @@ import type {
 import { PgOutboxStore } from '@yimsta/db';
 import type { UserRepositoryPort } from './auth-service.js';
 import type { MediaAssetRepositoryPort } from './media-storage.js';
-import type { SessionRepositoryPort } from './session-coordinator.js';
+import { SessionDomainError, type SessionRepositoryPort } from './session-coordinator.js';
 import type { CatalogRepositoryPort } from './catalog-service.js';
 import type { PipelineRepositoryPort } from './pipeline-service.js';
 
@@ -28,19 +28,19 @@ export class PgUserRepository implements UserRepositoryPort {
   constructor(private readonly db: DbHandle) {}
 
   async countUsers(): Promise<number> {
-    const res = await this.db.pool.query('SELECT COUNT(*)::int AS cnt FROM users');
+    const res = await this.db.query('SELECT COUNT(*)::int AS cnt FROM users');
     return res.rows[0].cnt;
   }
 
   async countAdmins(): Promise<number> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       "SELECT COUNT(*)::int AS cnt FROM users WHERE role = 'admin'",
     );
     return res.rows[0].cnt;
   }
 
   async findByUsername(username: string): Promise<UserRecord | null> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       'SELECT * FROM users WHERE LOWER(username) = LOWER($1) LIMIT 1',
       [username],
     );
@@ -48,12 +48,12 @@ export class PgUserRepository implements UserRepositoryPort {
   }
 
   async findById(id: number): Promise<UserRecord | null> {
-    const res = await this.db.pool.query('SELECT * FROM users WHERE id = $1 LIMIT 1', [id]);
+    const res = await this.db.query('SELECT * FROM users WHERE id = $1 LIMIT 1', [id]);
     return res.rows[0] ? this.mapUser(res.rows[0]) : null;
   }
 
   async listUsers(): Promise<UserRecord[]> {
-    const res = await this.db.pool.query('SELECT * FROM users ORDER BY id ASC');
+    const res = await this.db.query('SELECT * FROM users ORDER BY id ASC');
     return res.rows.map((r) => this.mapUser(r));
   }
 
@@ -62,7 +62,7 @@ export class PgUserRepository implements UserRepositoryPort {
     passwordHash: string;
     role: UserRole;
   }): Promise<UserRecord> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       `INSERT INTO users (username, password_hash, role) VALUES ($1, $2, $3) RETURNING *`,
       [params.username, params.passwordHash, params.role],
     );
@@ -75,7 +75,7 @@ export class PgUserRepository implements UserRepositoryPort {
   ): Promise<UserRecord | null> {
     const current = await this.findById(id);
     if (!current) return null;
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       `UPDATE users SET role = $2, password_hash = $3, updated_at = NOW() WHERE id = $1 RETURNING *`,
       [id, patch.role ?? current.role, patch.passwordHash ?? current.passwordHash],
     );
@@ -83,7 +83,7 @@ export class PgUserRepository implements UserRepositoryPort {
   }
 
   async deleteUser(id: number): Promise<boolean> {
-    const res = await this.db.pool.query('DELETE FROM users WHERE id = $1', [id]);
+    const res = await this.db.query('DELETE FROM users WHERE id = $1', [id]);
     return (res.rowCount ?? 0) > 0;
   }
 
@@ -103,7 +103,7 @@ export class PgMediaAssetRepository implements MediaAssetRepositoryPort {
   constructor(private readonly db: DbHandle) {}
 
   async getNextAssetVersion(songId: number, variant: 'original' | 'instrumental'): Promise<number> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       'SELECT COALESCE(MAX(version), 0)::int AS max_ver FROM media_assets WHERE song_id = $1 AND variant = $2',
       [songId, variant],
     );
@@ -111,7 +111,7 @@ export class PgMediaAssetRepository implements MediaAssetRepositoryPort {
   }
 
   async insertAsset(record: MediaAssetRecord): Promise<void> {
-    await this.db.pool.query(
+    await this.db.query(
       `INSERT INTO media_assets (id, song_id, variant, version, relative_path, sha256, byte_size, state)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
       [
@@ -150,16 +150,16 @@ export class PgMediaAssetRepository implements MediaAssetRepositoryPort {
   }
 
   async markAssetFailed(assetId: string): Promise<void> {
-    await this.db.pool.query(`UPDATE media_assets SET state = 'failed' WHERE id = $1`, [assetId]);
+    await this.db.query(`UPDATE media_assets SET state = 'failed' WHERE id = $1`, [assetId]);
   }
 
   async listAssetsBySong(songId: number): Promise<MediaAssetRecord[]> {
-    const res = await this.db.pool.query('SELECT * FROM media_assets WHERE song_id = $1', [songId]);
+    const res = await this.db.query('SELECT * FROM media_assets WHERE song_id = $1', [songId]);
     return res.rows.map((r) => this.mapAsset(r));
   }
 
   async listAllAssets(): Promise<MediaAssetRecord[]> {
-    const res = await this.db.pool.query('SELECT * FROM media_assets');
+    const res = await this.db.query('SELECT * FROM media_assets');
     return res.rows.map((r) => this.mapAsset(r));
   }
 
@@ -183,7 +183,7 @@ export class PgSessionRepository implements SessionRepositoryPort {
   constructor(private readonly db: DbHandle) {}
 
   async findActiveSessionByCode(roomCode: string): Promise<SessionRecord | null> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       `SELECT * FROM sessions WHERE UPPER(room_code) = UPPER($1) AND status = 'active' LIMIT 1`,
       [roomCode],
     );
@@ -191,21 +191,21 @@ export class PgSessionRepository implements SessionRepositoryPort {
   }
 
   async findSessionById(sessionId: string): Promise<SessionRecord | null> {
-    const res = await this.db.pool.query('SELECT * FROM sessions WHERE id = $1 LIMIT 1', [
+    const res = await this.db.query('SELECT * FROM sessions WHERE id = $1 LIMIT 1', [
       sessionId,
     ]);
     return res.rows[0] ? this.mapSession(res.rows[0]) : null;
   }
 
   async listActiveSessions(): Promise<SessionRecord[]> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       `SELECT * FROM sessions WHERE status = 'active' ORDER BY created_at DESC`,
     );
     return res.rows.map((r) => this.mapSession(r));
   }
 
   async listStaleActiveSessions(cutoff: Date): Promise<SessionRecord[]> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       `SELECT * FROM sessions WHERE status = 'active' AND last_host_heartbeat_at <= $1`,
       [cutoff],
     );
@@ -234,7 +234,7 @@ export class PgSessionRepository implements SessionRepositoryPort {
   }
 
   async closeSession(sessionId: string, closedAt: Date): Promise<SessionRecord | null> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       `UPDATE sessions SET status = 'closed', closed_at = $2 WHERE id = $1 RETURNING *`,
       [sessionId, closedAt],
     );
@@ -242,7 +242,7 @@ export class PgSessionRepository implements SessionRepositoryPort {
   }
 
   async updateHostHeartbeat(sessionId: string, at: Date): Promise<void> {
-    await this.db.pool.query(
+    await this.db.query(
       `UPDATE sessions SET last_host_heartbeat_at = $2 WHERE id = $1`,
       [sessionId, at],
     );
@@ -255,7 +255,7 @@ export class PgSessionRepository implements SessionRepositoryPort {
     clientType: 'singer' | 'display';
     tokenJti: string;
   }): Promise<RoomControllerRecord> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       `INSERT INTO room_controllers (session_id, controller_id, display_name, client_type, token_jti)
        VALUES ($1, $2, $3, $4, $5)
        ON CONFLICT (session_id, controller_id)
@@ -281,7 +281,7 @@ export class PgSessionRepository implements SessionRepositoryPort {
     sessionId: string,
     controllerId: string,
   ): Promise<RoomControllerRecord | null> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       'SELECT * FROM room_controllers WHERE session_id = $1 AND controller_id = $2 LIMIT 1',
       [sessionId, controllerId],
     );
@@ -301,14 +301,14 @@ export class PgSessionRepository implements SessionRepositoryPort {
   }
 
   async revokeRoomController(sessionId: string, controllerId: string): Promise<void> {
-    await this.db.pool.query(
+    await this.db.query(
       'UPDATE room_controllers SET revoked = TRUE WHERE session_id = $1 AND controller_id = $2',
       [sessionId, controllerId],
     );
   }
 
   async getRoomState(sessionId: string): Promise<RoomStateRecord | null> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       'SELECT * FROM room_states WHERE session_id = $1 LIMIT 1',
       [sessionId],
     );
@@ -318,37 +318,51 @@ export class PgSessionRepository implements SessionRepositoryPort {
   async updateRoomState(
     sessionId: string,
     patch: Partial<RoomStateRecord>,
+    options?: { expectedFenceToken?: number },
   ): Promise<RoomStateRecord> {
     const cur = await this.getRoomState(sessionId);
     if (!cur) throw new Error(`Room state missing for ${sessionId}`);
     const next = { ...cur, ...patch };
-    const res = await this.db.pool.query(
+    const params: unknown[] = [
+      sessionId,
+      next.currentQueueItemId,
+      next.currentSongId,
+      next.playing,
+      next.positionSeconds,
+      next.positionMs,
+      next.durationSeconds,
+      next.variant,
+      next.lyricsFormat,
+      next.lrcOffsetMs,
+      next.elrcOffsetMs,
+      next.lyricsSettings ? JSON.stringify(next.lyricsSettings) : null,
+    ];
+    let fenceClause = '';
+    if (options?.expectedFenceToken !== undefined) {
+      params.push(options.expectedFenceToken);
+      fenceClause = ` AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = $1 AND s.fence_token = $${params.length})`;
+    }
+    const res = await this.db.query(
       `UPDATE room_states SET
         current_queue_item_id = $2, current_song_id = $3, playing = $4,
         position_seconds = $5, position_ms = $6, duration_seconds = $7,
         variant = $8, lyrics_format = $9, lrc_offset_ms = $10, elrc_offset_ms = $11,
         lyrics_settings = $12, updated_at = NOW()
-       WHERE session_id = $1 RETURNING *`,
-      [
-        sessionId,
-        next.currentQueueItemId,
-        next.currentSongId,
-        next.playing,
-        next.positionSeconds,
-        next.positionMs,
-        next.durationSeconds,
-        next.variant,
-        next.lyricsFormat,
-        next.lrcOffsetMs,
-        next.elrcOffsetMs,
-        next.lyricsSettings ? JSON.stringify(next.lyricsSettings) : null,
-      ],
+       WHERE session_id = $1${fenceClause} RETURNING *`,
+      params,
     );
+    if (res.rows.length === 0) {
+      throw new SessionDomainError(
+        409,
+        'STALE_FENCE_TOKEN',
+        'Stale fence token detected at room state mutation boundary',
+      );
+    }
     return this.mapState(res.rows[0]);
   }
 
   async listQueue(sessionId: string): Promise<QueueItemRecord[]> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       `SELECT * FROM queue_items WHERE session_id = $1 AND status IN ('queued', 'playing') ORDER BY position ASC, id ASC`,
       [sessionId],
     );
@@ -356,7 +370,7 @@ export class PgSessionRepository implements SessionRepositoryPort {
   }
 
   async findQueueItemById(itemId: number): Promise<QueueItemRecord | null> {
-    const res = await this.db.pool.query('SELECT * FROM queue_items WHERE id = $1 LIMIT 1', [
+    const res = await this.db.query('SELECT * FROM queue_items WHERE id = $1 LIMIT 1', [
       itemId,
     ]);
     return res.rows[0] ? this.mapQueueItem(res.rows[0]) : null;
@@ -374,7 +388,7 @@ export class PgSessionRepository implements SessionRepositoryPort {
     userName: string | null;
     status: 'queued' | 'playing';
   }): Promise<QueueItemRecord> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       `INSERT INTO queue_items
         (session_id, song_id, download_job_id, download_status, song_title, artist_name, user_id, controller_id, user_name, position, status)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE((SELECT MAX(position) + 1 FROM queue_items WHERE session_id = $1), 0), $10)
@@ -402,7 +416,7 @@ export class PgSessionRepository implements SessionRepositoryPort {
     const cur = await this.findQueueItemById(itemId);
     if (!cur) return null;
     const next = { ...cur, ...patch };
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       `UPDATE queue_items SET song_id = $2, download_status = $3, status = $4, position = $5, updated_at = NOW()
        WHERE id = $1 RETURNING *`,
       [itemId, next.songId, next.downloadStatus, next.status, next.position],
@@ -411,7 +425,7 @@ export class PgSessionRepository implements SessionRepositoryPort {
   }
 
   async deleteQueueItem(itemId: number): Promise<void> {
-    await this.db.pool.query('DELETE FROM queue_items WHERE id = $1', [itemId]);
+    await this.db.query('DELETE FROM queue_items WHERE id = $1', [itemId]);
   }
 
   async reorderQueueItems(sessionId: string, orderedIds: number[]): Promise<void> {
@@ -426,7 +440,7 @@ export class PgSessionRepository implements SessionRepositoryPort {
   }
 
   async findSongSummary(songId: number): Promise<{ song: SongRecord; artistName: string } | null> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       `SELECT s.*, a.name AS artist_name FROM songs s LEFT JOIN artists a ON a.id = s.artist_id WHERE s.id = $1 LIMIT 1`,
       [songId],
     );
@@ -477,7 +491,7 @@ export class PgSessionRepository implements SessionRepositoryPort {
       sets.push(`song_id = $${vals.length}`);
     }
     if (!sets.length) return [];
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       `UPDATE queue_items SET ${sets.join(', ')}, updated_at = NOW() WHERE download_job_id = $1 RETURNING *`,
       vals,
     );
@@ -540,7 +554,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
   constructor(private readonly db: DbHandle) {}
 
   async listLibraries(): Promise<LibraryRecord[]> {
-    const res = await this.db.pool.query('SELECT * FROM libraries ORDER BY id ASC');
+    const res = await this.db.query('SELECT * FROM libraries ORDER BY id ASC');
     return res.rows.map((r) => ({
       id: r.id,
       name: r.name,
@@ -551,7 +565,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
   }
 
   async findLibraryById(id: number): Promise<LibraryRecord | null> {
-    const res = await this.db.pool.query('SELECT * FROM libraries WHERE id = $1 LIMIT 1', [id]);
+    const res = await this.db.query('SELECT * FROM libraries WHERE id = $1 LIMIT 1', [id]);
     const r = res.rows[0];
     if (!r) return null;
     return {
@@ -564,7 +578,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
   }
 
   async findLibraryByPath(libPath: string): Promise<LibraryRecord | null> {
-    const res = await this.db.pool.query('SELECT * FROM libraries WHERE path = $1 LIMIT 1', [
+    const res = await this.db.query('SELECT * FROM libraries WHERE path = $1 LIMIT 1', [
       libPath,
     ]);
     const r = res.rows[0];
@@ -579,7 +593,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
   }
 
   async createLibrary(name: string, libPath: string): Promise<LibraryRecord> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       'INSERT INTO libraries (name, path) VALUES ($1, $2) RETURNING *',
       [name, libPath],
     );
@@ -594,17 +608,17 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
   }
 
   async deleteLibrary(id: number): Promise<boolean> {
-    const res = await this.db.pool.query('DELETE FROM libraries WHERE id = $1', [id]);
+    const res = await this.db.query('DELETE FROM libraries WHERE id = $1', [id]);
     return (res.rowCount ?? 0) > 0;
   }
 
   async updateLibraryScanTimestamp(id: number, at: Date): Promise<void> {
-    await this.db.pool.query('UPDATE libraries SET last_scanned_at = $2 WHERE id = $1', [id, at]);
+    await this.db.query('UPDATE libraries SET last_scanned_at = $2 WHERE id = $1', [id, at]);
   }
 
   async getOrCreateArtist(name: string): Promise<ArtistRecord> {
     const trimmed = name.trim() || 'Unknown Artist';
-    const existing = await this.db.pool.query(
+    const existing = await this.db.query(
       'SELECT * FROM artists WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 1',
       [trimmed],
     );
@@ -615,7 +629,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
         artworkPath: existing.rows[0].artwork_path,
       };
     }
-    const ins = await this.db.pool.query(
+    const ins = await this.db.query(
       'INSERT INTO artists (name) VALUES ($1) ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING *',
       [trimmed],
     );
@@ -628,7 +642,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
     year?: number | null;
     artworkPath?: string | null;
   }): Promise<AlbumRecord> {
-    const ins = await this.db.pool.query(
+    const ins = await this.db.query(
       `INSERT INTO albums (artist_id, title, year, artwork_path)
        VALUES ($1, $2, $3, $4)
        ON CONFLICT (artist_id, title)
@@ -647,7 +661,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
   }
 
   async listArtists(): Promise<Array<ArtistRecord & { songCount: number }>> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       `SELECT a.*, COUNT(DISTINCT sa.song_id)::int AS song_count
        FROM artists a
        LEFT JOIN song_artists sa ON sa.artist_id = a.id
@@ -663,7 +677,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
   }
 
   async listAlbums(): Promise<Array<AlbumRecord & { artistName: string; songCount: number }>> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       `SELECT alb.*, a.name AS artist_name, COUNT(s.id)::int AS song_count
        FROM albums alb
        LEFT JOIN artists a ON a.id = alb.artist_id
@@ -712,17 +726,17 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
     }
 
     const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-    const res = await this.db.pool.query(`SELECT s.* FROM songs s ${joinClause} ${whereClause}`, params);
+    const res = await this.db.query(`SELECT s.* FROM songs s ${joinClause} ${whereClause}`, params);
     return res.rows.map((r) => this.mapSong(r));
   }
 
   async findSongById(id: number): Promise<SongRecord | null> {
-    const res = await this.db.pool.query('SELECT * FROM songs WHERE id = $1 LIMIT 1', [id]);
+    const res = await this.db.query('SELECT * FROM songs WHERE id = $1 LIMIT 1', [id]);
     return res.rows[0] ? this.mapSong(res.rows[0]) : null;
   }
 
   async findSongsByLibrary(libraryId: number): Promise<SongRecord[]> {
-    const res = await this.db.pool.query('SELECT * FROM songs WHERE library_id = $1', [libraryId]);
+    const res = await this.db.query('SELECT * FROM songs WHERE library_id = $1', [libraryId]);
     return res.rows.map((r) => this.mapSong(r));
   }
 
@@ -810,7 +824,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
     const cur = await this.findSongById(songId);
     if (!cur) return null;
     const next = { ...cur, ...patch };
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       `UPDATE songs SET main_audio_path = $2, instrumental_audio_path = $3, active_asset_version = $4,
        lrc_offset_ms = $5, elrc_offset_ms = $6, updated_at = NOW() WHERE id = $1 RETURNING *`,
       [
@@ -826,7 +840,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
   }
 
   async getSongArtists(songId: number): Promise<ArtistRecord[]> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       `SELECT a.* FROM artists a INNER JOIN song_artists sa ON sa.artist_id = a.id WHERE sa.song_id = $1 ORDER BY sa.position ASC`,
       [songId],
     );
@@ -834,7 +848,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
   }
 
   async getAlbumById(albumId: number): Promise<AlbumRecord | null> {
-    const res = await this.db.pool.query('SELECT * FROM albums WHERE id = $1 LIMIT 1', [albumId]);
+    const res = await this.db.query('SELECT * FROM albums WHERE id = $1 LIMIT 1', [albumId]);
     const r = res.rows[0];
     return r
       ? { id: r.id, artistId: r.artist_id, title: r.title, year: r.year, artworkPath: r.artwork_path }
@@ -842,7 +856,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
   }
 
   async getLyricsBySongId(songId: number): Promise<LyricRecord | null> {
-    const res = await this.db.pool.query('SELECT * FROM lyrics WHERE song_id = $1 LIMIT 1', [
+    const res = await this.db.query('SELECT * FROM lyrics WHERE song_id = $1 LIMIT 1', [
       songId,
     ]);
     const r = res.rows[0];
@@ -864,7 +878,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
     elrcPath?: string | null;
     source?: string | null;
   }): Promise<LyricRecord> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       `INSERT INTO lyrics (song_id, lrc_path, elrc_path, source)
        VALUES ($1, $2, $3, $4)
        ON CONFLICT (song_id) DO UPDATE SET
@@ -889,7 +903,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
   async listPlaylistsForUser(
     userId: number,
   ): Promise<Array<PlaylistRecord & { songCount: number; shared: boolean }>> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       `SELECT p.*, (p.user_id <> $1) AS shared, COUNT(ps.id)::int AS song_count
        FROM playlists p
        LEFT JOIN playlist_songs ps ON ps.playlist_id = p.id
@@ -910,7 +924,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
   }
 
   async getPlaylistWithSongs(playlistId: number, userId: number) {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       `SELECT p.* FROM playlists p
        WHERE p.id = $1 AND (p.user_id = $2 OR EXISTS (SELECT 1 FROM playlist_shares sh WHERE sh.playlist_id = p.id AND sh.user_id = $2))
        LIMIT 1`,
@@ -918,11 +932,11 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
     );
     if (!res.rows[0]) return null;
     const p = res.rows[0];
-    const songsRes = await this.db.pool.query(
+    const songsRes = await this.db.query(
       'SELECT song_id FROM playlist_songs WHERE playlist_id = $1 ORDER BY position ASC',
       [playlistId],
     );
-    const sharesRes = await this.db.pool.query(
+    const sharesRes = await this.db.query(
       'SELECT user_id FROM playlist_shares WHERE playlist_id = $1',
       [playlistId],
     );
@@ -945,7 +959,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
     name: string,
     description?: string | null,
   ): Promise<PlaylistRecord> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       'INSERT INTO playlists (user_id, name, description) VALUES ($1, $2, $3) RETURNING *',
       [userId, name, description ?? null],
     );
@@ -965,7 +979,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
     userId: number,
     patch: { name?: string; description?: string | null },
   ): Promise<PlaylistRecord | null> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       `UPDATE playlists SET name = COALESCE($3, name), description = COALESCE($4, description), updated_at = NOW()
        WHERE id = $1 AND user_id = $2 RETURNING *`,
       [playlistId, userId, patch.name ?? null, patch.description ?? null],
@@ -984,7 +998,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
   }
 
   async deletePlaylist(playlistId: number, userId: number): Promise<boolean> {
-    const res = await this.db.pool.query('DELETE FROM playlists WHERE id = $1 AND user_id = $2', [
+    const res = await this.db.query('DELETE FROM playlists WHERE id = $1 AND user_id = $2', [
       playlistId,
       userId,
     ]);
@@ -992,13 +1006,13 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
   }
 
   async addSongsToPlaylist(playlistId: number, userId: number, songIds: number[]): Promise<void> {
-    const own = await this.db.pool.query(
+    const own = await this.db.query(
       'SELECT 1 FROM playlists WHERE id = $1 AND user_id = $2 LIMIT 1',
       [playlistId, userId],
     );
     if (!own.rows[0]) throw new Error('Playlist not found or access denied');
     for (let i = 0; i < songIds.length; i++) {
-      await this.db.pool.query(
+      await this.db.query(
         `INSERT INTO playlist_songs (playlist_id, song_id, position)
          VALUES ($1, $2, COALESCE((SELECT MAX(position) + 1 FROM playlist_songs WHERE playlist_id = $1), 0))
          ON CONFLICT DO NOTHING`,
@@ -1008,19 +1022,19 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
   }
 
   async removeSongFromPlaylist(playlistId: number, userId: number, songId: number): Promise<void> {
-    const own = await this.db.pool.query(
+    const own = await this.db.query(
       'SELECT 1 FROM playlists WHERE id = $1 AND user_id = $2 LIMIT 1',
       [playlistId, userId],
     );
     if (!own.rows[0]) throw new Error('Playlist not found or access denied');
-    await this.db.pool.query('DELETE FROM playlist_songs WHERE playlist_id = $1 AND song_id = $2', [
+    await this.db.query('DELETE FROM playlist_songs WHERE playlist_id = $1 AND song_id = $2', [
       playlistId,
       songId,
     ]);
   }
 
   async sharePlaylist(playlistId: number, userId: number, targetUserIds: number[]): Promise<void> {
-    const own = await this.db.pool.query(
+    const own = await this.db.query(
       'SELECT 1 FROM playlists WHERE id = $1 AND user_id = $2 LIMIT 1',
       [playlistId, userId],
     );
@@ -1039,21 +1053,21 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
   }
 
   async addFavorite(userId: number, songId: number): Promise<void> {
-    await this.db.pool.query(
+    await this.db.query(
       'INSERT INTO favorites (user_id, song_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
       [userId, songId],
     );
   }
 
   async removeFavorite(userId: number, songId: number): Promise<void> {
-    await this.db.pool.query('DELETE FROM favorites WHERE user_id = $1 AND song_id = $2', [
+    await this.db.query('DELETE FROM favorites WHERE user_id = $1 AND song_id = $2', [
       userId,
       songId,
     ]);
   }
 
   async listFavoriteSongIds(userId: number): Promise<number[]> {
-    const res = await this.db.pool.query('SELECT song_id FROM favorites WHERE user_id = $1', [
+    const res = await this.db.query('SELECT song_id FROM favorites WHERE user_id = $1', [
       userId,
     ]);
     return res.rows.map((r) => r.song_id);
@@ -1144,8 +1158,8 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
   async listDownloadJobs(): Promise<
     Array<{ job: DownloadJobRecord; tracks: DownloadTrackJobRecord[] }>
   > {
-    const jobs = await this.db.pool.query('SELECT * FROM download_jobs ORDER BY created_at DESC LIMIT 50');
-    const tracks = await this.db.pool.query('SELECT * FROM download_track_jobs');
+    const jobs = await this.db.query('SELECT * FROM download_jobs ORDER BY created_at DESC LIMIT 50');
+    const tracks = await this.db.query('SELECT * FROM download_track_jobs');
     return jobs.rows.map((j) => ({
       job: this.mapJob(j),
       tracks: tracks.rows.filter((t) => t.download_job_id === j.id).map((t) => this.mapTrack(t)),
@@ -1153,11 +1167,11 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
   }
 
   async findDownloadJob(jobId: string) {
-    const jobRes = await this.db.pool.query('SELECT * FROM download_jobs WHERE id = $1 LIMIT 1', [
+    const jobRes = await this.db.query('SELECT * FROM download_jobs WHERE id = $1 LIMIT 1', [
       jobId,
     ]);
     if (!jobRes.rows[0]) return null;
-    const tRes = await this.db.pool.query(
+    const tRes = await this.db.query(
       'SELECT * FROM download_track_jobs WHERE download_job_id = $1',
       [jobId],
     );
@@ -1165,11 +1179,11 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
   }
 
   async cancelDownloadJob(jobId: string): Promise<boolean> {
-    const res = await this.db.pool.query(
+    const res = await this.db.query(
       `UPDATE download_jobs SET status = 'cancelled', updated_at = NOW() WHERE id = $1`,
       [jobId],
     );
-    await this.db.pool.query(
+    await this.db.query(
       `UPDATE download_track_jobs SET status = 'cancelled', updated_at = NOW() WHERE download_job_id = $1 AND status <> 'ready'`,
       [jobId],
     );
@@ -1211,7 +1225,7 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
   }
 
   async createReplacementJob(job: ReplacementJobRecord): Promise<ReplacementJobRecord> {
-    await this.db.pool.query(
+    await this.db.query(
       `INSERT INTO replacement_jobs (id, song_id, youtube_url, re_separate_instrumental, refetch_lyrics, status)
        VALUES ($1,$2,$3,$4,$5,$6)`,
       [
@@ -1229,11 +1243,11 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
   async listReplacementJobs(songId?: number): Promise<ReplacementJobRecord[]> {
     const res =
       songId !== undefined
-        ? await this.db.pool.query(
+        ? await this.db.query(
             'SELECT * FROM replacement_jobs WHERE song_id = $1 ORDER BY created_at DESC',
             [songId],
           )
-        : await this.db.pool.query('SELECT * FROM replacement_jobs ORDER BY created_at DESC');
+        : await this.db.query('SELECT * FROM replacement_jobs ORDER BY created_at DESC');
     return res.rows.map((r) => ({
       id: r.id,
       songId: r.song_id,

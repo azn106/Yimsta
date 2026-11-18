@@ -5,6 +5,8 @@ import type { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { IoAdapter } from '@nestjs/platform-socket.io';
 import { createAdapter } from '@socket.io/redis-adapter';
+import { OUTBOX_REDIS_CHANNEL } from '@yimsta/contracts';
+import type { ConsistencyVerificationResult, StoredOutboxEvent } from '@yimsta/db';
 import cookieParser from 'cookie-parser';
 import express from 'express';
 import type { ServerOptions } from 'socket.io';
@@ -12,6 +14,108 @@ import { AppModule } from './app.module.js';
 import { KaraokeGateway } from './realtime/karaoke.gateway.js';
 import { YimstaExceptionFilter } from './runtime/error-filter.js';
 import { createYimstaContext, type CreateYimstaContextOptions, type YimstaContext } from './runtime/yimsta-context.js';
+
+async function verifyOutboxDeadLetterConsistency(
+  ctx: YimstaContext,
+  event: StoredOutboxEvent,
+): Promise<ConsistencyVerificationResult> {
+  if (event.aggregateType === 'download_track') {
+    const jobs = await ctx.pipelineRepo.listDownloadJobs();
+    let track = null as Awaited<ReturnType<typeof ctx.pipelineRepo.listDownloadJobs>>[number]['tracks'][number] | null;
+    for (const entry of jobs) {
+      const found = entry.tracks.find((t) => t.id === event.aggregateId);
+      if (found) {
+        track = found;
+        break;
+      }
+    }
+    if (!track) {
+      return {
+        verified: true,
+        notes: `Verified dead-letter: download_track ${event.aggregateId} no longer exists`,
+      };
+    }
+    if (track.status === 'cancelled' || track.status === 'failed') {
+      return {
+        verified: true,
+        notes: `Verified dead-letter: download_track ${event.aggregateId} is in terminal status ${track.status}`,
+      };
+    }
+    if (track.aggregateVersion > event.aggregateVersion) {
+      return {
+        verified: true,
+        notes: `Verified dead-letter: event v${event.aggregateVersion} superseded by aggregate v${track.aggregateVersion}`,
+      };
+    }
+    return {
+      verified: false,
+      notes: `download_track ${event.aggregateId} is still live (${track.status}) at v${track.aggregateVersion}`,
+    };
+  }
+
+  if (event.aggregateType === 'download_job') {
+    const found = await ctx.pipelineRepo.findDownloadJob(event.aggregateId);
+    if (!found || ['cancelled', 'failed', 'completed'].includes(found.job.status)) {
+      return {
+        verified: true,
+        notes: `Verified dead-letter: download_job ${event.aggregateId} is ${found ? found.job.status : 'absent'}`,
+      };
+    }
+    return {
+      verified: false,
+      notes: `download_job ${event.aggregateId} is still ${found.job.status}`,
+    };
+  }
+
+  if (event.aggregateType === 'session') {
+    const session = await ctx.sessionRepo.findSessionById(event.aggregateId);
+    if (!session || session.status === 'closed') {
+      return {
+        verified: true,
+        notes: `Verified dead-letter: session ${event.aggregateId} is ${session ? 'closed' : 'absent'}`,
+      };
+    }
+    return {
+      verified: false,
+      notes: `session ${event.aggregateId} is still active`,
+    };
+  }
+
+  if (event.aggregateType === 'song') {
+    const songId = Number(event.aggregateId);
+    const song = Number.isFinite(songId) ? await ctx.catalogRepo.findSongById(songId) : null;
+    if (!song) {
+      return {
+        verified: true,
+        notes: `Verified dead-letter: song ${event.aggregateId} no longer exists`,
+      };
+    }
+    return {
+      verified: false,
+      notes: `song ${event.aggregateId} is still present in catalog`,
+    };
+  }
+
+  if (event.aggregateType === 'replacement_job') {
+    const jobs = await ctx.pipelineRepo.listReplacementJobs();
+    const job = jobs.find((j) => j.id === event.aggregateId);
+    if (!job || job.status === 'completed' || job.status === 'failed') {
+      return {
+        verified: true,
+        notes: `Verified dead-letter: replacement_job ${event.aggregateId} is ${job ? job.status : 'absent'}`,
+      };
+    }
+    return {
+      verified: false,
+      notes: `replacement_job ${event.aggregateId} is still ${job.status}`,
+    };
+  }
+
+  return {
+    verified: false,
+    notes: `Unverified aggregate state for ${event.aggregateType}:${event.aggregateId}`,
+  };
+}
 
 class YimstaSocketIoAdapter extends IoAdapter {
   constructor(
@@ -61,6 +165,13 @@ export async function createYimstaNestApp(
   });
 
   const expressInstance = app.getHttpAdapter().getInstance() as express.Express;
+  expressInstance.disable('x-powered-by');
+  expressInstance.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-XSS-Protection', '1; mode=block');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
   if (ctx.config.trustProxy) {
     expressInstance.set('trust proxy', 1);
   }
@@ -107,13 +218,7 @@ export async function createYimstaNestApp(
           }
         }
       },
-      async (event) => {
-        // Explicit consistency verification before dead-letter abandonment
-        return {
-          verified: true,
-          notes: `Verified outbox consistency check for ${event.aggregateType}:${event.aggregateId} v${event.aggregateVersion}`,
-        };
-      },
+      async (event) => verifyOutboxDeadLetterConsistency(ctx, event),
     );
 
     for (const s of affectedSessions) {
@@ -150,9 +255,9 @@ export async function createYimstaNestApp(
     }, ctx.config.hostHeartbeatSweepIntervalMs);
 
     if (ctx.redisSub) {
-      await ctx.redisSub.subscribe('yimsta:outbox').catch(() => {});
+      await ctx.redisSub.subscribe(OUTBOX_REDIS_CHANNEL).catch(() => {});
       ctx.redisSub.on('message', (channel) => {
-        if (channel === 'yimsta:outbox') {
+        if (channel === OUTBOX_REDIS_CHANNEL) {
           void dispatchOutboxOnce().catch(() => {});
         }
       });

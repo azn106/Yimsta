@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import type {
   CreateUserRequest,
   GuestJwtClaims,
+  MediaTicketClaims,
   SetupRequest,
   UpdateUserRequest,
   UserJwtClaims,
@@ -82,14 +83,58 @@ export interface UserRepositoryPort {
   deleteUser(id: number): Promise<boolean>;
 }
 
+export interface AuthServiceOptions {
+  jwtSecret: string;
+  guestJwtSecret: string;
+  mediaTicketSecret?: string;
+  jwtTtlSeconds?: number;
+  guestJwtTtlSeconds?: number;
+  mediaTicketTtlSeconds?: number;
+}
+
 export class AuthService {
+  private readonly jwtSecret: string;
+  private readonly guestJwtSecret: string;
+  private readonly mediaTicketSecret: string;
+  private readonly jwtTtlSeconds: number;
+  private readonly guestJwtTtlSeconds: number;
+  private readonly mediaTicketTtlSeconds: number;
+
+  constructor(
+    usersRepo: UserRepositoryPort,
+    jwtSecretOrOptions: string | AuthServiceOptions,
+    guestJwtSecret?: string,
+    jwtTtlSeconds?: number,
+    guestJwtTtlSeconds?: number,
+  );
   constructor(
     private readonly usersRepo: UserRepositoryPort,
-    private readonly jwtSecret: string,
-    private readonly guestJwtSecret: string,
-    private readonly jwtTtlSeconds: number,
-    private readonly guestJwtTtlSeconds: number,
-  ) {}
+    jwtSecretOrOptions: string | AuthServiceOptions,
+    guestJwtSecret?: string,
+    jwtTtlSeconds = 60 * 60 * 24 * 7,
+    guestJwtTtlSeconds = 60 * 60 * 4,
+  ) {
+    if (typeof jwtSecretOrOptions === 'string') {
+      this.jwtSecret = jwtSecretOrOptions;
+      this.guestJwtSecret = guestJwtSecret ?? jwtSecretOrOptions;
+      this.jwtTtlSeconds = jwtTtlSeconds;
+      this.guestJwtTtlSeconds = guestJwtTtlSeconds;
+      this.mediaTicketTtlSeconds = 120;
+    } else {
+      this.jwtSecret = jwtSecretOrOptions.jwtSecret;
+      this.guestJwtSecret = jwtSecretOrOptions.guestJwtSecret;
+      this.jwtTtlSeconds = jwtSecretOrOptions.jwtTtlSeconds ?? 60 * 60 * 24 * 7;
+      this.guestJwtTtlSeconds = jwtSecretOrOptions.guestJwtTtlSeconds ?? 60 * 60 * 4;
+      this.mediaTicketTtlSeconds = jwtSecretOrOptions.mediaTicketTtlSeconds ?? 120;
+    }
+    this.mediaTicketSecret =
+      typeof jwtSecretOrOptions === 'object' && jwtSecretOrOptions.mediaTicketSecret
+        ? jwtSecretOrOptions.mediaTicketSecret
+        : crypto
+            .createHmac('sha256', `${this.jwtSecret}:${this.guestJwtSecret}`)
+            .update('yimsta:media-stream-ticket:v1')
+            .digest('hex');
+  }
 
   async isSetupCompleted(): Promise<boolean> {
     return (await this.usersRepo.countUsers()) > 0;
@@ -97,7 +142,7 @@ export class AuthService {
 
   async completeSetup(
     input: SetupRequest,
-    onCreateInitialLibrary: (name: string, libPath: string) => Promise<void>,
+    onCreateInitialLibrary: (name: string, libPath: string) => Promise<void> = async () => {},
   ): Promise<{ user: UserSummary; token: string }> {
     const existingCount = await this.usersRepo.countUsers();
     if (existingCount > 0) {
@@ -161,7 +206,7 @@ export class AuthService {
     clientType: 'singer' | 'display';
     jti?: string;
     ttlSeconds?: number;
-  }): { guestJwt: string; claims: GuestJwtClaims } {
+  }): { guestJwt: string; token: string; claims: GuestJwtClaims } {
     const now = Math.floor(Date.now() / 1000);
     const jti = params.jti ?? crypto.randomUUID();
     const claims: GuestJwtClaims = {
@@ -175,8 +220,10 @@ export class AuthService {
       iat: now,
       exp: now + (params.ttlSeconds ?? this.guestJwtTtlSeconds),
     };
+    const guestJwt = signHs256Jwt(claims, this.guestJwtSecret);
     return {
-      guestJwt: signHs256Jwt(claims, this.guestJwtSecret),
+      guestJwt,
+      token: guestJwt,
       claims,
     };
   }
@@ -191,6 +238,51 @@ export class AuthService {
         403,
         'GUEST_SESSION_MISMATCH',
         'guestJwt is bound to a different session',
+      );
+    }
+    return claims;
+  }
+
+  issueMediaTicket(params: {
+    songId: number;
+    actorKind: 'user' | 'guest';
+    sub: number | string;
+    sessionId?: string;
+    controllerId?: string;
+    ttlSeconds?: number;
+  }): { ticket: string; expiresAt: string; ttlSeconds: number; claims: MediaTicketClaims } {
+    const ttlSeconds = Math.max(10, Math.min(300, params.ttlSeconds ?? this.mediaTicketTtlSeconds));
+    const now = Math.floor(Date.now() / 1000);
+    const claims: MediaTicketClaims = {
+      sub: params.sub,
+      actorKind: params.actorKind,
+      purpose: 'media:stream',
+      songId: params.songId,
+      sessionId: params.sessionId,
+      controllerId: params.controllerId,
+      jti: crypto.randomUUID(),
+      iat: now,
+      exp: now + ttlSeconds,
+    };
+    const ticket = signHs256Jwt(claims, this.mediaTicketSecret);
+    return {
+      ticket,
+      expiresAt: new Date(claims.exp * 1000).toISOString(),
+      ttlSeconds,
+      claims,
+    };
+  }
+
+  verifyMediaTicket(ticket: string, expectedSongId: number): MediaTicketClaims {
+    const claims = verifyHs256Jwt<MediaTicketClaims>(ticket, this.mediaTicketSecret);
+    if (claims.purpose !== 'media:stream' || typeof claims.songId !== 'number') {
+      throw new DomainAuthError(401, 'INVALID_MEDIA_TICKET', 'Malformed media stream ticket');
+    }
+    if (claims.songId !== expectedSongId) {
+      throw new DomainAuthError(
+        403,
+        'MEDIA_TICKET_SONG_MISMATCH',
+        'Media stream ticket is scoped to a different song',
       );
     }
     return claims;
@@ -243,12 +335,12 @@ export class AuthService {
     return this.toSummary(updated);
   }
 
-  async deleteUser(id: number, actingUserId: number): Promise<void> {
+  async deleteUser(id: number, actingUserId?: number): Promise<void> {
     const target = await this.usersRepo.findById(id);
     if (!target) {
       throw new DomainAuthError(404, 'USER_NOT_FOUND', `User ${id} not found`);
     }
-    if (id === actingUserId) {
+    if (actingUserId !== undefined && id === actingUserId) {
       throw new DomainAuthError(409, 'CANNOT_DELETE_SELF', 'Cannot delete your own active account');
     }
     if (target.role === 'admin') {

@@ -321,7 +321,10 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
     const downloadJobId: string = dlEnqueue.body.downloadJobId;
     expect(downloadJobId).toBeTruthy();
 
-    // Simulate worker committing an outbox event (worker never mutates queue_items!)
+    // Flush the API-enqueued download.track.queued event before worker completion
+    await handle.dispatchOutboxOnce();
+
+    // Simulate worker committing an outbox event (worker never mutates room queue tables!)
     await handle.ctx.outboxStore.appendOutboxEvent(
       createOutboxEnvelope({
         aggregateType: 'download_job',
@@ -353,5 +356,144 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
     const state: SessionStateDto = stateRes.body.state;
     expect(state.playback.songId).toBe(sampleSongId);
     expect(state.queue[0].status).toBe('playing');
+  });
+
+  it('rejects ?token= on audio endpoints, issues short-lived stream tickets, and blocks revoked guests', async () => {
+    // Query-string account JWT and guestToken MUST be rejected
+    await request(httpServer)
+      .get(`/api/songs/${sampleSongId}/audio?variant=original&token=${encodeURIComponent(adminToken)}`)
+      .expect(401);
+
+    const createRoom = await request(httpServer)
+      .post('/api/karaoke/sessions')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Ticket Room' })
+      .expect(201);
+    const roomId: string = createRoom.body.session.id;
+    const roomCode: string = createRoom.body.session.roomCode;
+
+    const joinRes = await request(httpServer)
+      .post('/api/karaoke/sessions/join')
+      .send({ roomCode, displayName: 'Sam', clientType: 'singer' })
+      .expect(200);
+    const guestJwt: string = joinRes.body.guestJwt;
+    const guestControllerId: string = joinRes.body.controllerId;
+
+    await request(httpServer)
+      .get(`/api/songs/${sampleSongId}/audio?variant=original&guestToken=${encodeURIComponent(guestJwt)}`)
+      .expect(401);
+
+    // Mint short-lived stream ticket via POST /api/songs/:id/stream-ticket
+    const ticketRes = await request(httpServer)
+      .post(`/api/songs/${sampleSongId}/stream-ticket`)
+      .set('x-guest-token', guestJwt)
+      .expect(200);
+    const ticket: string = ticketRes.body.ticket;
+    expect(ticket).toBeTruthy();
+
+    // Ticket works for matching songId with RFC-7233 range + private no-store headers
+    const audioRes = await request(httpServer)
+      .get(`/api/songs/${sampleSongId}/audio?variant=instrumental&ticket=${encodeURIComponent(ticket)}`)
+      .set('Range', 'bytes=0-7')
+      .expect(206);
+    expect(audioRes.headers['cache-control']).toBe('private, no-store');
+    expect(audioRes.headers['referrer-policy']).toBe('no-referrer');
+
+    // Ticket fails closed for a different songId
+    await request(httpServer)
+      .get(`/api/songs/${sampleSongId + 999}/audio?ticket=${encodeURIComponent(ticket)}`)
+      .expect(403);
+
+    // Revoking guest invalidates previously minted guest media tickets too
+    await request(httpServer)
+      .post(`/api/karaoke/sessions/${roomId}/leave`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ controllerId: guestControllerId })
+      .expect(200);
+
+    await request(httpServer)
+      .get(`/api/songs/${sampleSongId}/audio?ticket=${encodeURIComponent(ticket)}`)
+      .expect(403);
+  });
+
+  it('enforces non-host user RBAC on HTTP room mutations and safe Zod socket validation', async () => {
+    // Admin creates a non-admin secondary user
+    await request(httpServer)
+      .post('/api/users')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ username: 'member1', password: 'memberpassword123', role: 'user' })
+      .expect(201);
+
+    const memberLogin = await request(httpServer)
+      .post('/api/auth/login')
+      .send({ username: 'member1', password: 'memberpassword123' })
+      .expect(200);
+    const memberToken: string = memberLogin.body.token;
+
+    const hostRoom = await request(httpServer)
+      .post('/api/karaoke/sessions')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Host Exclusive Room' })
+      .expect(201);
+    const hostRoomId: string = hostRoom.body.session.id;
+
+    // Non-host user CANNOT control, reorder, heartbeat, update lyrics-settings, or close host's room
+    await request(httpServer)
+      .post(`/api/karaoke/sessions/${hostRoomId}/play`)
+      .set('Authorization', `Bearer ${memberToken}`)
+      .expect(403);
+    await request(httpServer)
+      .put(`/api/karaoke/sessions/${hostRoomId}/queue/reorder`)
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({ orderedItemIds: [] })
+      .expect(403);
+    await request(httpServer)
+      .put(`/api/karaoke/sessions/${hostRoomId}/lyrics-settings`)
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({ settings: { fontSize: 32 } })
+      .expect(403);
+    await request(httpServer)
+      .post(`/api/karaoke/sessions/${hostRoomId}/close`)
+      .set('Authorization', `Bearer ${memberToken}`)
+      .expect(403);
+
+    // Non-host user CANNOT join Socket.IO as stage/host_remote on host's room, and malformed payloads return { ok: false }
+    const memberSocket = ioClient(`${baseUrl}/karaoke`, {
+      auth: { token: memberToken },
+      transports: ['websocket'],
+    });
+    await new Promise<void>((res) => memberSocket.on('connect', res));
+
+    const badJoin = await new Promise<any>((res) =>
+      memberSocket.emit('room:join', { sessionId: hostRoomId, role: 'stage' }, res),
+    );
+    expect(badJoin.ok).toBe(false);
+
+    const malformedJoin = await new Promise<any>((res) =>
+      memberSocket.emit('room:join', { bad: true }, res),
+    );
+    expect(malformedJoin.ok).toBe(false);
+
+    const hostSocket = ioClient(`${baseUrl}/karaoke`, {
+      auth: { token: adminToken },
+      transports: ['websocket'],
+    });
+    await new Promise<void>((res) => hostSocket.on('connect', res));
+    await new Promise<any>((res) =>
+      hostSocket.emit('room:join', { sessionId: hostRoomId, role: 'stage' }, res),
+    );
+
+    const malformedCmd = await new Promise<any>((res) =>
+      hostSocket.emit('playback:command', { command: 'NOT_A_VALID_CMD' }, res),
+    );
+    expect(malformedCmd.ok).toBe(false);
+
+    const malformedSync = await new Promise<any>((res) =>
+      hostSocket.emit('playback:sync', { positionSeconds: 'not-a-number' }, res),
+    );
+    expect(malformedSync.ok).toBe(false);
+
+    memberSocket.disconnect();
+    hostSocket.disconnect();
   });
 });

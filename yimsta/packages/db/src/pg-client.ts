@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -11,6 +12,7 @@ export type YimstaDrizzleDb = NodePgDatabase<typeof schema>;
 export interface DbHandle {
   pool: Pool;
   db: YimstaDrizzleDb;
+  query<R extends QueryResultRow = any>(sql: string, params?: unknown[]): Promise<QueryResult<R>>;
   ping(): Promise<boolean>;
   withTransaction<T>(fn: (tx: YimstaDrizzleDb, client: PoolClient) => Promise<T>): Promise<T>;
   close(): Promise<void>;
@@ -48,10 +50,16 @@ export function createPgDbHandle(databaseUrl: string): DbHandle {
   });
 
   const db = drizzle(pool, { schema });
+  const txStorage = new AsyncLocalStorage<{ tx: YimstaDrizzleDb; client: PoolClient; depth: number }>();
 
   return {
     pool,
     db,
+    query<R extends QueryResultRow = any>(sql: string, params?: unknown[]): Promise<QueryResult<R>> {
+      const active = txStorage.getStore();
+      const target = active ? active.client : pool;
+      return target.query<R>(sql, params);
+    },
     async ping(): Promise<boolean> {
       try {
         const res: QueryResult<QueryResultRow> = await pool.query('SELECT 1 AS ok');
@@ -63,11 +71,31 @@ export function createPgDbHandle(databaseUrl: string): DbHandle {
     async withTransaction<T>(
       fn: (tx: YimstaDrizzleDb, client: PoolClient) => Promise<T>,
     ): Promise<T> {
+      const existing = txStorage.getStore();
+      if (existing) {
+        const nextDepth = existing.depth + 1;
+        const spName = `yimsta_sp_${nextDepth}`;
+        await existing.client.query(`SAVEPOINT ${spName}`);
+        try {
+          const result = await txStorage.run(
+            { tx: existing.tx, client: existing.client, depth: nextDepth },
+            () => fn(existing.tx, existing.client),
+          );
+          await existing.client.query(`RELEASE SAVEPOINT ${spName}`);
+          return result;
+        } catch (err) {
+          try {
+            await existing.client.query(`ROLLBACK TO SAVEPOINT ${spName}`);
+          } catch {}
+          throw err;
+        }
+      }
+
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
         const tx = drizzle(client, { schema });
-        const result = await fn(tx, client);
+        const result = await txStorage.run({ tx, client, depth: 0 }, () => fn(tx, client));
         await client.query('COMMIT');
         return result;
       } catch (err) {

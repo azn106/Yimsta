@@ -14,7 +14,7 @@ export interface OpenApiDocument {
 
 export function buildYimstaOpenApiDocument(baseUrl = '/api'): OpenApiDocument {
   return {
-    openapi: '3.1.0',
+    openapi: '3.0.3',
     info: {
       title: 'Yimsta Karaoke & Jukebox API',
       version: '1.0.0',
@@ -46,6 +46,9 @@ export function buildYimstaOpenApiDocument(baseUrl = '/api'): OpenApiDocument {
         post: { summary: 'Create media library and trigger scan', tags: ['Catalog'] },
       },
       '/songs': { get: { summary: 'Query paginated songs catalog', tags: ['Catalog'] } },
+      '/songs/{id}/stream-ticket': {
+        post: { summary: 'Mint short-lived scoped ticket for audio streaming', tags: ['Catalog'] },
+      },
       '/songs/{id}/audio': {
         get: { summary: 'Stream audio with RFC-7233 Range / 206 support', tags: ['Catalog'] },
         head: { summary: 'Inspect audio stream size and Accept-Ranges headers', tags: ['Catalog'] },

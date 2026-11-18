@@ -1,4 +1,26 @@
-import type { ClientRole, PlaybackCommand, PlaybackSyncPulse, SessionStateDto } from './rooms.js';
+import { z } from 'zod';
+import {
+  ClientRoleSchema,
+  type ClientRole,
+  type PlaybackCommand,
+  type PlaybackSyncPulse,
+  type SessionStateDto,
+} from './rooms.js';
+
+export const SocketRoomJoinSchema = z.object({
+  sessionId: z.string().min(1),
+  role: ClientRoleSchema.default('guest'),
+  controllerId: z.string().trim().min(1).max(64).optional(),
+});
+
+export const SocketRoomLeaveSchema = z.object({
+  sessionId: z.string().min(1),
+});
+
+export const SocketHostHeartbeatSchema = z.object({
+  sessionId: z.string().min(1),
+  fenceToken: z.number().int().nonnegative().optional(),
+});
 
 export interface SocketJoinRoomPayload {
   sessionId: string;

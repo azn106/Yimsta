@@ -58,6 +58,14 @@ export class AuthController {
     @Res({ passthrough: true }) res: Response,
     @Body() body: unknown,
   ) {
+    const limit = this.ctx.rateLimiter.consume(`setup:${req.ip ?? 'local'}`);
+    if (!limit.allowed) {
+      throw new HttpException(
+        { error: 'Too many setup attempts', code: 'RATE_LIMITED' },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
     const input = SetupRequestSchema.parse(body);
     let createdLibraryId = 0;
 

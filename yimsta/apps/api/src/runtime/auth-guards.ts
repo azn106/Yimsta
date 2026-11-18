@@ -21,9 +21,6 @@ export function extractBearerOrCookieToken(req: Request, cookieName = 'yimsta_to
   if (cookies?.[cookieName]) {
     return cookies[cookieName];
   }
-  if (typeof req.query?.token === 'string' && req.query.token.trim()) {
-    return req.query.token.trim();
-  }
   return null;
 }
 
@@ -40,9 +37,6 @@ export function extractGuestToken(req: Request): string | null {
   const cookies = (req as Request & { cookies?: Record<string, string> }).cookies;
   if (cookies?.yimsta_guest_token) {
     return cookies.yimsta_guest_token;
-  }
-  if (typeof req.query?.guestToken === 'string' && req.query.guestToken.trim()) {
-    return req.query.guestToken.trim();
   }
   return null;
 }
@@ -72,7 +66,9 @@ export async function tryOptionalUser(ctx: YimstaContext, req: Request): Promise
   const token = extractBearerOrCookieToken(req, 'yimsta_token');
   if (!token) return null;
   try {
-    return ctx.authService.verifyUserToken(token);
+    const claims = ctx.authService.verifyUserToken(token);
+    const user = await ctx.usersRepo.findById(claims.sub);
+    return user ? claims : null;
   } catch {
     return null;
   }
@@ -87,7 +83,10 @@ export async function requireUserOrBoundGuest(
   if (userToken) {
     try {
       const claims = ctx.authService.verifyUserToken(userToken);
-      return { kind: 'user', claims };
+      const user = await ctx.usersRepo.findById(claims.sub);
+      if (user) {
+        return { kind: 'user', claims };
+      }
     } catch {
       // May be a guest token passed via Authorization: Bearer
     }

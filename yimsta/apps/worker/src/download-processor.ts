@@ -28,6 +28,7 @@ export interface TrackDownloadExecutor {
   downloadAudio(params: {
     track: DownloadTrackJobRecord;
     targetAudioPath: string;
+    signal?: AbortSignal;
   }): Promise<void>;
 }
 
@@ -37,6 +38,7 @@ export class YtDlpTrackExecutor implements TrackDownloadExecutor {
   async downloadAudio(params: {
     track: DownloadTrackJobRecord;
     targetAudioPath: string;
+    signal?: AbortSignal;
   }): Promise<void> {
     await fs.mkdir(path.dirname(params.targetAudioPath), { recursive: true });
     let sourceArg: string;
@@ -64,8 +66,15 @@ export class YtDlpTrackExecutor implements TrackDownloadExecutor {
         params.targetAudioPath,
         sourceArg,
       ],
-      { timeout: 180_000 },
+      { timeout: 180_000, signal: params.signal },
     );
+  }
+}
+
+class TrackCancelledError extends Error {
+  constructor(trackJobId: string) {
+    super(`Download track ${trackJobId} was cancelled`);
+    this.name = 'TrackCancelledError';
   }
 }
 
@@ -73,7 +82,7 @@ export class YtDlpTrackExecutor implements TrackDownloadExecutor {
  * Worker track pipeline processor:
  * Downloads audio, invokes audio-engine stem separation, runs lyrics cascade,
  * stores immutable versioned assets, and emits transactional outbox events ONLY.
- * NEVER directly mutates `queue_items` or `sessions` and NEVER imports Socket.IO.
+ * NEVER directly mutates room queue or session tables and NEVER imports Socket.IO.
  */
 export class TrackPipelineProcessor {
   constructor(
@@ -93,23 +102,102 @@ export class TrackPipelineProcessor {
     },
   ) {}
 
-  async processTrackJob(trackJobId: string): Promise<void> {
+  private async findTrackWithJob(trackJobId: string): Promise<{
+    track: DownloadTrackJobRecord;
+    jobStatus: string;
+    libraryId: number;
+  } | null> {
     const jobs = await this.deps.pipelineRepo.listDownloadJobs();
-    let track: DownloadTrackJobRecord | undefined;
-    let libraryId = this.deps.defaultLibraryId;
     for (const entry of jobs) {
       const found = entry.tracks.find((t) => t.id === trackJobId);
       if (found) {
-        track = found;
-        if (entry.job.libraryId) libraryId = entry.job.libraryId;
-        break;
+        return {
+          track: found,
+          jobStatus: entry.job.status,
+          libraryId: entry.job.libraryId ?? this.deps.defaultLibraryId,
+        };
       }
     }
-    if (!track || track.status === 'cancelled') return;
+    return null;
+  }
 
+  private async assertNotCancelled(trackJobId: string): Promise<void> {
+    const found = await this.findTrackWithJob(trackJobId);
+    if (!found || found.track.status === 'cancelled' || found.jobStatus === 'cancelled') {
+      throw new TrackCancelledError(trackJobId);
+    }
+  }
+
+  async reconcileInterruptedJobsOnStartup(): Promise<{
+    reconciledTracks: number;
+    cleanedTempFiles: number;
+  }> {
+    let reconciledTracks = 0;
+    let cleanedTempFiles = 0;
+
+    const jobs = await this.deps.pipelineRepo.listDownloadJobs();
+    for (const entry of jobs) {
+      for (const track of entry.tracks) {
+        if (track.status === 'downloading' || track.status === 'processing') {
+          const reason = 'Worker restarted while track pipeline was in progress';
+          await this.emitTrackEvent(
+            track,
+            'download.track.failed',
+            'failed',
+            track.aggregateVersion + 1,
+            {
+              downloadJobId: track.downloadJobId,
+              trackJobId: track.id,
+              reason,
+              sessionId: track.sessionId,
+              queueItemId: track.queueItemId,
+            } satisfies DownloadTrackFailedPayload,
+            null,
+            reason,
+          );
+          reconciledTracks++;
+        }
+      }
+    }
+
+    try {
+      const entries = await fs.readdir(this.deps.downloadsDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        // Temp files are named `${track.id}-${safeTitle}.mp3`
+        await fs.rm(path.join(this.deps.downloadsDir, entry.name), { force: true });
+        cleanedTempFiles++;
+      }
+    } catch {
+      // downloadsDir may not exist yet
+    }
+
+    return { reconciledTracks, cleanedTempFiles };
+  }
+
+  async processTrackJob(trackJobId: string): Promise<void> {
+    const initial = await this.findTrackWithJob(trackJobId);
+    if (!initial || initial.track.status === 'cancelled' || initial.jobStatus === 'cancelled') {
+      return;
+    }
+
+    const { track, libraryId } = initial;
     const lib = await this.deps.catalogRepo.findLibraryById(libraryId);
     const libraryRoot = lib?.path ?? this.deps.downloadsDir;
     let nextVersion = track.aggregateVersion + 1;
+
+    const safeTitle = `${track.artist} - ${track.title}`.replace(/[\\/:*?"<>|]/g, '_');
+    const rawDownloadPath = path.join(this.deps.downloadsDir, `${track.id}-${safeTitle}.mp3`);
+    const abortController = new AbortController();
+    const cancelWatch = setInterval(() => {
+      void this.findTrackWithJob(track.id)
+        .then((res) => {
+          if (!res || res.track.status === 'cancelled' || res.jobStatus === 'cancelled') {
+            abortController.abort();
+          }
+        })
+        .catch(() => {});
+    }, 500);
 
     try {
       // 1. Downloading state -> Outbox
@@ -121,9 +209,13 @@ export class TrackPipelineProcessor {
         status: 'downloading',
       } satisfies DownloadTrackProcessingPayload);
 
-      const safeTitle = `${track.artist} - ${track.title}`.replace(/[\\/:*?"<>|]/g, '_');
-      const rawDownloadPath = path.join(this.deps.downloadsDir, `${track.id}-${safeTitle}.mp3`);
-      await this.deps.executor.downloadAudio({ track, targetAudioPath: rawDownloadPath });
+      await this.assertNotCancelled(track.id);
+      await this.deps.executor.downloadAudio({
+        track,
+        targetAudioPath: rawDownloadPath,
+        signal: abortController.signal,
+      });
+      await this.assertNotCancelled(track.id);
 
       // 2. Processing state -> Outbox
       await this.emitTrackEvent(track, 'download.track.processing', 'processing', nextVersion++, {
@@ -133,6 +225,8 @@ export class TrackPipelineProcessor {
         queueItemId: track.queueItemId,
         status: 'processing',
       } satisfies DownloadTrackProcessingPayload);
+
+      await this.assertNotCancelled(track.id);
 
       const finalOriginalPath = path.join(libraryRoot, `${safeTitle}.mp3`);
       await fs.mkdir(path.dirname(finalOriginalPath), { recursive: true });
@@ -151,6 +245,8 @@ export class TrackPipelineProcessor {
         variant: 'original',
         sourceFilePath: finalOriginalPath,
       });
+
+      await this.assertNotCancelled(track.id);
 
       // Attempt CUDA instrumental stem separation under global GPU lock
       const runGpu = this.deps.withGpuLock ?? ((fn) => fn());
@@ -176,6 +272,11 @@ export class TrackPipelineProcessor {
             await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
               instrumentalAudioPath: sep.instrumental_mp3_path,
             });
+          } else if (!sep.ok) {
+            this.deps.logger.warn(
+              { trackJobId, songId: song.id, code: sep.code, error: sep.error },
+              'Audio engine rejected instrumental separation; keeping original track',
+            );
           }
         }
       } catch (sepErr) {
@@ -210,6 +311,8 @@ export class TrackPipelineProcessor {
         this.deps.logger.warn({ trackJobId, err: lrcErr }, 'Lyrics fetch failed cleanly');
       }
 
+      await this.assertNotCancelled(track.id);
+
       // 3. Emit ready outbox event atomically with track ready status
       await this.emitTrackEvent(
         track,
@@ -230,6 +333,10 @@ export class TrackPipelineProcessor {
         song.id,
       );
     } catch (err) {
+      if (err instanceof TrackCancelledError || abortController.signal.aborted) {
+        this.deps.logger.info({ trackJobId: track.id }, 'Cancelled track pipeline stopped cleanly');
+        return;
+      }
       const reason = err instanceof Error ? err.message : String(err);
       await this.emitTrackEvent(
         track,
@@ -246,6 +353,9 @@ export class TrackPipelineProcessor {
         null,
         reason,
       );
+    } finally {
+      clearInterval(cancelWatch);
+      await fs.rm(rawDownloadPath, { force: true }).catch(() => {});
     }
   }
 

@@ -61,3 +61,16 @@ export const UserJwtClaimsSchema = z.object({
   exp: z.number().int(),
 });
 export type UserJwtClaims = z.infer<typeof UserJwtClaimsSchema>;
+
+export const MediaTicketClaimsSchema = z.object({
+  sub: z.union([z.number().int().positive(), z.string().min(1)]),
+  actorKind: z.enum(['user', 'guest']),
+  purpose: z.literal('media:stream'),
+  songId: z.number().int().positive(),
+  sessionId: z.string().min(1).optional(),
+  controllerId: z.string().min(1).optional(),
+  jti: z.string().min(8),
+  iat: z.number().int(),
+  exp: z.number().int(),
+});
+export type MediaTicketClaims = z.infer<typeof MediaTicketClaimsSchema>;

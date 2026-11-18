@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { SongDto } from '@yimsta/contracts';
-import { getAuthToken } from '../../lib/auth.js';
+import { apiRequest } from '../../lib/api.js';
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
@@ -58,6 +58,11 @@ export const JukeboxAudioProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const preloadRef = useRef<HTMLAudioElement | null>(null);
   const tabIdRef = useRef<string>(Math.random().toString(36).slice(2));
   const channelRef = useRef<BroadcastChannel | null>(null);
+  const activeTrackIdRef = useRef<number | null>(null);
+  const loadedTrackIdRef = useRef<number | null>(null);
+  const ticketSeqRef = useRef(0);
+  const preloadSeqRef = useRef(0);
+  const preloadedTrackIdRef = useRef<number | null>(null);
 
   const [queue, setQueue] = useState<JukeboxTrack[]>([]);
   const [queueIndex, setQueueIndex] = useState(0);
@@ -71,6 +76,12 @@ export const JukeboxAudioProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [bassLevel, setBassLevel] = useState(0);
   const [transientLevel, setTransientLevel] = useState(0);
   const [isLeaderTab, setIsLeaderTab] = useState(true);
+  const [ticketRefreshNonce, setTicketRefreshNonce] = useState(0);
+
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+  const isLeaderTabRef = useRef(isLeaderTab);
+  isLeaderTabRef.current = isLeaderTab;
 
   const currentSong = queue[queueIndex] ?? null;
 
@@ -115,25 +126,59 @@ export const JukeboxAudioProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   useEffect(() => {
     const audio = audioRef.current;
-    if (!audio || !currentSong) return;
-
-    const token = getAuthToken() || '';
-    const src = `/api/songs/${currentSong.id}/audio?variant=original${token ? `&token=${encodeURIComponent(token)}` : ''}`;
-    if (!audio.src.includes(`/api/songs/${currentSong.id}/audio`)) {
-      audio.src = src;
-      audio.currentTime = 0;
-      setCurrentTime(0);
-      setDuration(currentSong.duration || 0);
+    if (!audio || !currentSong) {
+      activeTrackIdRef.current = null;
+      loadedTrackIdRef.current = null;
+      return;
     }
 
-    if (isPlaying && isLeaderTab) {
+    const songId = currentSong.id;
+    activeTrackIdRef.current = songId;
+
+    if (loadedTrackIdRef.current !== songId) {
+      const seq = ++ticketSeqRef.current;
+      loadedTrackIdRef.current = songId;
+      audio.pause();
+      setCurrentTime(0);
+      setDuration(currentSong.duration || 0);
+
+      void apiRequest<{ ticket: string }>(`/api/songs/${songId}/stream-ticket`, {
+        method: 'POST',
+      })
+        .then(({ ticket }) => {
+          if (seq !== ticketSeqRef.current || activeTrackIdRef.current !== songId) return;
+          audio.src = `/api/songs/${songId}/audio?variant=original&ticket=${encodeURIComponent(ticket)}`;
+          audio.currentTime = 0;
+          if (isPlayingRef.current && isLeaderTabRef.current) {
+            audio.play().catch(() => {});
+          }
+        })
+        .catch(() => {
+          if (loadedTrackIdRef.current === songId) {
+            loadedTrackIdRef.current = null;
+          }
+        });
+    } else if (isPlaying && isLeaderTab && audio.src) {
       audio.play().catch(() => {});
     }
 
-    // Preload next track cleanly
+    // Preload next track cleanly with its own short-lived stream ticket
     const nextTrack = queue[queueIndex + 1];
-    if (nextTrack && preloadRef.current) {
-      preloadRef.current.src = `/api/songs/${nextTrack.id}/audio?variant=original${token ? `&token=${encodeURIComponent(token)}` : ''}`;
+    if (nextTrack && preloadRef.current && preloadedTrackIdRef.current !== nextTrack.id) {
+      const preSeq = ++preloadSeqRef.current;
+      preloadedTrackIdRef.current = nextTrack.id;
+      void apiRequest<{ ticket: string }>(`/api/songs/${nextTrack.id}/stream-ticket`, {
+        method: 'POST',
+      })
+        .then(({ ticket }) => {
+          if (preSeq !== preloadSeqRef.current || !preloadRef.current) return;
+          preloadRef.current.src = `/api/songs/${nextTrack.id}/audio?variant=original&ticket=${encodeURIComponent(ticket)}`;
+        })
+        .catch(() => {
+          if (preloadedTrackIdRef.current === nextTrack.id) {
+            preloadedTrackIdRef.current = null;
+          }
+        });
     }
 
     if (typeof navigator !== 'undefined' && 'mediaSession' in navigator && typeof MediaMetadata !== 'undefined') {
@@ -148,7 +193,7 @@ export const JukeboxAudioProvider: React.FC<{ children: React.ReactNode }> = ({ 
         });
       } catch {}
     }
-  }, [currentSong?.id, isPlaying, isLeaderTab, queue, queueIndex]);
+  }, [currentSong?.id, isPlaying, isLeaderTab, queue, queueIndex, ticketRefreshNonce]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -192,14 +237,19 @@ export const JukeboxAudioProvider: React.FC<{ children: React.ReactNode }> = ({ 
       }
     };
     const onEnded = () => next();
+    const onError = () => {
+      loadedTrackIdRef.current = null;
+    };
 
     audio.addEventListener('timeupdate', onTimeUpdate);
     audio.addEventListener('loadedmetadata', onLoadedMetadata);
     audio.addEventListener('ended', onEnded);
+    audio.addEventListener('error', onError);
     return () => {
       audio.removeEventListener('timeupdate', onTimeUpdate);
       audio.removeEventListener('loadedmetadata', onLoadedMetadata);
       audio.removeEventListener('ended', onEnded);
+      audio.removeEventListener('error', onError);
     };
   }, [next]);
 
@@ -224,6 +274,7 @@ export const JukeboxAudioProvider: React.FC<{ children: React.ReactNode }> = ({ 
       const target = normalizeTrack(song);
       const nextQueue = list?.length ? list.map(normalizeTrack) : [target];
       const idx = Math.max(0, nextQueue.findIndex((s) => s.id === target.id));
+      loadedTrackIdRef.current = null;
       setQueue(nextQueue);
       setQueueIndex(idx);
       setIsPlaying(true);
@@ -239,7 +290,15 @@ export const JukeboxAudioProvider: React.FC<{ children: React.ReactNode }> = ({ 
       setIsPlaying(false);
     } else {
       claimLeader();
-      audio.play().catch(() => {});
+      if (!audio.src || audio.error) {
+        loadedTrackIdRef.current = null;
+        setTicketRefreshNonce((n) => n + 1);
+      } else {
+        audio.play().catch(() => {
+          loadedTrackIdRef.current = null;
+          setTicketRefreshNonce((n) => n + 1);
+        });
+      }
       setIsPlaying(true);
     }
   }, [isPlaying, currentSong, claimLeader]);
@@ -285,7 +344,15 @@ export const JukeboxAudioProvider: React.FC<{ children: React.ReactNode }> = ({ 
   );
 
   const clearPlayback = useCallback(() => {
-    audioRef.current?.pause();
+    ticketSeqRef.current++;
+    preloadSeqRef.current++;
+    activeTrackIdRef.current = null;
+    loadedTrackIdRef.current = null;
+    preloadedTrackIdRef.current = null;
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.src = '';
+    }
     setQueue([]);
     setQueueIndex(0);
     setIsPlaying(false);

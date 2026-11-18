@@ -43,6 +43,8 @@ const EnvInputSchema = z.object({
   GPU_SEPARATION_ENABLED: BooleanFlagSchema.default(true),
 
   PREVIEW_MODE: BooleanFlagSchema.default(false),
+  AUTO_REGISTER_SAMPLE_LIBRARY: BooleanFlagSchema.default(false),
+  LEGACY_SQLITE_ENABLED: BooleanFlagSchema.default(false),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
   HOST_HEARTBEAT_TIMEOUT_MS: z.coerce.number().int().min(5000).default(45_000),
   HOST_HEARTBEAT_SWEEP_INTERVAL_MS: z.coerce.number().int().min(1000).default(15_000),
@@ -75,11 +77,15 @@ export interface YimstaConfig {
   guestJwtTtlSeconds: number;
   cookieSecure: 'auto' | 'true' | 'false';
   databaseUrl: string;
+  rawDatabaseUrl: string;
   redisUrl: string;
   audioEngineUrl: string;
   audioEngineTimeoutMs: number;
   gpuSeparationEnabled: boolean;
   previewMode: boolean;
+  autoRegisterSampleLibrary: boolean;
+  legacySqliteEnabled: boolean;
+  prodDataDir: string;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
   hostHeartbeatTimeoutMs: number;
   hostHeartbeatSweepIntervalMs: number;
@@ -107,29 +113,57 @@ export function resolveStoragePaths(baseDataDir: string, overrides?: Partial<Sto
   };
 }
 
-export function assertPreviewModeSafety(params: {
-  nodeEnv: 'development' | 'test' | 'production';
-  previewMode: boolean;
-  prodDataDir: string;
-  previewDataDir: string;
-  databaseUrl: string;
-  effectiveDatabaseUrl: string;
-}): void {
-  if (!params.previewMode) return;
+export type PreviewModeSafetyInput =
+  | YimstaConfig
+  | {
+      nodeEnv: 'development' | 'test' | 'production';
+      previewMode: boolean;
+      autoRegisterSampleLibrary?: boolean;
+      legacySqliteEnabled?: boolean;
+      prodDataDir: string;
+      previewDataDir: string;
+      databaseUrl: string;
+      effectiveDatabaseUrl: string;
+    };
+
+export function assertPreviewModeSafety(params: PreviewModeSafetyInput): void {
+  const isConfig = 'storage' in params;
+  const previewMode = params.previewMode;
+  const autoRegisterSampleLibrary = params.autoRegisterSampleLibrary ?? false;
+  const legacySqliteEnabled = params.legacySqliteEnabled ?? false;
+
+  if (!previewMode) {
+    if (autoRegisterSampleLibrary && params.nodeEnv === 'production') {
+      throw new Error('AUTO_REGISTER_SAMPLE_LIBRARY cannot be enabled when NODE_ENV=production');
+    }
+    return;
+  }
+
+  if (legacySqliteEnabled) {
+    throw new Error('LEGACY_SQLITE_ENABLED cannot be enabled in PREVIEW_MODE');
+  }
 
   if (params.nodeEnv === 'production') {
     throw new Error('PREVIEW_MODE cannot be enabled when NODE_ENV=production');
   }
 
-  const resolvedProd = path.resolve(params.prodDataDir);
-  const resolvedPreview = path.resolve(params.previewDataDir);
-  if (resolvedProd === resolvedPreview || resolvedPreview.startsWith(resolvedProd + path.sep)) {
+  const prodDataDir = params.prodDataDir;
+  const previewDataDir = isConfig ? params.storage.dataDir : params.previewDataDir;
+  const resolvedProd = path.resolve(prodDataDir);
+  const resolvedPreview = path.resolve(previewDataDir);
+  if (
+    resolvedProd === resolvedPreview ||
+    resolvedPreview.startsWith(resolvedProd + path.sep) ||
+    resolvedProd.startsWith(resolvedPreview + path.sep)
+  ) {
     throw new Error(
       `PREVIEW_DATA_DIR (${resolvedPreview}) must be isolated outside DATA_DIR (${resolvedProd})`,
     );
   }
 
-  if (params.databaseUrl === params.effectiveDatabaseUrl && params.databaseUrl.includes('postgres')) {
+  const rawDb = isConfig ? params.rawDatabaseUrl : params.databaseUrl;
+  const effectiveDb = isConfig ? params.databaseUrl : params.effectiveDatabaseUrl;
+  if (rawDb === effectiveDb && (rawDb.includes('postgres') || effectiveDb.includes('postgres'))) {
     throw new Error('PREVIEW_MODE requires an isolated PREVIEW_DATABASE_URL distinct from DATABASE_URL');
   }
 }
@@ -156,6 +190,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): YimstaConfig {
   assertPreviewModeSafety({
     nodeEnv: parsed.NODE_ENV,
     previewMode: parsed.PREVIEW_MODE,
+    autoRegisterSampleLibrary: parsed.AUTO_REGISTER_SAMPLE_LIBRARY,
+    legacySqliteEnabled: parsed.LEGACY_SQLITE_ENABLED,
     prodDataDir: parsed.DATA_DIR,
     previewDataDir: parsed.PREVIEW_DATA_DIR,
     databaseUrl: parsed.DATABASE_URL,
@@ -195,11 +231,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): YimstaConfig {
     guestJwtTtlSeconds: parsed.GUEST_JWT_TTL_SECONDS,
     cookieSecure: parsed.COOKIE_SECURE,
     databaseUrl: effectiveDbUrl,
+    rawDatabaseUrl: parsed.DATABASE_URL,
     redisUrl: parsed.REDIS_URL,
     audioEngineUrl: parsed.AUDIO_ENGINE_URL,
     audioEngineTimeoutMs: parsed.AUDIO_ENGINE_TIMEOUT_MS,
     gpuSeparationEnabled: parsed.GPU_SEPARATION_ENABLED,
     previewMode: parsed.PREVIEW_MODE,
+    autoRegisterSampleLibrary: parsed.AUTO_REGISTER_SAMPLE_LIBRARY,
+    legacySqliteEnabled: parsed.LEGACY_SQLITE_ENABLED,
+    prodDataDir: parsed.DATA_DIR,
     logLevel: parsed.LOG_LEVEL,
     hostHeartbeatTimeoutMs: parsed.HOST_HEARTBEAT_TIMEOUT_MS,
     hostHeartbeatSweepIntervalMs: parsed.HOST_HEARTBEAT_SWEEP_INTERVAL_MS,

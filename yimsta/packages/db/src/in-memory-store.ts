@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type {
   ClientRole,
   OutboxAggregateType,
@@ -258,6 +259,7 @@ function deepClone<T>(val: T): T {
 export class InMemoryYimstaStore implements OutboxStorePort {
   public data: SnapshotData;
   private txTail: Promise<unknown> = Promise.resolve();
+  private txContext = new AsyncLocalStorage<boolean>();
   private lockChains = new Map<string, Promise<unknown>>();
   public failAdvisoryLock = false;
 
@@ -321,10 +323,13 @@ export class InMemoryYimstaStore implements OutboxStorePort {
   }
 
   async withTransaction<T>(fn: (store: InMemoryYimstaStore) => Promise<T>): Promise<T> {
+    if (this.txContext.getStore()) {
+      return fn(this);
+    }
     const run = this.txTail.catch(() => {}).then(async () => {
       const checkpoint = deepClone(this.data);
       try {
-        return await fn(this);
+        return await this.txContext.run(true, () => fn(this));
       } catch (err) {
         this.data = checkpoint;
         throw err;

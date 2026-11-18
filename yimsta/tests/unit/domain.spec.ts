@@ -1,8 +1,8 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { assertPreviewModeSafety, loadConfig } from '@yimsta/config';
+import { describe, expect, it, vi } from 'vitest';
+import { assertPreviewModeSafety, loadConfig, redactSensitiveUrl } from '@yimsta/config';
 import {
   calculateWordProgress,
   computeWordIntervals,
@@ -12,18 +12,33 @@ import {
 } from '@yimsta/shared';
 import {
   CoordinationUnavailableError,
+  DeadLetterConsistencyError,
   InMemoryYimstaStore,
+  OutOfOrderEventError,
+  OutboxDispatcher,
+  createOutboxEnvelope,
 } from '@yimsta/db';
 import {
   AuthService,
+  CatalogService,
   DomainAuthError,
+  InMemoryCatalogRepository,
   InMemoryMediaAssetRepository,
+  InMemoryPipelineRepository,
+  InMemorySessionRepository,
   InMemoryUserRepository,
+  LyricsService,
   MediaAssetStorage,
   MediaVerificationError,
   ResilientRoomCoordinator,
+  SessionCoordinatorService,
+  SessionDomainError,
   type RedisLikeClient,
 } from '@yimsta/domain';
+import { createYimstaContext } from '../../apps/api/src/runtime/yimsta-context.js';
+import { AudioEngineClient } from '../../apps/worker/src/audio-engine-client.js';
+import { TrackPipelineProcessor } from '../../apps/worker/src/download-processor.js';
+import { withGlobalGpuLock } from '../../apps/worker/src/gpu-lock.js';
 import { transformCssForLegacy } from '../../apps/web/vite-plugin-legacy-css.js';
 
 describe('Architecture V1.0 Unit Invariants', () => {
@@ -215,5 +230,448 @@ describe('Architecture V1.0 Unit Invariants', () => {
       expect(content).not.toMatch(/socket\.io/);
       expect(content).not.toMatch(/queueItems|queue_items/);
     }
+  });
+
+  it('issues scoped short-lived media tickets, enforces song/expiry checks, and redacts sensitive URLs', async () => {
+    const store = new InMemoryYimstaStore();
+    const auth = new AuthService(new InMemoryUserRepository(store), {
+      jwtSecret: 'user-secret-A-32chars-minimum-value',
+      guestJwtSecret: 'guest-secret-B-32chars-minimum-value',
+    });
+
+    const issued = auth.issueMediaTicket({
+      songId: 10,
+      actorKind: 'user',
+      sub: 1,
+      ttlSeconds: 60,
+    });
+    const verified = auth.verifyMediaTicket(issued.ticket, 10);
+    expect(verified.songId).toBe(10);
+    expect(verified.purpose).toBe('media:stream');
+
+    expect(() => auth.verifyMediaTicket(issued.ticket, 99)).toThrow(DomainAuthError);
+
+    const expired = auth.issueMediaTicket({
+      songId: 10,
+      actorKind: 'user',
+      sub: 1,
+      ttlSeconds: -1,
+    });
+    expect(() => auth.verifyMediaTicket(expired.ticket, 10)).toThrow(/expired/i);
+
+    const userJwt = auth.signUserToken({ id: 1, username: 'host', role: 'admin' });
+    expect(() => auth.verifyMediaTicket(userJwt, 10)).toThrow(DomainAuthError);
+
+    expect(
+      redactSensitiveUrl('/api/songs/1/audio?variant=original&token=secretjwt&ticket=abc123'),
+    ).toBe('/api/songs/1/audio?variant=original&token=[REDACTED]&ticket=[REDACTED]');
+  });
+
+  it('isolates PREVIEW_MODE paths/databases and registers real sample/SZA songs idempotently', async () => {
+    expect(() =>
+      assertPreviewModeSafety({
+        nodeEnv: 'production',
+        previewMode: true,
+        legacySqliteEnabled: false,
+        prodDataDir: './storage',
+        previewDataDir: './storage-preview',
+        databaseUrl: 'postgresql://a/prod',
+        effectiveDatabaseUrl: 'postgresql://a/prev',
+      }),
+    ).toThrow(/production/i);
+
+    expect(() =>
+      assertPreviewModeSafety({
+        nodeEnv: 'development',
+        previewMode: true,
+        legacySqliteEnabled: false,
+        prodDataDir: '/tmp/yimsta-prod',
+        previewDataDir: '/tmp/yimsta-prod/preview',
+        databaseUrl: 'postgresql://a/prod',
+        effectiveDatabaseUrl: 'postgresql://a/prev',
+      }),
+    ).toThrow(/isolated/i);
+
+    expect(() =>
+      assertPreviewModeSafety({
+        nodeEnv: 'development',
+        previewMode: true,
+        legacySqliteEnabled: false,
+        prodDataDir: '/tmp/yimsta-prod',
+        previewDataDir: '/tmp/yimsta-prev',
+        databaseUrl: 'postgresql://a/prod',
+        effectiveDatabaseUrl: 'postgresql://a/prod',
+      }),
+    ).toThrow(/PREVIEW_DATABASE_URL/i);
+
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'yimsta-preview-ctx-'));
+    const cfg = loadConfig({
+      ...process.env,
+      NODE_ENV: 'test',
+      PREVIEW_MODE: 'true',
+      AUTO_REGISTER_SAMPLE_LIBRARY: 'true',
+      DATA_DIR: path.join(tmp, 'prod-data'),
+      PREVIEW_DATA_DIR: path.join(tmp, 'preview-data'),
+      JWT_SECRET: 'preview-test-user-secret-32-chars-minimum',
+      GUEST_JWT_SECRET: 'preview-test-guest-secret-32-chars-min',
+    });
+
+    const ctx = await createYimstaContext({ mode: 'memory', config: cfg });
+    const libs = await ctx.catalogRepo.listLibraries();
+    expect(libs.length).toBe(1);
+    const songs1 = await ctx.catalogRepo.listSongs();
+    expect(songs1.length).toBeGreaterThanOrEqual(2);
+
+    const titles = songs1.map((s) => s.title.toLowerCase());
+    expect(titles.some((t) => t.includes('love galore'))).toBe(true);
+    expect(titles.some((t) => t.includes('snooze'))).toBe(true);
+
+    for (const s of songs1) {
+      expect(s.mainAudioPath).toBeTruthy();
+      expect(s.instrumentalAudioPath).toBeTruthy();
+      const lyr = await ctx.catalogRepo.getLyricsBySongId(s.id);
+      expect(lyr?.lrcPath || lyr?.elrcPath).toBeTruthy();
+    }
+
+    // Repeated scan/startup stays idempotent (zero duplicates)
+    await ctx.catalogService.scanLibrary(libs[0].id);
+    const songs2 = await ctx.catalogRepo.listSongs();
+    expect(songs2.length).toBe(songs1.length);
+
+    await ctx.close();
+    await fs.rm(tmp, { recursive: true, force: true });
+  });
+
+  it('enforces monotonic fencing across Redis/fallback and throttles playback:sync DB writes', async () => {
+    const store = new InMemoryYimstaStore();
+    const userRepo = new InMemoryUserRepository(store);
+    const host = await userRepo.createUser({
+      username: 'host',
+      passwordHash: 'hash',
+      role: 'admin',
+    });
+
+    const sessionRepo = new InMemorySessionRepository(store);
+    const coord = new ResilientRoomCoordinator({ inMemoryStore: store, redisUnavailable: true });
+    const auth = new AuthService(userRepo, {
+      jwtSecret: 'user-secret-32chars-minimum-xxxxxxxx',
+      guestJwtSecret: 'guest-secret-32chars-minimum-yyyyyy',
+    });
+    const svc = new SessionCoordinatorService(sessionRepo, coord, auth);
+    const created = await svc.createSession({ hostUserId: host.id, name: 'Fence Room' });
+    const sid = created.session.id;
+
+    // Advance fence token via heartbeat
+    const hb1 = await svc.recordHostHeartbeat(sid);
+    expect(hb1.fenceToken).toBeGreaterThan(1);
+
+    // Reject stale fenceToken strictly
+    await expect(svc.recordHostHeartbeat(sid, 1)).rejects.toThrow(SessionDomainError);
+    await expect(
+      svc.applyPlaybackCommand({
+        sessionId: sid,
+        command: { command: 'PAUSE', fenceToken: 1 },
+        actorRole: 'stage',
+      }),
+    ).rejects.toThrow(SessionDomainError);
+
+    // Spy on updateRoomState during 10 rapid playback:sync pulses
+    const updateSpy = vi.spyOn(sessionRepo, 'updateRoomState');
+    const latestState = await svc.getSessionState(sid, true);
+    const currentFence = latestState.session.fenceToken;
+
+    for (let i = 0; i < 10; i++) {
+      await svc.recordPlaybackSyncPulse({
+        sessionId: sid,
+        queueItemId: null,
+        songId: null,
+        playing: true,
+        positionSeconds: i * 0.5,
+        durationSeconds: 180,
+        variant: 'instrumental',
+        lyricsFormat: 'elrc',
+        lrcOffsetMs: 0,
+        elrcOffsetMs: 0,
+        fenceToken: currentFence,
+        sentAtMs: Date.now() + i * 500,
+      });
+    }
+
+    // 10 ticks at 500ms MUST NOT trigger 10 DB writes (only initial transition write)
+    expect(updateSpy.mock.calls.length).toBeLessThanOrEqual(2);
+    const liveState = await svc.getSessionState(sid, true);
+    expect(liveState.playback.positionSeconds).toBeCloseTo(4.5, 1);
+
+    // Stale pulse fenceToken rejected
+    await expect(
+      svc.recordPlaybackSyncPulse({
+        sessionId: sid,
+        queueItemId: null,
+        songId: null,
+        playing: true,
+        positionSeconds: 5,
+        durationSeconds: 180,
+        variant: 'instrumental',
+        lyricsFormat: 'elrc',
+        lrcOffsetMs: 0,
+        elrcOffsetMs: 0,
+        fenceToken: currentFence - 1,
+        sentAtMs: Date.now(),
+      }),
+    ).rejects.toThrow(SessionDomainError);
+  });
+
+  it('handles outbox out-of-order rejection, retry backoff, and refuses unverified dead-letter abandonment', async () => {
+    const store = new InMemoryYimstaStore();
+    await store.appendOutboxEvent(
+      createOutboxEnvelope({
+        eventId: 'ev-v2',
+        eventType: 'download.track.processing',
+        aggregateType: 'download_track',
+        aggregateId: 'track-1',
+        aggregateVersion: 2,
+        traceId: 'job-1',
+        payload: { downloadJobId: 'job-1', trackJobId: 'track-1', status: 'processing' },
+      }),
+    );
+
+    const dispatcher = new OutboxDispatcher(store, 'test-consumer', 2);
+    const handler = vi.fn(async () => {});
+
+    // Out-of-order v2 arrives before v1 -> fails cleanly and schedules retry with backoff
+    const res1 = await dispatcher.dispatchBatch(handler, async () => ({
+      verified: false,
+      notes: 'Aggregate still live',
+    }));
+    expect(res1.retried).toBe(1);
+    expect(handler).not.toHaveBeenCalled();
+
+    const evAfterRetry = (await store.listOutboxEvents())[0];
+    expect(evAfterRetry.retryCount).toBe(1);
+    expect(evAfterRetry.nextAttemptAt.getTime()).toBeGreaterThan(Date.now() - 1000);
+
+    // Force immediate eligibility for second attempt -> verifier returns verified: false -> MUST throw DeadLetterConsistencyError!
+    store.data.outboxEvents[0].nextAttemptAt = new Date(0);
+    await expect(
+      dispatcher.dispatchBatch(handler, async () => ({
+        verified: false,
+        notes: 'Aggregate still live',
+      })),
+    ).rejects.toThrow(DeadLetterConsistencyError);
+
+    // Once verifier returns verified: true, dead-letter completes cleanly
+    store.data.outboxEvents[0].nextAttemptAt = new Date(0);
+    store.data.outboxEvents[0].retryCount = 1;
+    const res3 = await dispatcher.dispatchBatch(handler, async () => ({
+      verified: true,
+      notes: 'Cancelled terminal track',
+    }));
+    expect(res3.deadLettered).toBe(1);
+    expect(await store.listDeadLetters()).toHaveLength(1);
+  });
+
+  it('enforces AudioEngineClient error checks, worker cancellation/temp cleanup, startup recovery, and GPU lock exclusivity', async () => {
+    // 1. AudioEngineClient HTTP error handling
+    const badClient = new AudioEngineClient('http://127.0.0.1:9999', 2000, async () =>
+      new Response(JSON.stringify({ detail: 'Demucs OOM' }), {
+        status: 500,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    const sepErr = await badClient.separateInstrumental({
+      inputPath: '/tmp/in.mp3',
+      outputInstrumentalPath: '/tmp/out.mp3',
+    });
+    expect(sepErr.ok).toBe(false);
+    expect(sepErr.error).toContain('Demucs OOM');
+
+    // 2. Global GPU lock concurrency = 1
+    const lockMap = new Map<string, string>();
+    const fakeRedis = {
+      async set(k: string, v: string, ...args: any[]) {
+        if (args.includes('NX') && lockMap.has(k)) return null;
+        lockMap.set(k, v);
+        return 'OK';
+      },
+      async eval(_s: string, _n: number, k: string, v: string) {
+        if (lockMap.get(k) === v) {
+          lockMap.delete(k);
+          return 1;
+        }
+        return 0;
+      },
+    };
+    await withGlobalGpuLock(fakeRedis as any, 5000, async () => {
+      await expect(
+        withGlobalGpuLock(fakeRedis as any, 5000, async () => 'blocked'),
+      ).rejects.toThrow(/lock is held/i);
+    });
+    expect(lockMap.size).toBe(0);
+
+    // 3. Worker cancellation + temp cleanup + startup interrupted-job recovery
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'yimsta-worker-test-'));
+    const downloadsDir = path.join(tmp, 'downloads');
+    const libDir = path.join(tmp, 'lib');
+    await fs.mkdir(downloadsDir, { recursive: true });
+    await fs.mkdir(libDir, { recursive: true });
+
+    const store = new InMemoryYimstaStore();
+    const pipelineRepo = new InMemoryPipelineRepository(store);
+    const catalogRepo = new InMemoryCatalogRepository(store);
+    const mediaRepo = new InMemoryMediaAssetRepository(store);
+    const lib = await catalogRepo.createLibrary('Worker Lib', libDir);
+    const mediaStorage = new MediaAssetStorage(path.join(tmp, 'media'), path.join(tmp, 'staging'), mediaRepo);
+    const catalogService = new CatalogService(catalogRepo, path.join(tmp, 'art'));
+    const lyricsService = new LyricsService([], path.join(tmp, 'mm.tok'));
+
+    const jobId = 'dl-job-1';
+    const trackId = 'dl-track-1';
+    await pipelineRepo.createDownloadJobWithTracksAndOutbox({
+      job: {
+        id: jobId,
+        userId: null,
+        libraryId: lib.id,
+        status: 'queued',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+      tracks: [
+        {
+          id: trackId,
+          downloadJobId: jobId,
+          title: 'Cancel Me',
+          artist: 'Artist',
+          album: null,
+          duration: 120,
+          spotifyUrl: null,
+          youtubeUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+          artworkUrl: null,
+          sessionId: null,
+          queueItemId: null,
+          status: 'queued',
+          songId: null,
+          error: null,
+          aggregateVersion: 1,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ],
+      outboxEvents: [],
+    });
+
+    const processor = new TrackPipelineProcessor({
+      pipelineRepo,
+      catalogRepo,
+      catalogService,
+      mediaStorage,
+      lyricsService,
+      audioEngine: new AudioEngineClient('http://127.0.0.1:9999'),
+      executor: {
+        async downloadAudio({ targetAudioPath }) {
+          await fs.writeFile(targetAudioPath, Buffer.from('PARTIAL_TEMP_AUDIO'));
+          await pipelineRepo.cancelDownloadJob(jobId);
+        },
+      },
+      downloadsDir,
+      defaultLibraryId: lib.id,
+      logger: { info: () => {}, warn: () => {}, error: () => {} } as any,
+    });
+
+    await processor.processTrackJob(trackId);
+    // Temp file MUST be deleted in finally and song MUST NOT be imported after cancellation
+    expect(await fs.readdir(downloadsDir)).toHaveLength(0);
+    expect(await catalogRepo.listSongs()).toHaveLength(0);
+
+    // Startup reconciliation handles crashed 'processing' track + orphaned temp file
+    const orphanTrackId = 'dl-track-2';
+    await pipelineRepo.createDownloadJobWithTracksAndOutbox({
+      job: {
+        id: 'dl-job-2',
+        userId: null,
+        libraryId: lib.id,
+        status: 'processing',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+      tracks: [
+        {
+          id: orphanTrackId,
+          downloadJobId: 'dl-job-2',
+          title: 'Crashed Track',
+          artist: 'Artist',
+          album: null,
+          duration: 120,
+          spotifyUrl: null,
+          youtubeUrl: null,
+          artworkUrl: null,
+          sessionId: null,
+          queueItemId: null,
+          status: 'processing',
+          songId: null,
+          error: null,
+          aggregateVersion: 2,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ],
+      outboxEvents: [],
+    });
+    await fs.writeFile(path.join(downloadsDir, `${orphanTrackId}-Artist - Crashed Track.mp3`), 'orphan');
+    const recon = await processor.reconcileInterruptedJobsOnStartup();
+    expect(recon.reconciledTracks).toBe(1);
+    expect(recon.cleanedTempFiles).toBe(1);
+    expect(await fs.readdir(downloadsDir)).toHaveLength(0);
+
+    await fs.rm(tmp, { recursive: true, force: true });
+  });
+
+  it('preserves v1 active media on failed v2 replacement and quarantines corrupt active files on reconciliation', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'yimsta-media-replace-'));
+    const store = new InMemoryYimstaStore();
+    const repo = new InMemoryMediaAssetRepository(store);
+    const mediaRoot = path.join(tmp, 'media');
+    const stagingRoot = path.join(tmp, 'staging');
+    const storage = new MediaAssetStorage(mediaRoot, stagingRoot, repo);
+
+    const srcV1 = path.join(tmp, 'v1.mp3');
+    const srcV2 = path.join(tmp, 'v2.mp3');
+    await fs.writeFile(srcV1, Buffer.from('VALID_MP3_V1_CONTENT'));
+    await fs.writeFile(srcV2, Buffer.from('VALID_MP3_V2_CONTENT'));
+
+    const resV1 = await storage.stageAndActivate({
+      songId: 77,
+      variant: 'original',
+      sourceFilePath: srcV1,
+    });
+
+    // Failed replacement with bad SHA keeps v1 active and unharmed
+    await expect(
+      storage.stageAndActivate({
+        songId: 77,
+        variant: 'original',
+        sourceFilePath: srcV2,
+        expectedSha256: 'f'.repeat(64),
+      }),
+    ).rejects.toThrow(MediaVerificationError);
+    expect(storage.resolveActivePath(77, 'original')).toBe(resV1.activePath);
+
+    // Valid replacement activates v2
+    const resV2 = await storage.stageAndActivate({
+      songId: 77,
+      variant: 'original',
+      sourceFilePath: srcV2,
+    });
+    expect(resV2.asset.version).toBe(2);
+    expect(storage.resolveActivePath(77, 'original')).toBe(resV2.activePath);
+
+    // Corrupt v2 on disk + leave stray pointer tmp artifact -> reconcileOnStartup flags corruption & clears broken pointer
+    await fs.writeFile(resV2.activePath, Buffer.from('CORRUPTED_BYTES'));
+    await fs.writeFile(path.join(path.dirname(resV2.pointerPath), 'active.json.tmp-999'), '{}');
+    const recon = await storage.reconcileOnStartup();
+    expect(recon.corruptedAssets).toBe(1);
+    expect(recon.removedStagingEntries).toBeGreaterThanOrEqual(1);
+    expect(storage.resolveActivePath(77, 'original')).toBeNull();
+
+    await fs.rm(tmp, { recursive: true, force: true });
   });
 });

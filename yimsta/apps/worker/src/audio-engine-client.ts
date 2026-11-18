@@ -41,6 +41,46 @@ export class AudioEngineClient {
     }
   }
 
+  private async parseJsonResponse<T extends { ok: boolean; error?: string; code?: string }>(
+    res: Response,
+  ): Promise<T> {
+    const text = await res.text();
+    let parsed: Record<string, unknown> | null = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        parsed = null;
+      }
+    }
+
+    if (!res.ok) {
+      const errorMsg =
+        (parsed && typeof parsed.error === 'string' && parsed.error) ||
+        (parsed && typeof parsed.detail === 'string' && parsed.detail) ||
+        text ||
+        `Audio engine returned HTTP ${res.status}`;
+      const code =
+        (parsed && typeof parsed.code === 'string' && parsed.code) || `HTTP_${res.status}`;
+      return {
+        ...(parsed ?? {}),
+        ok: false,
+        error: errorMsg,
+        code,
+      } as T;
+    }
+
+    if (!parsed) {
+      return {
+        ok: false,
+        error: 'Audio engine returned invalid JSON response',
+        code: 'INVALID_RESPONSE',
+      } as T;
+    }
+
+    return parsed as T;
+  }
+
   async transcodeTo320kMp3(params: {
     inputPath: string;
     outputPath: string;
@@ -63,7 +103,7 @@ export class AudioEngineClient {
       }),
       signal: AbortSignal.timeout(this.timeoutMs),
     });
-    return (await res.json()) as TranscodeAudioResponse;
+    return this.parseJsonResponse<TranscodeAudioResponse & { code?: string }>(res);
   }
 
   async separateInstrumental(params: {
@@ -89,6 +129,6 @@ export class AudioEngineClient {
       }),
       signal: AbortSignal.timeout(this.timeoutMs),
     });
-    return (await res.json()) as SeparateAudioResponse;
+    return this.parseJsonResponse<SeparateAudioResponse>(res);
   }
 }

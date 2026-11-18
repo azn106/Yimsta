@@ -1,6 +1,6 @@
 import { Worker } from 'bullmq';
 import { Redis } from 'ioredis';
-import { createLogger, loadConfig } from '@yimsta/config';
+import { assertPreviewModeSafety, createLogger, loadConfig } from '@yimsta/config';
 import { createPgDbHandle } from '@yimsta/db';
 import {
   CatalogService,
@@ -18,6 +18,7 @@ import { LibraryWatcher } from './library-watcher.js';
 
 async function bootstrap(): Promise<void> {
   const config = loadConfig();
+  assertPreviewModeSafety(config);
   const logger = createLogger({ service: 'yimsta-worker', level: config.logLevel });
 
   const dbHandle = createPgDbHandle(config.databaseUrl);
@@ -64,6 +65,9 @@ async function bootstrap(): Promise<void> {
     withGpuLock: (fn) => withGlobalGpuLock(redis, config.audioEngineTimeoutMs, fn),
   });
 
+  const startupJobRecon = await trackProcessor.reconcileInterruptedJobsOnStartup();
+  logger.info({ startupJobRecon }, 'Interrupted download job reconciliation complete');
+
   // Strict BullMQ workers — separation worker always runs with concurrency: 1
   const downloadWorker = new Worker(
     'yimsta-download',
@@ -77,7 +81,10 @@ async function bootstrap(): Promise<void> {
     'yimsta-separation',
     async (job) => {
       await withGlobalGpuLock(redis, config.audioEngineTimeoutMs, async () => {
-        await audioEngine.separateInstrumental(job.data);
+        const sep = await audioEngine.separateInstrumental(job.data);
+        if (!sep.ok) {
+          throw new Error(sep.error || sep.code || 'Audio separation failed');
+        }
       });
     },
     { connection: redis, concurrency: 1 },
