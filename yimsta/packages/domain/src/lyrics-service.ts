@@ -33,6 +33,8 @@ export interface LyricCascadeResult {
   content?: string;
   lrcContent?: string;
   elrcContent?: string;
+  elrcProvider?: LyricProviderId;
+  lrcProvider?: LyricProviderId;
   attempts: Array<{ provider: LyricProviderId; ok: boolean; reason: string }>;
 }
 
@@ -190,6 +192,31 @@ export function renderRawLinesToElrc(lines: RawLyricLine[], leadInMs = 500): str
   return out.length ? out.join('\n') : null;
 }
 
+export function renderRawLinesToLrc(lines: RawLyricLine[]): string | null {
+  if (!lines.length) return null;
+  const out: string[] = [];
+  for (const line of lines) {
+    const formatted = formatLrcTimestamp(line.startMs / 1000);
+    const text = (line.text || line.words.map((w) => w.text).join('')).trim();
+    if (text) out.push(`[${formatted}]${text}`);
+  }
+  return out.length ? out.join('\n') : null;
+}
+
+export function isSubstantiveLrc(content: string): boolean {
+  if (!content || typeof content !== 'string') return false;
+  const parsed = parseLrc(content, 'elrc');
+  if (parsed.length < 3) return false;
+  const substantive = parsed.filter((l) => {
+    const t = l.text.trim();
+    if (!t) return false;
+    return !/^(作词|作曲|编曲|lyrics by|written by|produced by|title:|artist:|album:|纯音乐|没有填词)/i.test(
+      t,
+    );
+  });
+  return substantive.length >= 3;
+}
+
 export interface LyricProviderAdapter {
   id: LyricProviderId;
   fetchLyrics(query: {
@@ -197,6 +224,7 @@ export interface LyricProviderAdapter {
     artist: string;
     album?: string;
     durationSec?: number;
+    leadInMs?: number;
   }): Promise<{
     elrcContent?: string;
     lrcContent?: string;
@@ -216,6 +244,7 @@ export class LrcLibProviderAdapter implements LyricProviderAdapter {
     artist: string;
     album?: string;
     durationSec?: number;
+    leadInMs?: number;
   }) {
     const params = new URLSearchParams({
       track_name: query.title,
@@ -249,17 +278,32 @@ export class LyricsService {
   async runProviderCascade(
     query: { title: string; artist: string; album?: string; durationSec?: number },
     order: LyricProviderId[] = ['netease', 'qqmusic', 'kugou', 'musixmatch', 'lrclib'],
+    options?: {
+      leadInMs?: number;
+      needElrc?: boolean;
+      needLrc?: boolean;
+    },
   ): Promise<LyricCascadeResult> {
     const attempts: LyricCascadeResult['attempts'] = [];
+    const leadInMs = Math.max(0, Math.min(5000, options?.leadInMs ?? 500));
+    let needElrc = options?.needElrc !== false;
+    let needLrc = options?.needLrc !== false;
+
+    let elrcContent: string | undefined;
+    let elrcProvider: LyricProviderId | undefined;
+    let lrcContent: string | undefined;
+    let lrcProvider: LyricProviderId | undefined;
 
     for (const providerId of order) {
+      if (!needElrc && !needLrc) break;
+
       const adapter = this.providers.find((p) => p.id === providerId);
       if (!adapter) {
         attempts.push({ provider: providerId, ok: false, reason: 'Provider adapter not configured' });
         continue;
       }
       try {
-        const res = await adapter.fetchLyrics(query);
+        const res = await adapter.fetchLyrics({ ...query, leadInMs });
         if (!res || (!res.elrcContent && !res.lrcContent)) {
           attempts.push({ provider: providerId, ok: false, reason: 'No lyrics returned' });
           continue;
@@ -278,22 +322,44 @@ export class LyricsService {
             continue;
           }
         }
-        const raw = res.elrcContent || res.lrcContent!;
-        const parsed = parseLrc(raw, 'elrc');
-        if (parsed.length < 3) {
-          attempts.push({ provider: providerId, ok: false, reason: 'Insufficient timed lines (< 3)' });
+
+        let matchedAny = false;
+        const rejectReasons: string[] = [];
+
+        if (needElrc && res.elrcContent) {
+          if (isSubstantiveLrc(res.elrcContent)) {
+            elrcContent = res.elrcContent;
+            elrcProvider = providerId;
+            needElrc = false;
+            matchedAny = true;
+          } else {
+            rejectReasons.push('eLRC insufficient timed lines (< 3)');
+          }
+        }
+
+        if (needLrc && res.lrcContent) {
+          if (isSubstantiveLrc(res.lrcContent)) {
+            lrcContent = res.lrcContent;
+            lrcProvider = providerId;
+            needLrc = false;
+            matchedAny = true;
+          } else {
+            rejectReasons.push('LRC insufficient timed lines (< 3)');
+          }
+        }
+
+        if (!matchedAny) {
+          const fallbackRaw = res.elrcContent || res.lrcContent;
+          const fallbackReason =
+            rejectReasons.join('; ') ||
+            (fallbackRaw && !isSubstantiveLrc(fallbackRaw)
+              ? 'Insufficient timed lines (< 3)'
+              : 'Already satisfied');
+          attempts.push({ provider: providerId, ok: false, reason: fallbackReason });
           continue;
         }
+
         attempts.push({ provider: providerId, ok: true, reason: 'Matched' });
-        return {
-          success: true,
-          provider: providerId,
-          format: res.elrcContent ? 'elrc' : 'lrc',
-          content: raw,
-          elrcContent: res.elrcContent,
-          lrcContent: res.lrcContent,
-          attempts,
-        };
       } catch (err) {
         attempts.push({
           provider: providerId,
@@ -303,7 +369,23 @@ export class LyricsService {
       }
     }
 
-    return { success: false, attempts };
+    if (!elrcContent && !lrcContent) {
+      return { success: false, attempts };
+    }
+
+    const primaryProvider = elrcProvider ?? lrcProvider;
+    const primaryFormat: 'elrc' | 'lrc' = elrcContent ? 'elrc' : 'lrc';
+    return {
+      success: true,
+      provider: primaryProvider,
+      format: primaryFormat,
+      content: elrcContent ?? lrcContent,
+      elrcContent,
+      lrcContent,
+      elrcProvider,
+      lrcProvider,
+      attempts,
+    };
   }
 
   async writeSidecarLyric(params: {
@@ -315,15 +397,26 @@ export class LyricsService {
     const base = path.basename(params.audioFilePath, path.extname(params.audioFilePath));
     const ext = params.format === 'elrc' ? '.elrc.lrc' : '.lrc';
     const target = path.join(dir, `${base}${ext}`);
-    await fs.writeFile(target, params.content, 'utf8');
+    await fs.mkdir(dir, { recursive: true });
+    const tmp = path.join(dir, `.${base}${ext}.tmp-${process.pid}-${Date.now()}`);
+    await fs.writeFile(tmp, params.content, 'utf8');
+    await fs.rename(tmp, target);
     return target;
   }
 
   async readCachedMusixmatchToken(): Promise<string | null> {
     if (!fsSync.existsSync(this.musixmatchTokenPath)) return null;
     try {
-      const token = (await fs.readFile(this.musixmatchTokenPath, 'utf8')).trim();
-      return token || null;
+      const raw = (await fs.readFile(this.musixmatchTokenPath, 'utf8')).trim();
+      if (!raw) return null;
+      if (raw.startsWith('{')) {
+        const parsed = JSON.parse(raw) as { token?: string; expiresAt?: number };
+        if (parsed.token && (!parsed.expiresAt || Date.now() < parsed.expiresAt)) {
+          return parsed.token.trim();
+        }
+        return null;
+      }
+      return raw;
     } catch {
       return null;
     }

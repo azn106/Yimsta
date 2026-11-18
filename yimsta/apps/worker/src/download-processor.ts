@@ -11,15 +11,27 @@ import {
   MediaTrackReadyPayload,
   OUTBOX_REDIS_CHANNEL,
 } from '@yimsta/contracts';
-import { DownloadTrackJobRecord, createOutboxEnvelope } from '@yimsta/db';
 import {
-  CatalogService,
+  DownloadTrackJobRecord,
+  ReplacementJobRecord,
+  createOutboxEnvelope,
+} from '@yimsta/db';
+import {
   CatalogRepositoryPort,
+  CatalogService,
   LyricsService,
   MediaAssetStorage,
   PipelineRepositoryPort,
+  matchSpotifyTrackToYouTube,
+  resolveReplacementDownloadFormat,
+  sanitizeMediaFilename,
+  validateOriginalRecordingFile,
+  verifyValidMp3File,
 } from '@yimsta/domain';
-import { validateAndCanonicalizeYouTubeUrl } from '@yimsta/shared';
+import {
+  isValidArtworkUrl,
+  validateAndCanonicalizeYouTubeUrl,
+} from '@yimsta/shared';
 import { AudioEngineClient } from './audio-engine-client.js';
 
 const execFileAsync = promisify(execFile);
@@ -29,21 +41,116 @@ export interface TrackDownloadExecutor {
     track: DownloadTrackJobRecord;
     targetAudioPath: string;
     signal?: AbortSignal;
+    format?: string;
+    bitrateKbps?: number;
+    youtubeUrl?: string;
   }): Promise<void>;
 }
 
+function findMp3Recursive(dir: string, depth = 0): string[] {
+  if (depth > 3) return [];
+  const found: string[] = [];
+  try {
+    if (!fsSync.existsSync(dir)) return found;
+    const entries = fsSync.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        found.push(...findMp3Recursive(fullPath, depth + 1));
+      } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.mp3')) {
+        found.push(fullPath);
+      }
+    }
+  } catch {
+    // Ignore unreadable directory
+  }
+  return found;
+}
+
+function findSampleAudioFile(): string | null {
+  const candidates = [
+    path.resolve(process.cwd(), 'sample'),
+    path.resolve(process.cwd(), '../sample'),
+    path.resolve(process.cwd(), '../../sample'),
+    path.resolve(process.cwd(), '../../../sample'),
+  ];
+  for (const dir of candidates) {
+    const mp3s = findMp3Recursive(dir);
+    if (mp3s.length > 0) {
+      const nonInstrumental = mp3s.find((p) => !/\(instrumental\)/i.test(path.basename(p)));
+      return nonInstrumental ?? mp3s[0] ?? null;
+    }
+  }
+  return null;
+}
+
+function bitrateToYtDlpQuality(kbps?: number): string {
+  if (!kbps) return '0';
+  if (kbps <= 128) return '5';
+  if (kbps <= 192) return '2';
+  return '0';
+}
+
+function sanitizeYtDlpError(err: unknown, url?: string): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const compact = raw
+    .replace(/Command failed:[^\n]*/i, 'yt-dlp download failed')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (url && !compact.includes(url)) {
+    return `${compact} (${url})`;
+  }
+  return compact || 'yt-dlp execution failed';
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new Error('Aborted'));
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('Aborted'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export class YtDlpTrackExecutor implements TrackDownloadExecutor {
-  constructor(private readonly ytdlpBinPath: string) {}
+  constructor(
+    private readonly ytdlpBinPath: string,
+    private readonly previewMode = false,
+    private readonly maxAttempts = 3,
+    private readonly retryBaseDelayMs = 1200,
+  ) {}
 
   async downloadAudio(params: {
     track: DownloadTrackJobRecord;
     targetAudioPath: string;
     signal?: AbortSignal;
+    format?: string;
+    bitrateKbps?: number;
+    youtubeUrl?: string;
   }): Promise<void> {
     await fs.mkdir(path.dirname(params.targetAudioPath), { recursive: true });
+
+    if (this.previewMode) {
+      const sampleFile = findSampleAudioFile();
+      if (!sampleFile) {
+        throw new Error('Preview mode sample audio file not found');
+      }
+      await fs.copyFile(sampleFile, params.targetAudioPath);
+      return;
+    }
+
+    const effectiveUrl = params.youtubeUrl || params.track.youtubeUrl;
     let sourceArg: string;
-    if (params.track.youtubeUrl) {
-      const check = validateAndCanonicalizeYouTubeUrl(params.track.youtubeUrl);
+    if (effectiveUrl) {
+      const check = validateAndCanonicalizeYouTubeUrl(effectiveUrl, { allowPlaylist: false });
       if (!check.valid || !check.canonicalUrl) {
         throw new Error(check.error ?? 'Blocked YouTube URL');
       }
@@ -53,38 +160,147 @@ export class YtDlpTrackExecutor implements TrackDownloadExecutor {
     }
 
     const bin = fsSync.existsSync(this.ytdlpBinPath) ? this.ytdlpBinPath : 'yt-dlp';
-    await execFileAsync(
-      bin,
-      [
-        '--no-playlist',
-        '--extract-audio',
-        '--audio-format',
-        'mp3',
-        '--audio-quality',
-        '0',
-        '-o',
-        params.targetAudioPath,
-        sourceArg,
-      ],
-      { timeout: 180_000, signal: params.signal },
-    );
+    const format = (params.format || 'mp3').replace(/^\./, '').toLowerCase() || 'mp3';
+    const quality = bitrateToYtDlpQuality(params.bitrateKbps);
+    const parsedTarget = path.parse(params.targetAudioPath);
+    const outputTemplate = path.join(parsedTarget.dir, `${parsedTarget.name}.%(ext)s`);
+    const expectedConvertedPath = path.join(parsedTarget.dir, `${parsedTarget.name}.${format}`);
+
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < this.maxAttempts; attempt++) {
+      if (params.signal?.aborted) {
+        throw new Error('Download aborted');
+      }
+      try {
+        await execFileAsync(
+          bin,
+          [
+            '--no-playlist',
+            '--max-filesize',
+            '100M',
+            '--js-runtimes',
+            'node',
+            '--extractor-args',
+            'youtube:player_client=android,web',
+            '--extract-audio',
+            '--audio-format',
+            format,
+            '--audio-quality',
+            quality,
+            '-o',
+            outputTemplate,
+            sourceArg,
+          ],
+          { timeout: 180_000, signal: params.signal },
+        );
+
+        if (!fsSync.existsSync(params.targetAudioPath)) {
+          if (fsSync.existsSync(expectedConvertedPath)) {
+            await fs.rename(expectedConvertedPath, params.targetAudioPath);
+          } else {
+            const dirFiles = await fs.readdir(parsedTarget.dir);
+            const produced = dirFiles.find((f) => f.startsWith(`${parsedTarget.name}.`));
+            if (produced) {
+              await fs.rename(path.join(parsedTarget.dir, produced), params.targetAudioPath);
+            }
+          }
+        }
+
+        if (!fsSync.existsSync(params.targetAudioPath)) {
+          throw new Error(`yt-dlp did not produce expected audio file at ${params.targetAudioPath}`);
+        }
+        return;
+      } catch (err) {
+        lastError = err;
+        if (params.signal?.aborted) {
+          throw new Error('Download aborted');
+        }
+        if (attempt + 1 < this.maxAttempts) {
+          await sleepAbortable(this.retryBaseDelayMs * (attempt + 1), params.signal);
+        }
+      }
+    }
+
+    throw new Error(sanitizeYtDlpError(lastError, effectiveUrl ?? undefined));
   }
 }
 
-class TrackCancelledError extends Error {
-  constructor(trackJobId: string) {
-    super(`Download track ${trackJobId} was cancelled`);
-    this.name = 'TrackCancelledError';
+class JobCancelledError extends Error {
+  constructor(id: string) {
+    super(`Job ${id} was cancelled`);
+    this.name = 'JobCancelledError';
+  }
+}
+
+interface FileBackupEntry {
+  originalPath: string;
+  backupPath: string | null;
+  existed: boolean;
+}
+
+async function createFileBackups(
+  paths: Array<string | null | undefined>,
+  backupDir: string,
+): Promise<FileBackupEntry[]> {
+  const uniquePaths = Array.from(new Set(paths.filter((p): p is string => Boolean(p))));
+  await fs.mkdir(backupDir, { recursive: true });
+  const backups: FileBackupEntry[] = [];
+
+  for (let i = 0; i < uniquePaths.length; i++) {
+    const originalPath = uniquePaths[i];
+    if (fsSync.existsSync(originalPath)) {
+      const backupPath = path.join(backupDir, `bak_${i}_${path.basename(originalPath)}`);
+      await fs.copyFile(originalPath, backupPath);
+      backups.push({ originalPath, backupPath, existed: true });
+    } else {
+      backups.push({ originalPath, backupPath: null, existed: false });
+    }
+  }
+  return backups;
+}
+
+async function restoreFileBackups(backups: FileBackupEntry[]): Promise<void> {
+  for (const entry of backups) {
+    try {
+      if (entry.existed && entry.backupPath && fsSync.existsSync(entry.backupPath)) {
+        await fs.mkdir(path.dirname(entry.originalPath), { recursive: true });
+        const tmpRestore = `${entry.originalPath}.restore.${Date.now()}`;
+        await fs.copyFile(entry.backupPath, tmpRestore);
+        await fs.rename(tmpRestore, entry.originalPath);
+      } else if (!entry.existed && fsSync.existsSync(entry.originalPath)) {
+        await fs.rm(entry.originalPath, { force: true });
+      }
+    } catch {
+      // Best-effort rollback for remaining files
+    }
+  }
+}
+
+async function atomicInstallFile(stagedPath: string, destinationPath: string): Promise<void> {
+  const destDir = path.dirname(destinationPath);
+  await fs.mkdir(destDir, { recursive: true });
+  const tmpDest = path.join(
+    destDir,
+    `.${path.basename(destinationPath)}.tmp.${Date.now()}_${crypto.randomUUID().slice(0, 8)}`,
+  );
+  try {
+    await fs.copyFile(stagedPath, tmpDest);
+    await fs.rename(tmpDest, destinationPath);
+  } catch (err) {
+    await fs.rm(tmpDest, { force: true }).catch(() => {});
+    throw err;
   }
 }
 
 /**
- * Worker track pipeline processor:
- * Downloads audio, invokes audio-engine stem separation, runs lyrics cascade,
+ * Worker track and replacement pipeline processor:
+ * Downloads audio, invokes audio-engine stem separation, runs dual-format lyrics cascade,
  * stores immutable versioned assets, and emits transactional outbox events ONLY.
- * NEVER directly mutates room queue or session tables and NEVER imports Socket.IO.
+ * NEVER directly mutates room queue or session tables.
  */
 export class TrackPipelineProcessor {
+  private readonly songLocks = new Map<number, string>();
+
   constructor(
     private readonly deps: {
       pipelineRepo: PipelineRepositoryPort;
@@ -99,8 +315,24 @@ export class TrackPipelineProcessor {
       logger: YimstaLogger;
       notifyOutbox?: (channel: string, eventId: string) => Promise<void>;
       withGpuLock?: <T>(fn: () => Promise<T>) => Promise<T>;
+      previewMode?: boolean;
+      fetchFn?: typeof fetch;
+      sampleAudioPath?: string;
     },
   ) {}
+
+  private tryAcquireSongLock(songId: number): string | null {
+    if (this.songLocks.has(songId)) return null;
+    const token = crypto.randomUUID();
+    this.songLocks.set(songId, token);
+    return token;
+  }
+
+  private releaseSongLock(songId: number, token: string): void {
+    if (this.songLocks.get(songId) === token) {
+      this.songLocks.delete(songId);
+    }
+  }
 
   private async findTrackWithJob(trackJobId: string): Promise<{
     track: DownloadTrackJobRecord;
@@ -124,16 +356,168 @@ export class TrackPipelineProcessor {
   private async assertNotCancelled(trackJobId: string): Promise<void> {
     const found = await this.findTrackWithJob(trackJobId);
     if (!found || found.track.status === 'cancelled' || found.jobStatus === 'cancelled') {
-      throw new TrackCancelledError(trackJobId);
+      throw new JobCancelledError(trackJobId);
+    }
+  }
+
+  private async assertReplacementNotCancelled(
+    replacementJobId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (signal?.aborted) {
+      throw new JobCancelledError(replacementJobId);
+    }
+    const found = await this.deps.pipelineRepo.findReplacementJob(replacementJobId);
+    if (!found || found.status === 'cancelled') {
+      throw new JobCancelledError(replacementJobId);
+    }
+  }
+
+  private async fetchValidArtworkBuffer(
+    artworkUrl?: string | null,
+  ): Promise<{ buffer: Buffer; mime?: string } | null> {
+    if (!artworkUrl || !isValidArtworkUrl(artworkUrl)) {
+      return null;
+    }
+    const fetchImpl = this.deps.fetchFn ?? fetch;
+    try {
+      const res = await fetchImpl(artworkUrl, {
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!res.ok) return null;
+      const contentType = res.headers.get('content-type') || '';
+      const arrBuf = await res.arrayBuffer();
+      if (arrBuf.byteLength === 0 || arrBuf.byteLength > 10 * 1024 * 1024) return null;
+      const buf = Buffer.from(arrBuf);
+      const isImageMagic =
+        (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) ||
+        (buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) ||
+        (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP');
+      if (!contentType.startsWith('image/') && !isImageMagic) {
+        return null;
+      }
+      return { buffer: buf, mime: contentType || undefined };
+    } catch {
+      return null;
+    }
+  }
+
+  private async runInstrumentalSeparation(params: {
+    inputPath: string;
+    outputInstrumentalPath: string;
+    title: string;
+    artist: string;
+    album?: string;
+    signal?: AbortSignal;
+  }): Promise<string | null> {
+    if (this.deps.previewMode) {
+      const sampleSrc = this.deps.sampleAudioPath ?? findSampleAudioFile();
+      if (!sampleSrc || !fsSync.existsSync(sampleSrc)) {
+        throw new Error('Preview mode sample audio not available for instrumental simulation');
+      }
+      await fs.mkdir(path.dirname(params.outputInstrumentalPath), { recursive: true });
+      await fs.copyFile(sampleSrc, params.outputInstrumentalPath);
+      await verifyValidMp3File(params.outputInstrumentalPath);
+      return params.outputInstrumentalPath;
+    }
+
+    const engineHealth = await this.deps.audioEngine.health();
+    if (!engineHealth.ok || !engineHealth.cudaAvailable) {
+      throw new Error(
+        'Audio engine GPU separation unavailable; CPU fallback is disabled by policy',
+      );
+    }
+
+    if (params.signal?.aborted) {
+      throw new JobCancelledError('separation');
+    }
+
+    const runGpu = this.deps.withGpuLock ?? ((fn) => fn());
+    const sep = await runGpu(() =>
+      this.deps.audioEngine.separateInstrumental({
+        inputPath: params.inputPath,
+        outputInstrumentalPath: params.outputInstrumentalPath,
+        title: params.title,
+        artist: params.artist,
+        album: params.album,
+      }),
+    );
+
+    if (!sep.ok || !sep.instrumental_mp3_path) {
+      throw new Error(sep.error || sep.code || 'Audio engine rejected instrumental separation');
+    }
+
+    await verifyValidMp3File(sep.instrumental_mp3_path);
+    return sep.instrumental_mp3_path;
+  }
+
+  private async fetchAndSaveDualLyrics(params: {
+    songId: number;
+    audioFilePath: string;
+    title: string;
+    artist: string;
+    album?: string;
+    durationSec?: number;
+    providers?: Array<'netease' | 'qqmusic' | 'kugou' | 'musixmatch' | 'lrclib'>;
+    leadInMs?: number;
+  }): Promise<void> {
+    const lrcResult = await this.deps.lyricsService.runProviderCascade(
+      {
+        title: params.title,
+        artist: params.artist,
+        album: params.album,
+        durationSec: params.durationSec || undefined,
+      },
+      params.providers,
+      { leadInMs: params.leadInMs },
+    );
+
+    if (!lrcResult.success) return;
+
+    let savedLrcPath: string | undefined;
+    let savedElrcPath: string | undefined;
+
+    if (lrcResult.elrcContent) {
+      savedElrcPath = await this.deps.lyricsService.writeSidecarLyric({
+        audioFilePath: params.audioFilePath,
+        format: 'elrc',
+        content: lrcResult.elrcContent,
+      });
+    }
+    if (lrcResult.lrcContent) {
+      savedLrcPath = await this.deps.lyricsService.writeSidecarLyric({
+        audioFilePath: params.audioFilePath,
+        format: 'lrc',
+        content: lrcResult.lrcContent,
+      });
+    } else if (!lrcResult.elrcContent && lrcResult.content && lrcResult.format) {
+      const saved = await this.deps.lyricsService.writeSidecarLyric({
+        audioFilePath: params.audioFilePath,
+        format: lrcResult.format,
+        content: lrcResult.content,
+      });
+      if (lrcResult.format === 'elrc') savedElrcPath = saved;
+      else savedLrcPath = saved;
+    }
+
+    if (savedLrcPath || savedElrcPath) {
+      await this.deps.catalogRepo.upsertLyricsPaths({
+        songId: params.songId,
+        lrcPath: savedLrcPath,
+        elrcPath: savedElrcPath ?? null,
+        source: lrcResult.elrcProvider ?? lrcResult.lrcProvider ?? lrcResult.provider ?? null,
+      });
     }
   }
 
   async reconcileInterruptedJobsOnStartup(): Promise<{
     reconciledTracks: number;
     cleanedTempFiles: number;
+    reconciledReplacements: number;
   }> {
     let reconciledTracks = 0;
     let cleanedTempFiles = 0;
+    let reconciledReplacements = 0;
 
     const jobs = await this.deps.pipelineRepo.listDownloadJobs();
     for (const entry of jobs) {
@@ -160,19 +544,36 @@ export class TrackPipelineProcessor {
       }
     }
 
+    const interruptedReplacements =
+      await this.deps.pipelineRepo.listInterruptedReplacementJobs();
+    for (const rep of interruptedReplacements) {
+      const reason = 'Worker restarted while replacement job was in progress';
+      await this.deps.pipelineRepo.updateReplacementJob(rep.id, {
+        status: 'failed',
+        progress: 0,
+        message: reason,
+        error: reason,
+      });
+      reconciledReplacements++;
+    }
+
     try {
       const entries = await fs.readdir(this.deps.downloadsDir, { withFileTypes: true });
       for (const entry of entries) {
-        if (!entry.isFile()) continue;
-        // Temp files are named `${track.id}-${safeTitle}.mp3`
-        await fs.rm(path.join(this.deps.downloadsDir, entry.name), { force: true });
-        cleanedTempFiles++;
+        const target = path.join(this.deps.downloadsDir, entry.name);
+        if (entry.isFile()) {
+          await fs.rm(target, { force: true });
+          cleanedTempFiles++;
+        } else if (entry.isDirectory() && entry.name.startsWith('tmp_')) {
+          await fs.rm(target, { recursive: true, force: true });
+          cleanedTempFiles++;
+        }
       }
     } catch {
       // downloadsDir may not exist yet
     }
 
-    return { reconciledTracks, cleanedTempFiles };
+    return { reconciledTracks, cleanedTempFiles, reconciledReplacements };
   }
 
   async processTrackJob(trackJobId: string): Promise<void> {
@@ -186,8 +587,9 @@ export class TrackPipelineProcessor {
     const libraryRoot = lib?.path ?? this.deps.downloadsDir;
     let nextVersion = track.aggregateVersion + 1;
 
-    const safeTitle = `${track.artist} - ${track.title}`.replace(/[\\/:*?"<>|]/g, '_');
+    const safeTitle = sanitizeMediaFilename(`${track.artist} - ${track.title}`);
     const rawDownloadPath = path.join(this.deps.downloadsDir, `${track.id}-${safeTitle}.mp3`);
+    const finalOriginalPath = path.join(libraryRoot, `${safeTitle}.mp3`);
     const abortController = new AbortController();
     const cancelWatch = setInterval(() => {
       void this.findTrackWithJob(track.id)
@@ -200,6 +602,8 @@ export class TrackPipelineProcessor {
     }, 500);
 
     try {
+      const runtimeSettings = await this.deps.pipelineRepo.getRuntimePipelineSettings();
+
       // 1. Downloading state -> Outbox
       await this.emitTrackEvent(track, 'download.track.downloading', 'downloading', nextVersion++, {
         downloadJobId: track.downloadJobId,
@@ -210,12 +614,60 @@ export class TrackPipelineProcessor {
       } satisfies DownloadTrackProcessingPayload);
 
       await this.assertNotCancelled(track.id);
-      await this.deps.executor.downloadAudio({
-        track,
-        targetAudioPath: rawDownloadPath,
-        signal: abortController.signal,
-      });
-      await this.assertNotCancelled(track.id);
+
+      // Resolve YouTube URL via scored matcher when only Spotify/search metadata exists
+      let effectiveYoutubeUrl = track.youtubeUrl ?? null;
+      if (!effectiveYoutubeUrl) {
+        try {
+          const matched = await matchSpotifyTrackToYouTube(
+            {
+              title: track.title,
+              artist: track.artist,
+              album: track.album ?? undefined,
+              duration: track.duration || undefined,
+            },
+            { fetchFn: this.deps.fetchFn },
+          );
+          if (matched?.candidate?.url) {
+            effectiveYoutubeUrl = matched.candidate.url;
+          }
+        } catch (matchErr) {
+          this.deps.logger.warn(
+            { trackJobId, err: matchErr },
+            'YouTube scorer fallback; delegating search to executor',
+          );
+        }
+      }
+
+      // Duplicate download guard: reuse already validated library file if intact
+      let reuseExistingOriginal = false;
+      if (fsSync.existsSync(finalOriginalPath)) {
+        try {
+          await validateOriginalRecordingFile(finalOriginalPath);
+          reuseExistingOriginal = true;
+        } catch {
+          reuseExistingOriginal = false;
+        }
+      }
+
+      if (!reuseExistingOriginal) {
+        const trackForExec: DownloadTrackJobRecord = {
+          ...track,
+          youtubeUrl: effectiveYoutubeUrl,
+        };
+        await this.deps.executor.downloadAudio({
+          track: trackForExec,
+          targetAudioPath: rawDownloadPath,
+          signal: abortController.signal,
+          format: 'mp3',
+          bitrateKbps: runtimeSettings.downloader.audioBitrateKbps,
+          youtubeUrl: effectiveYoutubeUrl ?? undefined,
+        });
+        await this.assertNotCancelled(track.id);
+        await validateOriginalRecordingFile(rawDownloadPath);
+      } else {
+        await this.assertNotCancelled(track.id);
+      }
 
       // 2. Processing state -> Outbox
       await this.emitTrackEvent(track, 'download.track.processing', 'processing', nextVersion++, {
@@ -228,87 +680,114 @@ export class TrackPipelineProcessor {
 
       await this.assertNotCancelled(track.id);
 
-      const finalOriginalPath = path.join(libraryRoot, `${safeTitle}.mp3`);
-      await fs.mkdir(path.dirname(finalOriginalPath), { recursive: true });
-      await fs.copyFile(rawDownloadPath, finalOriginalPath);
+      if (!reuseExistingOriginal) {
+        await atomicInstallFile(rawDownloadPath, finalOriginalPath);
+      }
+
+      const artworkData = await this.fetchValidArtworkBuffer(track.artworkUrl);
 
       const song = await this.deps.catalogService.importAudioFile(libraryId, finalOriginalPath, {
         title: track.title,
         artist: track.artist,
         album: track.album ?? undefined,
         duration: track.duration,
+        artworkBuffer: artworkData?.buffer,
+        artworkMime: artworkData?.mime,
       });
 
-      // Promote atomic original media asset (SHA-256 + fsync + active pointer)
       const activatedOrig = await this.deps.mediaStorage.stageAndActivate({
         songId: song.id,
         variant: 'original',
         sourceFilePath: finalOriginalPath,
       });
 
+      if (effectiveYoutubeUrl) {
+        const ytCheck = validateAndCanonicalizeYouTubeUrl(effectiveYoutubeUrl, {
+          allowPlaylist: false,
+        });
+        await this.deps.pipelineRepo
+          .upsertSongVerifiedSource({
+            songId: song.id,
+            youtubeUrl: ytCheck.canonicalUrl ?? effectiveYoutubeUrl,
+            videoId: ytCheck.videoId ?? null,
+            sourceTitle: track.title,
+            sourceArtist: track.artist,
+          })
+          .catch(() => {});
+      }
+
       await this.assertNotCancelled(track.id);
 
-      // Attempt CUDA instrumental stem separation under global GPU lock
-      const runGpu = this.deps.withGpuLock ?? ((fn) => fn());
-      try {
-        const engineHealth = await this.deps.audioEngine.health();
-        if (engineHealth.ok && engineHealth.cudaAvailable) {
-          const instOut = path.join(libraryRoot, `${safeTitle} (Instrumental).mp3`);
-          const sep = await runGpu(() =>
-            this.deps.audioEngine.separateInstrumental({
+      // Instrumental stem separation (honors autoSeparateInstrumental setting)
+      if (runtimeSettings.downloader.autoSeparateInstrumental) {
+        const instOut = path.join(libraryRoot, `${safeTitle} (Instrumental).mp3`);
+        let reuseExistingInst = false;
+        if (fsSync.existsSync(instOut)) {
+          try {
+            await verifyValidMp3File(instOut);
+            reuseExistingInst = true;
+          } catch {
+            reuseExistingInst = false;
+          }
+        }
+
+        if (reuseExistingInst) {
+          await this.deps.mediaStorage.stageAndActivate({
+            songId: song.id,
+            variant: 'instrumental',
+            sourceFilePath: instOut,
+          });
+          await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
+            instrumentalAudioPath: instOut,
+          });
+        } else {
+          try {
+            const separatedPath = await this.runInstrumentalSeparation({
               inputPath: activatedOrig.activePath,
               outputInstrumentalPath: instOut,
               title: track.title,
               artist: track.artist,
               album: track.album ?? undefined,
-            }),
-          );
-          if (sep.ok && sep.instrumental_mp3_path) {
-            await this.deps.mediaStorage.stageAndActivate({
-              songId: song.id,
-              variant: 'instrumental',
-              sourceFilePath: sep.instrumental_mp3_path,
+              signal: abortController.signal,
             });
-            await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
-              instrumentalAudioPath: sep.instrumental_mp3_path,
-            });
-          } else if (!sep.ok) {
+            if (separatedPath) {
+              await this.deps.mediaStorage.stageAndActivate({
+                songId: song.id,
+                variant: 'instrumental',
+                sourceFilePath: separatedPath,
+              });
+              await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
+                instrumentalAudioPath: separatedPath,
+              });
+            }
+          } catch (sepErr) {
+            if (sepErr instanceof JobCancelledError || abortController.signal.aborted) {
+              throw sepErr;
+            }
             this.deps.logger.warn(
-              { trackJobId, songId: song.id, code: sep.code, error: sep.error },
-              'Audio engine rejected instrumental separation; keeping original track',
+              { trackJobId, songId: song.id, err: sepErr },
+              'Instrumental stem separation skipped or failed; original track preserved',
             );
           }
         }
-      } catch (sepErr) {
-        this.deps.logger.warn(
-          { trackJobId, songId: song.id, err: sepErr },
-          'Instrumental stem separation skipped or failed; original track preserved',
-        );
       }
 
-      // Lyrics cascade
-      try {
-        const lrcResult = await this.deps.lyricsService.runProviderCascade({
-          title: track.title,
-          artist: track.artist,
-          album: track.album ?? undefined,
-          durationSec: track.duration || undefined,
-        });
-        if (lrcResult.success && lrcResult.content) {
-          const savedPath = await this.deps.lyricsService.writeSidecarLyric({
-            audioFilePath: finalOriginalPath,
-            format: lrcResult.format ?? 'lrc',
-            content: lrcResult.content,
-          });
-          await this.deps.catalogRepo.upsertLyricsPaths({
+      // Dual-format lyrics cascade (honors autoFetchLyrics & configured provider order)
+      if (runtimeSettings.downloader.autoFetchLyrics) {
+        try {
+          await this.fetchAndSaveDualLyrics({
             songId: song.id,
-            lrcPath: lrcResult.format === 'elrc' ? undefined : savedPath,
-            elrcPath: lrcResult.format === 'elrc' ? savedPath : undefined,
-            source: lrcResult.provider ?? null,
+            audioFilePath: finalOriginalPath,
+            title: track.title,
+            artist: track.artist,
+            album: track.album ?? undefined,
+            durationSec: song.duration || track.duration || undefined,
+            providers: runtimeSettings.lyricProviders.providers,
+            leadInMs: runtimeSettings.lyricProviders.leadInMs,
           });
+        } catch (lrcErr) {
+          this.deps.logger.warn({ trackJobId, err: lrcErr }, 'Lyrics fetch failed cleanly');
         }
-      } catch (lrcErr) {
-        this.deps.logger.warn({ trackJobId, err: lrcErr }, 'Lyrics fetch failed cleanly');
       }
 
       await this.assertNotCancelled(track.id);
@@ -333,7 +812,7 @@ export class TrackPipelineProcessor {
         song.id,
       );
     } catch (err) {
-      if (err instanceof TrackCancelledError || abortController.signal.aborted) {
+      if (err instanceof JobCancelledError || abortController.signal.aborted) {
         this.deps.logger.info({ trackJobId: track.id }, 'Cancelled track pipeline stopped cleanly');
         return;
       }
@@ -356,6 +835,488 @@ export class TrackPipelineProcessor {
     } finally {
       clearInterval(cancelWatch);
       await fs.rm(rawDownloadPath, { force: true }).catch(() => {});
+    }
+  }
+
+  /**
+   * Stage 4: Replace song recording source from verified YouTube URL with atomic rollback.
+   */
+  async processReplaceAudioJob(replacementJobId: string): Promise<void> {
+    const job = await this.deps.pipelineRepo.findReplacementJob(replacementJobId);
+    if (!job || job.status === 'cancelled') return;
+
+    const song = await this.deps.catalogRepo.findSongById(job.songId);
+    if (!song) {
+      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+        status: 'failed',
+        progress: 0,
+        message: `Song ${job.songId} not found`,
+        error: `Song ${job.songId} not found`,
+      });
+      return;
+    }
+
+    const lockToken = this.tryAcquireSongLock(song.id);
+    if (!lockToken) {
+      const conflictMsg = `Concurrent replacement lock active for song ${song.id}`;
+      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+        status: 'failed',
+        progress: 0,
+        message: conflictMsg,
+        error: conflictMsg,
+      });
+      return;
+    }
+
+    const stagingDir = path.join(
+      this.deps.downloadsDir,
+      `tmp_replace_${song.id}_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`,
+    );
+    const backupDir = path.join(
+      this.deps.downloadsDir,
+      `tmp_bak_${song.id}_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`,
+    );
+
+    const abortController = new AbortController();
+    const cancelWatch = setInterval(() => {
+      void this.deps.pipelineRepo
+        .findReplacementJob(job.id)
+        .then((res) => {
+          if (!res || res.status === 'cancelled') {
+            abortController.abort();
+          }
+        })
+        .catch(() => {});
+    }, 500);
+
+    let backups: FileBackupEntry[] = [];
+    let dbUpdated = false;
+
+    try {
+      await fs.mkdir(stagingDir, { recursive: true });
+      const runtimeSettings = await this.deps.pipelineRepo.getRuntimePipelineSettings();
+
+      const ytCheck = validateAndCanonicalizeYouTubeUrl(job.youtubeUrl || '', {
+        allowPlaylist: false,
+      });
+      if (!ytCheck.valid || !ytCheck.canonicalUrl) {
+        throw new Error(ytCheck.error || 'Missing or invalid YouTube URL for audio replacement');
+      }
+
+      const artists = await this.deps.catalogRepo.getSongArtists(song.id);
+      const primaryArtist = artists[0]?.name || 'Unknown Artist';
+      const album = song.albumId ? await this.deps.catalogRepo.getAlbumById(song.albumId) : null;
+      const lib = await this.deps.catalogRepo.findLibraryById(song.libraryId);
+
+      const safeArtist = sanitizeMediaFilename(primaryArtist);
+      const safeTitle = sanitizeMediaFilename(song.title || 'Unknown Title');
+      const baseFilename = `${safeArtist} - ${safeTitle}`;
+      const formatExt = resolveReplacementDownloadFormat(song.format, song.mainAudioPath);
+
+      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+        status: 'downloading',
+        progress: 25,
+        message: `Downloading replacement audio for "${song.title}"...`,
+      });
+      await this.assertReplacementNotCancelled(job.id, abortController.signal);
+
+      const stagedMainPath = path.join(stagingDir, `${baseFilename}.${formatExt}`);
+      const syntheticTrack: DownloadTrackJobRecord = {
+        id: job.id,
+        downloadJobId: job.id,
+        title: song.title,
+        artist: primaryArtist,
+        album: album?.title ?? null,
+        duration: song.duration,
+        spotifyUrl: null,
+        youtubeUrl: ytCheck.canonicalUrl,
+        artworkUrl: null,
+        status: 'downloading',
+        songId: song.id,
+        sessionId: null,
+        queueItemId: null,
+        error: null,
+        aggregateVersion: 1,
+        createdAt: job.createdAt,
+        updatedAt: new Date(),
+      };
+
+      await this.deps.executor.downloadAudio({
+        track: syntheticTrack,
+        targetAudioPath: stagedMainPath,
+        signal: abortController.signal,
+        format: formatExt,
+        bitrateKbps: runtimeSettings.downloader.audioBitrateKbps,
+        youtubeUrl: ytCheck.canonicalUrl,
+      });
+
+      await this.assertReplacementNotCancelled(job.id, abortController.signal);
+      const audioMeta = await validateOriginalRecordingFile(stagedMainPath);
+
+      const targetDir = song.mainAudioPath
+        ? path.dirname(song.mainAudioPath)
+        : lib?.path ?? this.deps.downloadsDir;
+      const finalMainPath = path.join(targetDir, `${baseFilename}.${formatExt}`);
+      const finalInstrumentalPath = path.join(targetDir, `${baseFilename} (Instrumental).mp3`);
+
+      let stagedInstrumentalPath: string | null = null;
+      if (job.reSeparateInstrumental) {
+        await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+          status: 'separating',
+          progress: 55,
+          message: `Separating instrumental for "${song.title}"...`,
+        });
+        await this.assertReplacementNotCancelled(job.id, abortController.signal);
+
+        stagedInstrumentalPath = path.join(stagingDir, `${baseFilename} (Instrumental).mp3`);
+        await this.runInstrumentalSeparation({
+          inputPath: stagedMainPath,
+          outputInstrumentalPath: stagedInstrumentalPath,
+          title: song.title,
+          artist: primaryArtist,
+          album: album?.title,
+          signal: abortController.signal,
+        });
+        await verifyValidMp3File(stagedInstrumentalPath);
+      }
+
+      await this.assertReplacementNotCancelled(job.id, abortController.signal);
+
+      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+        status: 'finalising',
+        progress: 85,
+        message: `Finalising replacement assets for "${song.title}"...`,
+      });
+
+      backups = await createFileBackups(
+        [
+          finalMainPath,
+          song.mainAudioPath,
+          stagedInstrumentalPath ? finalInstrumentalPath : null,
+          stagedInstrumentalPath ? song.instrumentalAudioPath : null,
+        ],
+        backupDir,
+      );
+
+      await atomicInstallFile(stagedMainPath, finalMainPath);
+      await validateOriginalRecordingFile(finalMainPath);
+
+      if (stagedInstrumentalPath) {
+        await atomicInstallFile(stagedInstrumentalPath, finalInstrumentalPath);
+        await verifyValidMp3File(finalInstrumentalPath);
+      }
+
+      const activatedOrig = await this.deps.mediaStorage.stageAndActivate({
+        songId: song.id,
+        variant: 'original',
+        sourceFilePath: finalMainPath,
+      });
+
+      if (stagedInstrumentalPath) {
+        await this.deps.mediaStorage.stageAndActivate({
+          songId: song.id,
+          variant: 'instrumental',
+          sourceFilePath: finalInstrumentalPath,
+        });
+      }
+
+      const mainStat = await fs.stat(finalMainPath);
+      const updatedDuration =
+        audioMeta.format.duration && audioMeta.format.duration > 0
+          ? Math.round(audioMeta.format.duration)
+          : song.duration;
+
+      await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
+        mainAudioPath: finalMainPath,
+        instrumentalAudioPath: stagedInstrumentalPath
+          ? finalInstrumentalPath
+          : song.instrumentalAudioPath,
+        duration: updatedDuration,
+        fileSize: mainStat.size,
+        format: formatExt,
+        variant: 'original',
+        activeAssetVersion: activatedOrig.asset.version,
+      });
+      dbUpdated = true;
+
+      await this.deps.pipelineRepo.upsertSongVerifiedSource({
+        songId: song.id,
+        youtubeUrl: ytCheck.canonicalUrl,
+        videoId: ytCheck.videoId ?? null,
+        sourceTitle: song.title,
+        sourceArtist: primaryArtist,
+      });
+
+      if (job.refetchLyrics) {
+        await this.fetchAndSaveDualLyrics({
+          songId: song.id,
+          audioFilePath: finalMainPath,
+          title: song.title,
+          artist: primaryArtist,
+          album: album?.title,
+          durationSec: updatedDuration || undefined,
+          providers: runtimeSettings.lyricProviders.providers,
+          leadInMs: runtimeSettings.lyricProviders.leadInMs,
+        }).catch(() => {});
+      }
+
+      if (
+        song.mainAudioPath &&
+        song.mainAudioPath !== finalMainPath &&
+        fsSync.existsSync(song.mainAudioPath)
+      ) {
+        await fs.rm(song.mainAudioPath, { force: true }).catch(() => {});
+      }
+      if (
+        stagedInstrumentalPath &&
+        song.instrumentalAudioPath &&
+        song.instrumentalAudioPath !== finalInstrumentalPath &&
+        fsSync.existsSync(song.instrumentalAudioPath)
+      ) {
+        await fs.rm(song.instrumentalAudioPath, { force: true }).catch(() => {});
+      }
+
+      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+        status: 'completed',
+        progress: 100,
+        message: 'Replacement completed successfully.',
+        error: null,
+      });
+    } catch (err) {
+      if (backups.length > 0) {
+        await restoreFileBackups(backups);
+      }
+      if (dbUpdated) {
+        await this.deps.catalogRepo
+          .updateSongPathsAndVersion(song.id, {
+            mainAudioPath: song.mainAudioPath,
+            instrumentalAudioPath: song.instrumentalAudioPath,
+            duration: song.duration,
+            fileSize: song.fileSize,
+            format: song.format,
+            variant: song.variant,
+            activeAssetVersion: song.activeAssetVersion,
+          })
+          .catch(() => {});
+      }
+      if (err instanceof JobCancelledError || abortController.signal.aborted) {
+        await this.deps.pipelineRepo
+          .updateReplacementJob(job.id, {
+            status: 'cancelled',
+            progress: 0,
+            message: 'Replacement cancelled',
+            error: null,
+          })
+          .catch(() => {});
+      } else {
+        const message = err instanceof Error ? err.message : String(err);
+        await this.deps.pipelineRepo
+          .updateReplacementJob(job.id, {
+            status: 'failed',
+            progress: 0,
+            message,
+            error: message,
+          })
+          .catch(() => {});
+      }
+    } finally {
+      clearInterval(cancelWatch);
+      await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+      await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
+      this.releaseSongLock(song.id, lockToken);
+    }
+  }
+
+  /**
+   * Stage 5: Regenerate instrumental stem from the existing original recording ONLY.
+   * Never downloads from YouTube and never modifies the original audio file or path.
+   */
+  async processReplaceInstrumentalJob(replacementJobId: string): Promise<void> {
+    const job = await this.deps.pipelineRepo.findReplacementJob(replacementJobId);
+    if (!job || job.status === 'cancelled') return;
+
+    const song = await this.deps.catalogRepo.findSongById(job.songId);
+    if (!song) {
+      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+        status: 'failed',
+        progress: 0,
+        message: `Song ${job.songId} not found`,
+        error: `Song ${job.songId} not found`,
+      });
+      return;
+    }
+
+    const lockToken = this.tryAcquireSongLock(song.id);
+    if (!lockToken) {
+      const conflictMsg = `Concurrent replacement lock active for song ${song.id}`;
+      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+        status: 'failed',
+        progress: 0,
+        message: conflictMsg,
+        error: conflictMsg,
+      });
+      return;
+    }
+
+    const stagingDir = path.join(
+      this.deps.downloadsDir,
+      `tmp_inst_${song.id}_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`,
+    );
+    const backupDir = path.join(
+      this.deps.downloadsDir,
+      `tmp_inst_bak_${song.id}_${Date.now()}_${crypto.randomUUID().slice(0, 6)}`,
+    );
+
+    const abortController = new AbortController();
+    const cancelWatch = setInterval(() => {
+      void this.deps.pipelineRepo
+        .findReplacementJob(job.id)
+        .then((res) => {
+          if (!res || res.status === 'cancelled') {
+            abortController.abort();
+          }
+        })
+        .catch(() => {});
+    }, 500);
+
+    let backups: FileBackupEntry[] = [];
+    let dbUpdated = false;
+
+    try {
+      const sourceOriginalPath =
+        (song.mainAudioPath && fsSync.existsSync(song.mainAudioPath)
+          ? song.mainAudioPath
+          : null) ?? this.deps.mediaStorage.resolveActivePath(song.id, 'original');
+
+      if (!sourceOriginalPath) {
+        throw new Error(
+          `Original audio file missing for song ${song.id}; cannot regenerate instrumental`,
+        );
+      }
+      await validateOriginalRecordingFile(sourceOriginalPath);
+
+      await fs.mkdir(stagingDir, { recursive: true });
+      const runtimeSettings = await this.deps.pipelineRepo.getRuntimePipelineSettings();
+
+      const artists = await this.deps.catalogRepo.getSongArtists(song.id);
+      const primaryArtist = artists[0]?.name || 'Unknown Artist';
+      const album = song.albumId ? await this.deps.catalogRepo.getAlbumById(song.albumId) : null;
+
+      const safeArtist = sanitizeMediaFilename(primaryArtist);
+      const safeTitle = sanitizeMediaFilename(song.title || 'Unknown Title');
+      const baseFilename = `${safeArtist} - ${safeTitle}`;
+      const targetDir = path.dirname(sourceOriginalPath);
+      const finalInstrumentalPath = path.join(targetDir, `${baseFilename} (Instrumental).mp3`);
+      const stagedInstrumentalPath = path.join(stagingDir, `${baseFilename} (Instrumental).mp3`);
+
+      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+        status: 'separating',
+        progress: 25,
+        message: `Regenerating instrumental track for "${song.title}"...`,
+      });
+      await this.assertReplacementNotCancelled(job.id, abortController.signal);
+
+      await this.runInstrumentalSeparation({
+        inputPath: sourceOriginalPath,
+        outputInstrumentalPath: stagedInstrumentalPath,
+        title: song.title,
+        artist: primaryArtist,
+        album: album?.title,
+        signal: abortController.signal,
+      });
+      await verifyValidMp3File(stagedInstrumentalPath);
+
+      await this.assertReplacementNotCancelled(job.id, abortController.signal);
+
+      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+        status: 'finalising',
+        progress: 85,
+        message: `Finalising instrumental file for "${song.title}"...`,
+      });
+
+      backups = await createFileBackups(
+        [finalInstrumentalPath, song.instrumentalAudioPath],
+        backupDir,
+      );
+
+      await atomicInstallFile(stagedInstrumentalPath, finalInstrumentalPath);
+      await verifyValidMp3File(finalInstrumentalPath);
+
+      await this.deps.mediaStorage.stageAndActivate({
+        songId: song.id,
+        variant: 'instrumental',
+        sourceFilePath: finalInstrumentalPath,
+      });
+
+      // Strictly update ONLY instrumentalAudioPath; original audio path & version remain intact
+      await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
+        instrumentalAudioPath: finalInstrumentalPath,
+      });
+      dbUpdated = true;
+
+      if (job.refetchLyrics) {
+        await this.fetchAndSaveDualLyrics({
+          songId: song.id,
+          audioFilePath: sourceOriginalPath,
+          title: song.title,
+          artist: primaryArtist,
+          album: album?.title,
+          durationSec: song.duration || undefined,
+          providers: runtimeSettings.lyricProviders.providers,
+          leadInMs: runtimeSettings.lyricProviders.leadInMs,
+        }).catch(() => {});
+      }
+
+      if (
+        song.instrumentalAudioPath &&
+        song.instrumentalAudioPath !== finalInstrumentalPath &&
+        fsSync.existsSync(song.instrumentalAudioPath)
+      ) {
+        await fs.rm(song.instrumentalAudioPath, { force: true }).catch(() => {});
+      }
+
+      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+        status: 'completed',
+        progress: 100,
+        message: 'Instrumental regenerated successfully.',
+        error: null,
+      });
+    } catch (err) {
+      if (backups.length > 0) {
+        await restoreFileBackups(backups);
+      }
+      if (dbUpdated) {
+        await this.deps.catalogRepo
+          .updateSongPathsAndVersion(song.id, {
+            instrumentalAudioPath: song.instrumentalAudioPath,
+          })
+          .catch(() => {});
+      }
+      if (err instanceof JobCancelledError || abortController.signal.aborted) {
+        await this.deps.pipelineRepo
+          .updateReplacementJob(job.id, {
+            status: 'cancelled',
+            progress: 0,
+            message: 'Instrumental regeneration cancelled',
+            error: null,
+          })
+          .catch(() => {});
+      } else {
+        const message = err instanceof Error ? err.message : String(err);
+        await this.deps.pipelineRepo
+          .updateReplacementJob(job.id, {
+            status: 'failed',
+            progress: 0,
+            message,
+            error: message,
+          })
+          .catch(() => {});
+      }
+    } finally {
+      clearInterval(cancelWatch);
+      await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+      await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
+      this.releaseSongLock(song.id, lockToken);
     }
   }
 

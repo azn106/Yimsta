@@ -1,9 +1,14 @@
 import crypto from 'node:crypto';
-import type {
-  CreateDownloadJobRequest,
-  OutboxEventEnvelope,
-  ReplaceAudioRequest,
-  ResolvedTrack,
+import {
+  DownloaderSettingsSchema,
+  type CreateDownloadJobRequest,
+  type DownloaderSettings,
+  type LyricProviderId,
+  type OutboxEventEnvelope,
+  type ReplaceAudioRequest,
+  type ReplaceInstrumentalRequest,
+  type ReplacementJobType,
+  type ResolvedTrack,
 } from '@yimsta/contracts';
 import {
   isUrlOrUri,
@@ -14,6 +19,7 @@ import {
   DownloadJobRecord,
   DownloadTrackJobRecord,
   ReplacementJobRecord,
+  SongVerifiedSourceRecord,
   createOutboxEnvelope,
 } from '@yimsta/db';
 
@@ -26,6 +32,14 @@ export class PipelineValidationError extends Error {
     super(message);
     this.name = 'PipelineValidationError';
   }
+}
+
+export interface RuntimePipelineSettings {
+  downloader: DownloaderSettings;
+  lyricProviders: {
+    providers: LyricProviderId[];
+    leadInMs: number;
+  };
 }
 
 export interface PipelineRepositoryPort {
@@ -44,8 +58,32 @@ export interface PipelineRepositoryPort {
     error?: string | null;
     outboxEvent: OutboxEventEnvelope;
   }): Promise<DownloadTrackJobRecord | null>;
+  listQueuedDownloadTracks(): Promise<DownloadTrackJobRecord[]>;
   createReplacementJob(job: ReplacementJobRecord): Promise<ReplacementJobRecord>;
   listReplacementJobs(songId?: number): Promise<ReplacementJobRecord[]>;
+  findReplacementJob(jobId: string): Promise<ReplacementJobRecord | null>;
+  findActiveReplacementBySong(songId: number): Promise<ReplacementJobRecord | null>;
+  listInterruptedReplacementJobs(): Promise<ReplacementJobRecord[]>;
+  listQueuedReplacementJobs(): Promise<ReplacementJobRecord[]>;
+  updateReplacementJob(
+    jobId: string,
+    patch: {
+      status?: ReplacementJobRecord['status'];
+      progress?: number;
+      message?: string | null;
+      error?: string | null;
+    },
+  ): Promise<ReplacementJobRecord | null>;
+  cancelReplacementJob(jobId: string): Promise<boolean>;
+  upsertSongVerifiedSource(params: {
+    songId: number;
+    youtubeUrl: string;
+    videoId?: string | null;
+    sourceTitle?: string | null;
+    sourceArtist?: string | null;
+  }): Promise<SongVerifiedSourceRecord>;
+  getSongVerifiedSource(songId: number): Promise<SongVerifiedSourceRecord | null>;
+  getRuntimePipelineSettings(): Promise<RuntimePipelineSettings>;
 }
 
 export interface ExternalResolverPort {
@@ -54,8 +92,24 @@ export interface ExternalResolverPort {
 
 export interface JobQueueEnqueuePort {
   enqueueDownloadTrack(trackJobId: string): Promise<void>;
-  enqueueReplacement(replacementJobId: string): Promise<void>;
+  enqueueReplacement(replacementJobId: string, type?: ReplacementJobType): Promise<void>;
 }
+
+export const ACTIVE_REPLACEMENT_STATUSES = new Set<ReplacementJobRecord['status']>([
+  'queued',
+  'downloading',
+  'processing',
+  'separating',
+  'finalising',
+]);
+
+export const DEFAULT_RUNTIME_PIPELINE_SETTINGS: RuntimePipelineSettings = {
+  downloader: DownloaderSettingsSchema.parse({}),
+  lyricProviders: {
+    providers: ['netease', 'qqmusic', 'kugou', 'musixmatch', 'lrclib'],
+    leadInMs: 500,
+  },
+};
 
 export class PipelineService {
   constructor(
@@ -127,7 +181,7 @@ export class PipelineService {
     const jobId = `dl_${crypto.randomUUID()}`;
     const now = new Date();
 
-    const incomingTracks = params.request.tracks ?? [];
+    const incomingTracks = [...(params.request.tracks ?? [])];
     if (incomingTracks.length === 0 && params.request.urlOrQuery) {
       if (isUrlOrUri(params.request.urlOrQuery)) {
         const yt = validateAndCanonicalizeYouTubeUrl(params.request.urlOrQuery, { allowPlaylist: true });
@@ -136,7 +190,7 @@ export class PipelineService {
           throw new PipelineValidationError(400, 'DISALLOWED_URL', 'Blocked external URL');
         }
       }
-      const resolved = await this.resolve(params.request.urlOrQuery, 10, 0);
+      const resolved = await this.resolve(params.request.urlOrQuery, 100, 0);
       if (resolved.length === 0) {
         incomingTracks.push({
           title: params.request.urlOrQuery,
@@ -247,22 +301,77 @@ export class PipelineService {
         yt.error ?? 'Invalid YouTube source URL',
       );
     }
+
+    const active = await this.repo.findActiveReplacementBySong(songId);
+    if (active) {
+      throw new PipelineValidationError(
+        409,
+        'REPLACEMENT_CONFLICT',
+        `A replacement or reprocessing job (${active.id}) is already active for song ${songId}`,
+      );
+    }
+
     const now = new Date();
     const job: ReplacementJobRecord = {
-      id: `rep_${crypto.randomUUID()}`,
+      id: `rep_aud_${crypto.randomUUID()}`,
       songId,
+      type: 'replace_audio',
       youtubeUrl: yt.canonicalUrl,
       reSeparateInstrumental: req.reSeparateInstrumental,
       refetchLyrics: req.refetchLyrics,
       status: 'queued',
+      progress: 0,
+      message: 'Queued audio source replacement',
       error: null,
       createdAt: now,
       updatedAt: now,
     };
     const created = await this.repo.createReplacementJob(job);
     if (this.queuePort) {
-      await this.queuePort.enqueueReplacement(created.id);
+      await this.queuePort.enqueueReplacement(created.id, 'replace_audio');
     }
     return created;
+  }
+
+  async scheduleInstrumentalReplacement(
+    songId: number,
+    req: ReplaceInstrumentalRequest = { refetchLyrics: false },
+  ): Promise<ReplacementJobRecord> {
+    const active = await this.repo.findActiveReplacementBySong(songId);
+    if (active) {
+      throw new PipelineValidationError(
+        409,
+        'REPLACEMENT_CONFLICT',
+        `A replacement or reprocessing job (${active.id}) is already active for song ${songId}`,
+      );
+    }
+
+    const now = new Date();
+    const job: ReplacementJobRecord = {
+      id: `rep_inst_${crypto.randomUUID()}`,
+      songId,
+      type: 'replace_instrumental',
+      youtubeUrl: null,
+      reSeparateInstrumental: true,
+      refetchLyrics: req?.refetchLyrics ?? false,
+      status: 'queued',
+      progress: 0,
+      message: 'Queued instrumental regeneration',
+      error: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const created = await this.repo.createReplacementJob(job);
+    if (this.queuePort) {
+      await this.queuePort.enqueueReplacement(created.id, 'replace_instrumental');
+    }
+    return created;
+  }
+
+  async cancelReplacement(jobId: string, songId?: number): Promise<boolean> {
+    const existing = await this.repo.findReplacementJob(jobId);
+    if (!existing) return false;
+    if (songId !== undefined && existing.songId !== songId) return false;
+    return this.repo.cancelReplacementJob(jobId);
   }
 }

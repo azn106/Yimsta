@@ -1,8 +1,9 @@
-import { loadConfig } from '@yimsta/config';
+import { assertPreviewModeSafety, loadConfig } from '@yimsta/config';
 import { createPgDbHandle, runInitialSqlMigration } from './pg-client.js';
 
 async function main(): Promise<void> {
   const config = loadConfig();
+  assertPreviewModeSafety(config);
   const handle = createPgDbHandle(config.databaseUrl);
   try {
     await runInitialSqlMigration(handle.pool);

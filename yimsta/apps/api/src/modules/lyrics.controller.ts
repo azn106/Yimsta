@@ -133,20 +133,32 @@ export class LyricsController {
         durationSec: song.duration,
       },
       settings.providers,
+      { leadInMs: settings.leadInMs },
     );
 
     const audioBase = song.mainAudioPath || song.instrumentalAudioPath;
-    if (cascade.success && audioBase && cascade.content && cascade.format) {
-      const target = await this.ctx.lyricsService.writeSidecarLyric({
-        audioFilePath: audioBase,
-        format: cascade.format,
-        content: cascade.content,
-      });
+    if (cascade.success && audioBase) {
+      let lrcPath: string | undefined;
+      let elrcPath: string | null | undefined;
+      if (cascade.elrcContent) {
+        elrcPath = await this.ctx.lyricsService.writeSidecarLyric({
+          audioFilePath: audioBase,
+          format: 'elrc',
+          content: cascade.elrcContent,
+        });
+      }
+      if (cascade.lrcContent) {
+        lrcPath = await this.ctx.lyricsService.writeSidecarLyric({
+          audioFilePath: audioBase,
+          format: 'lrc',
+          content: cascade.lrcContent,
+        });
+      }
       await this.ctx.catalogRepo.upsertLyricsPaths({
         songId: song.id,
-        lrcPath: cascade.format === 'lrc' ? target : undefined,
-        elrcPath: cascade.format === 'elrc' ? target : undefined,
-        source: cascade.provider,
+        lrcPath,
+        elrcPath,
+        source: cascade.elrcProvider ?? cascade.lrcProvider ?? cascade.provider,
       });
     }
 

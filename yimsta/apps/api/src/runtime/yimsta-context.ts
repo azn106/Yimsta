@@ -26,20 +26,25 @@ import {
 import {
   AuthService,
   CatalogService,
+  DefaultExternalResolver,
   InMemoryCatalogRepository,
   InMemoryMediaAssetRepository,
   InMemoryPipelineRepository,
   InMemorySessionRepository,
   InMemoryUserRepository,
+  KugouProviderAdapter,
   LrcLibProviderAdapter,
   LyricsService,
   MediaAssetStorage,
+  MusixmatchProviderAdapter,
+  NetEaseProviderAdapter,
   PgCatalogRepository,
   PgMediaAssetRepository,
   PgPipelineRepository,
   PgSessionRepository,
   PgUserRepository,
   PipelineService,
+  QQMusicProviderAdapter,
   ResilientRoomCoordinator,
   SessionCoordinatorService,
   SlidingWindowRateLimiter,
@@ -475,7 +480,13 @@ export async function createYimstaContext(
   }
 
   const lyricsService = new LyricsService(
-    [new LrcLibProviderAdapter()],
+    [
+      new NetEaseProviderAdapter(),
+      new QQMusicProviderAdapter(),
+      new KugouProviderAdapter(),
+      new MusixmatchProviderAdapter(config.storage.musixmatchTokenPath),
+      new LrcLibProviderAdapter(),
+    ],
     config.storage.musixmatchTokenPath,
   );
 
@@ -486,9 +497,11 @@ export async function createYimstaContext(
           async enqueueDownloadTrack(trackJobId: string) {
             await downloadQueue!.add('process-track', { trackJobId }, { jobId: trackJobId });
           },
-          async enqueueReplacement(replacementJobId: string) {
+          async enqueueReplacement(replacementJobId: string, type = 'replace_audio') {
+            const jobName =
+              type === 'replace_instrumental' ? 'replace-instrumental' : 'replace-audio';
             await downloadQueue!.add(
-              'replace-audio',
+              jobName,
               { replacementJobId },
               { jobId: replacementJobId },
             );
@@ -496,7 +509,8 @@ export async function createYimstaContext(
         }
       : undefined);
 
-  const pipelineService = new PipelineService(pipelineRepo, options.resolver, defaultQueuePort);
+  const resolver = options.resolver ?? new DefaultExternalResolver();
+  const pipelineService = new PipelineService(pipelineRepo, resolver, defaultQueuePort);
   const settingsStore = createSettingsStore(
     mode,
     memoryStore,

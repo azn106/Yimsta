@@ -187,17 +187,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): YimstaConfig {
     ? parsed.PREVIEW_DATABASE_URL ?? `${parsed.DATABASE_URL.replace(/\/[^/?]+(\?.*)?$/, '/yimsta_preview$1')}`
     : parsed.DATABASE_URL;
 
-  assertPreviewModeSafety({
-    nodeEnv: parsed.NODE_ENV,
-    previewMode: parsed.PREVIEW_MODE,
-    autoRegisterSampleLibrary: parsed.AUTO_REGISTER_SAMPLE_LIBRARY,
-    legacySqliteEnabled: parsed.LEGACY_SQLITE_ENABLED,
-    prodDataDir: parsed.DATA_DIR,
-    previewDataDir: parsed.PREVIEW_DATA_DIR,
-    databaseUrl: parsed.DATABASE_URL,
-    effectiveDatabaseUrl: effectiveDbUrl,
-  });
-
   const activeDataDir = parsed.PREVIEW_MODE ? parsed.PREVIEW_DATA_DIR : parsed.DATA_DIR;
   const storage = parsed.PREVIEW_MODE
     ? resolveStoragePaths(activeDataDir)

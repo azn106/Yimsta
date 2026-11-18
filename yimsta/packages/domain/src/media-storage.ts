@@ -23,6 +23,7 @@ export interface ReconciliationSummary {
   removedStagingEntries: number;
   repairedPointers: number;
   markedFailedAssets: number;
+  corruptedAssets: number;
 }
 
 export class MediaVerificationError extends Error {
@@ -232,6 +233,7 @@ export class MediaAssetStorage {
     let removedStagingEntries = 0;
     let repairedPointers = 0;
     let markedFailedAssets = 0;
+    let corruptedAssets = 0;
 
     if (fsSync.existsSync(this.stagingRoot)) {
       const entries = await fs.readdir(this.stagingRoot);
@@ -243,6 +245,20 @@ export class MediaAssetStorage {
 
     const allAssets = await this.repo.listAllAssets();
     const cleanedDirs = new Set<string>();
+    const quarantineRoot = path.join(this.mediaRoot, 'quarantine');
+
+    const clearBrokenPointer = async (pointerPath: string, asset: MediaAssetRecord) => {
+      if (!fsSync.existsSync(pointerPath)) return;
+      try {
+        const ptr = JSON.parse(fsSync.readFileSync(pointerPath, 'utf8'));
+        if (!ptr || ptr.assetId === asset.id || ptr.relativePath === asset.relativePath) {
+          await fs.rm(pointerPath, { force: true });
+        }
+      } catch {
+        await fs.rm(pointerPath, { force: true });
+      }
+    };
+
     for (const asset of allAssets) {
       const variantRoot = this.getVariantRoot(asset.songId, asset.variant);
       if (!cleanedDirs.has(variantRoot) && fsSync.existsSync(variantRoot)) {
@@ -264,19 +280,28 @@ export class MediaAssetStorage {
 
       if (asset.state === 'active') {
         const fullPath = path.resolve(this.mediaRoot, asset.relativePath);
+        const pointerPath = this.getPointerPath(asset.songId, asset.variant);
         if (!fsSync.existsSync(fullPath)) {
           await this.repo.markAssetFailed(asset.id);
           markedFailedAssets++;
+          await clearBrokenPointer(pointerPath, asset);
           continue;
         }
         const check = await computeFileDigestAndSize(fullPath);
         if (check.sha256 !== asset.sha256 || check.byteSize !== asset.byteSize) {
           await this.repo.markAssetFailed(asset.id);
           markedFailedAssets++;
+          corruptedAssets++;
+          await fs.mkdir(quarantineRoot, { recursive: true });
+          const quarantinePath = path.join(quarantineRoot, `${asset.id}-${path.basename(fullPath)}`);
+          await fs.rename(fullPath, quarantinePath).catch(async () => {
+            await fs.copyFile(fullPath, quarantinePath).catch(() => {});
+            await fs.rm(fullPath, { force: true }).catch(() => {});
+          });
+          await clearBrokenPointer(pointerPath, asset);
           continue;
         }
 
-        const pointerPath = this.getPointerPath(asset.songId, asset.variant);
         let pointerNeedsRepair = !fsSync.existsSync(pointerPath);
         if (!pointerNeedsRepair) {
           try {
@@ -314,6 +339,6 @@ export class MediaAssetStorage {
       }
     }
 
-    return { removedStagingEntries, repairedPointers, markedFailedAssets };
+    return { removedStagingEntries, repairedPointers, markedFailedAssets, corruptedAssets };
   }
 }

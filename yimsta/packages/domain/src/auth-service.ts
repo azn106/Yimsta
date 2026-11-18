@@ -177,7 +177,7 @@ export class AuthService {
     };
   }
 
-  issueUserToken(user: UserRecord): string {
+  issueUserToken(user: Pick<UserRecord, 'id' | 'username' | 'role'>): string {
     const now = Math.floor(Date.now() / 1000);
     const claims: UserJwtClaims = {
       sub: user.id,
@@ -189,6 +189,10 @@ export class AuthService {
       exp: now + this.jwtTtlSeconds,
     };
     return signHs256Jwt(claims, this.jwtSecret);
+  }
+
+  signUserToken(user: Pick<UserRecord, 'id' | 'username' | 'role'>): string {
+    return this.issueUserToken(user);
   }
 
   verifyUserToken(token: string): UserJwtClaims {
@@ -251,7 +255,8 @@ export class AuthService {
     controllerId?: string;
     ttlSeconds?: number;
   }): { ticket: string; expiresAt: string; ttlSeconds: number; claims: MediaTicketClaims } {
-    const ttlSeconds = Math.max(10, Math.min(300, params.ttlSeconds ?? this.mediaTicketTtlSeconds));
+    const rawTtl = params.ttlSeconds ?? this.mediaTicketTtlSeconds;
+    const ttlSeconds = rawTtl <= 0 ? rawTtl : Math.max(10, Math.min(300, rawTtl));
     const now = Math.floor(Date.now() / 1000);
     const claims: MediaTicketClaims = {
       sub: params.sub,

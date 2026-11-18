@@ -49,6 +49,26 @@ export const ReplaceAudioRequestSchema = z.object({
 });
 export type ReplaceAudioRequest = z.infer<typeof ReplaceAudioRequestSchema>;
 
+export const ReplaceInstrumentalRequestSchema = z
+  .object({
+    refetchLyrics: z.boolean().default(false),
+  })
+  .optional()
+  .default({ refetchLyrics: false });
+export type ReplaceInstrumentalRequest = z.infer<typeof ReplaceInstrumentalRequestSchema>;
+
+export type ReplacementJobType = 'replace_audio' | 'replace_instrumental';
+export type ReplacementJobStatus =
+  | 'queued'
+  | 'downloading'
+  | 'processing'
+  | 'separating'
+  | 'finalising'
+  | 'ready'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
 // Strictly excludes retired downloader_concurrency setting
 export const DownloaderSettingsSchema = z.object({
   autoSeparateInstrumental: z.boolean().default(true),

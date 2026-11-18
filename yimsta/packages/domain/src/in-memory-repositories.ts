@@ -1,4 +1,9 @@
-import type { OutboxEventEnvelope, UserRole } from '@yimsta/contracts';
+import {
+  DownloaderSettingsSchema,
+  type LyricProviderId,
+  type OutboxEventEnvelope,
+  type UserRole,
+} from '@yimsta/contracts';
 import type {
   AlbumRecord,
   ArtistRecord,
@@ -15,13 +20,19 @@ import type {
   RoomStateRecord,
   SessionRecord,
   SongRecord,
+  SongVerifiedSourceRecord,
   UserRecord,
 } from '@yimsta/db';
 import type { UserRepositoryPort } from './auth-service.js';
 import type { MediaAssetRepositoryPort } from './media-storage.js';
 import type { SessionRepositoryPort } from './session-coordinator.js';
 import type { CatalogRepositoryPort } from './catalog-service.js';
-import type { PipelineRepositoryPort } from './pipeline-service.js';
+import {
+  ACTIVE_REPLACEMENT_STATUSES,
+  DEFAULT_RUNTIME_PIPELINE_SETTINGS,
+  type PipelineRepositoryPort,
+  type RuntimePipelineSettings,
+} from './pipeline-service.js';
 
 export class InMemoryUserRepository implements UserRepositoryPort {
   constructor(private readonly store: InMemoryYimstaStore) {}
@@ -823,9 +834,24 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
     });
   }
 
+  async listQueuedDownloadTracks(): Promise<DownloadTrackJobRecord[]> {
+    const cancelledJobIds = new Set(
+      this.store.data.downloadJobs.filter((j) => j.status === 'cancelled').map((j) => j.id),
+    );
+    return this.store.data.downloadTrackJobs
+      .filter((t) => t.status === 'queued' && !cancelledJobIds.has(t.downloadJobId))
+      .map((t) => structuredClone(t));
+  }
+
   async createReplacementJob(job: ReplacementJobRecord): Promise<ReplacementJobRecord> {
-    this.store.data.replacementJobs.push(structuredClone(job));
-    return job;
+    const normalized: ReplacementJobRecord = {
+      ...structuredClone(job),
+      type: job.type ?? 'replace_audio',
+      progress: job.progress ?? 0,
+      message: job.message ?? null,
+    };
+    this.store.data.replacementJobs.push(normalized);
+    return structuredClone(normalized);
   }
 
   async listReplacementJobs(songId?: number): Promise<ReplacementJobRecord[]> {
@@ -833,6 +859,114 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
       songId !== undefined
         ? this.store.data.replacementJobs.filter((r) => r.songId === songId)
         : this.store.data.replacementJobs;
-    return [...list];
+    return [...list]
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .map((r) => structuredClone(r));
+  }
+
+  async findReplacementJob(jobId: string): Promise<ReplacementJobRecord | null> {
+    const found = this.store.data.replacementJobs.find((r) => r.id === jobId);
+    return found ? structuredClone(found) : null;
+  }
+
+  async findActiveReplacementBySong(songId: number): Promise<ReplacementJobRecord | null> {
+    const found = this.store.data.replacementJobs.find(
+      (r) => r.songId === songId && ACTIVE_REPLACEMENT_STATUSES.has(r.status),
+    );
+    return found ? structuredClone(found) : null;
+  }
+
+  async listInterruptedReplacementJobs(): Promise<ReplacementJobRecord[]> {
+    return this.store.data.replacementJobs
+      .filter(
+        (r) =>
+          r.status === 'downloading' ||
+          r.status === 'processing' ||
+          r.status === 'separating' ||
+          r.status === 'finalising',
+      )
+      .map((r) => structuredClone(r));
+  }
+
+  async listQueuedReplacementJobs(): Promise<ReplacementJobRecord[]> {
+    return this.store.data.replacementJobs
+      .filter((r) => r.status === 'queued')
+      .map((r) => structuredClone(r));
+  }
+
+  async updateReplacementJob(
+    jobId: string,
+    patch: {
+      status?: ReplacementJobRecord['status'];
+      progress?: number;
+      message?: string | null;
+      error?: string | null;
+    },
+  ): Promise<ReplacementJobRecord | null> {
+    const job = this.store.data.replacementJobs.find((r) => r.id === jobId);
+    if (!job) return null;
+    if (patch.status !== undefined) job.status = patch.status;
+    if (patch.progress !== undefined) job.progress = patch.progress;
+    if (patch.message !== undefined) job.message = patch.message;
+    if (patch.error !== undefined) job.error = patch.error;
+    job.updatedAt = new Date();
+    return structuredClone(job);
+  }
+
+  async cancelReplacementJob(jobId: string): Promise<boolean> {
+    const job = this.store.data.replacementJobs.find((r) => r.id === jobId);
+    if (!job) return false;
+    if (job.status === 'ready' || job.status === 'completed' || job.status === 'failed') {
+      return false;
+    }
+    job.status = 'cancelled';
+    job.message = 'Cancelled by user';
+    job.updatedAt = new Date();
+    return true;
+  }
+
+  async upsertSongVerifiedSource(params: {
+    songId: number;
+    youtubeUrl: string;
+    videoId?: string | null;
+    sourceTitle?: string | null;
+    sourceArtist?: string | null;
+  }): Promise<SongVerifiedSourceRecord> {
+    const rec: SongVerifiedSourceRecord = {
+      songId: params.songId,
+      youtubeUrl: params.youtubeUrl,
+      videoId: params.videoId ?? null,
+      sourceTitle: params.sourceTitle ?? null,
+      sourceArtist: params.sourceArtist ?? null,
+      verifiedAt: new Date(),
+    };
+    this.store.data.songVerifiedSources.set(params.songId, rec);
+    return structuredClone(rec);
+  }
+
+  async getSongVerifiedSource(songId: number): Promise<SongVerifiedSourceRecord | null> {
+    const found = this.store.data.songVerifiedSources.get(songId);
+    return found ? structuredClone(found) : null;
+  }
+
+  async getRuntimePipelineSettings(): Promise<RuntimePipelineSettings> {
+    const rawDl = this.store.data.settings.get('downloader');
+    const dlParsed = DownloaderSettingsSchema.safeParse(rawDl ?? {});
+    const rawLyr = this.store.data.settings.get('lyricProviders') as
+      | { providers?: LyricProviderId[]; leadInMs?: number }
+      | undefined;
+
+    return {
+      downloader: dlParsed.success ? dlParsed.data : { ...DEFAULT_RUNTIME_PIPELINE_SETTINGS.downloader },
+      lyricProviders: {
+        providers: rawLyr?.providers?.length
+          ? rawLyr.providers
+          : [...DEFAULT_RUNTIME_PIPELINE_SETTINGS.lyricProviders.providers],
+        leadInMs:
+          typeof rawLyr?.leadInMs === 'number'
+            ? rawLyr.leadInMs
+            : DEFAULT_RUNTIME_PIPELINE_SETTINGS.lyricProviders.leadInMs,
+      },
+    };
   }
 }

@@ -208,8 +208,11 @@ export class SessionCoordinatorService {
 
   async assertValidGuestController(sessionId: string, controllerId: string): Promise<RoomControllerRecord> {
     const ctrl = await this.repo.findRoomController(sessionId, controllerId);
-    if (!ctrl || ctrl.revoked) {
-      throw new DomainAuthError(401, 'GUEST_REVOKED', 'Guest session controller has left or been revoked');
+    if (!ctrl) {
+      throw new DomainAuthError(401, 'GUEST_NOT_FOUND', 'Guest session controller is not registered');
+    }
+    if (ctrl.revoked) {
+      throw new DomainAuthError(403, 'GUEST_REVOKED', 'Guest session controller has left or been revoked');
     }
     return ctrl;
   }

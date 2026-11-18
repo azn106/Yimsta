@@ -184,13 +184,34 @@ export interface DownloadTrackJobRecord {
 export interface ReplacementJobRecord {
   id: string;
   songId: number;
-  youtubeUrl: string;
+  type: 'replace_audio' | 'replace_instrumental';
+  youtubeUrl: string | null;
   reSeparateInstrumental: boolean;
   refetchLyrics: boolean;
-  status: 'queued' | 'downloading' | 'processing' | 'ready' | 'failed';
+  status:
+    | 'queued'
+    | 'downloading'
+    | 'processing'
+    | 'separating'
+    | 'finalising'
+    | 'ready'
+    | 'completed'
+    | 'failed'
+    | 'cancelled';
+  progress: number;
+  message: string | null;
   error: string | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface SongVerifiedSourceRecord {
+  songId: number;
+  youtubeUrl: string;
+  videoId: string | null;
+  sourceTitle: string | null;
+  sourceArtist: string | null;
+  verifiedAt: Date;
 }
 
 export interface MediaAssetRecord {
@@ -226,7 +247,7 @@ interface SnapshotData {
   downloadJobs: DownloadJobRecord[];
   downloadTrackJobs: DownloadTrackJobRecord[];
   replacementJobs: ReplacementJobRecord[];
-  songVerifiedSources: Map<number, string>;
+  songVerifiedSources: Map<number, SongVerifiedSourceRecord>;
   mediaAssets: MediaAssetRecord[];
   outboxEvents: StoredOutboxEvent[];
   processedEvents: Map<string, { consumerName: string; eventId: string; aggregateVersion: number }>;

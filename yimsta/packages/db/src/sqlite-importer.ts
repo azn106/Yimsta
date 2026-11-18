@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { loadConfig } from '@yimsta/config';
+import { assertPreviewModeSafety, loadConfig } from '@yimsta/config';
 import { createPgDbHandle } from './pg-client.js';
 
 export interface SqliteImportOptions {
@@ -151,6 +151,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const sqlitePath = process.argv[2] || '../data/yimly.db';
   const dryRun = process.argv.includes('--dry-run');
   const config = loadConfig();
+  assertPreviewModeSafety(config);
   importLegacySqliteToPostgres({
     sqlitePath,
     databaseUrl: config.databaseUrl,

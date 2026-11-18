@@ -16,6 +16,7 @@ import type { Request } from 'express';
 import {
   CreateDownloadJobSchema,
   ReplaceAudioRequestSchema,
+  ReplaceInstrumentalRequestSchema,
   ResolveQuerySchema,
 } from '@yimsta/contracts';
 import { extractGuestToken, requireAdmin, requireUser, tryOptionalUser } from '../runtime/auth-guards.js';
@@ -57,7 +58,33 @@ export class PipelineController {
   @Get('downloader/jobs')
   async listJobs(@Req() req: Request) {
     await requireUser(this.ctx, req);
-    return { jobs: await this.ctx.pipelineRepo.listDownloadJobs() };
+    const entries = await this.ctx.pipelineRepo.listDownloadJobs();
+    const jobs = entries.map((entry) => {
+      const done = entry.job.completedTracks + entry.job.failedTracks;
+      const total = entry.job.totalTracks;
+      const mappedStatus =
+        entry.job.status === 'ready' ? 'completed' : entry.job.status;
+      const progress =
+        total > 0
+          ? Math.min(100, Math.round((done / total) * 100))
+          : mappedStatus === 'completed'
+            ? 100
+            : 0;
+      return {
+        id: entry.job.id,
+        query: entry.job.sourceUrlOrQuery,
+        status: mappedStatus,
+        progress,
+        errorMessage: entry.job.error,
+        createdAt:
+          entry.job.createdAt instanceof Date
+            ? entry.job.createdAt.toISOString()
+            : String(entry.job.createdAt),
+        job: entry.job,
+        tracks: entry.tracks,
+      };
+    });
+    return { jobs };
   }
 
   @Post('downloader/jobs')
@@ -96,9 +123,53 @@ export class PipelineController {
     return { job };
   }
 
+  @Post('songs/:id/replace-instrumental')
+  async replaceInstrumental(
+    @Req() req: Request,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: unknown,
+  ) {
+    await requireAdmin(this.ctx, req);
+    const song = await this.ctx.catalogRepo.findSongById(id);
+    if (!song) throw new NotFoundException(`Song ${id} not found`);
+    const input = ReplaceInstrumentalRequestSchema.parse(body ?? {});
+    const job = await this.ctx.pipelineService.scheduleInstrumentalReplacement(id, input);
+    return { job };
+  }
+
   @Get('songs/:id/replacement-jobs')
   async listReplacementJobs(@Req() req: Request, @Param('id', ParseIntPipe) id: number) {
     await requireAdmin(this.ctx, req);
     return { jobs: await this.ctx.pipelineRepo.listReplacementJobs(id) };
+  }
+
+  @Get('replacement-jobs/:jobId')
+  async getReplacementJob(@Req() req: Request, @Param('jobId') jobId: string) {
+    await requireAdmin(this.ctx, req);
+    const job = await this.ctx.pipelineRepo.findReplacementJob(jobId);
+    if (!job) throw new NotFoundException(`Replacement job ${jobId} not found`);
+    return { job };
+  }
+
+  @Delete('songs/:id/replacement-jobs/:jobId')
+  async cancelSongReplacementJob(
+    @Req() req: Request,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('jobId') jobId: string,
+  ) {
+    await requireAdmin(this.ctx, req);
+    const ok = await this.ctx.pipelineService.cancelReplacement(jobId, id);
+    if (!ok) {
+      throw new NotFoundException(`Active replacement job ${jobId} for song ${id} not found`);
+    }
+    return { ok: true };
+  }
+
+  @Delete('replacement-jobs/:jobId')
+  async cancelReplacementJob(@Req() req: Request, @Param('jobId') jobId: string) {
+    await requireAdmin(this.ctx, req);
+    const ok = await this.ctx.pipelineService.cancelReplacement(jobId);
+    if (!ok) throw new NotFoundException(`Active replacement job ${jobId} not found`);
+    return { ok: true };
   }
 }

@@ -1,20 +1,85 @@
-import { Worker } from 'bullmq';
+import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import { assertPreviewModeSafety, createLogger, loadConfig } from '@yimsta/config';
 import { createPgDbHandle } from '@yimsta/db';
 import {
   CatalogService,
+  KugouProviderAdapter,
   LrcLibProviderAdapter,
   LyricsService,
   MediaAssetStorage,
+  MusixmatchProviderAdapter,
+  NetEaseProviderAdapter,
   PgCatalogRepository,
   PgMediaAssetRepository,
   PgPipelineRepository,
+  QQMusicProviderAdapter,
 } from '@yimsta/domain';
 import { AudioEngineClient } from './audio-engine-client.js';
 import { TrackPipelineProcessor, YtDlpTrackExecutor } from './download-processor.js';
 import { withGlobalGpuLock } from './gpu-lock.js';
 import { LibraryWatcher } from './library-watcher.js';
+
+export async function dispatchDownloadWorkerJob(
+  processor: Pick<
+    TrackPipelineProcessor,
+    'processTrackJob' | 'processReplaceAudioJob' | 'processReplaceInstrumentalJob'
+  >,
+  job: { name: string; data: Record<string, unknown> },
+): Promise<void> {
+  if (job.name === 'replace-audio') {
+    await processor.processReplaceAudioJob(String(job.data.replacementJobId));
+    return;
+  }
+  if (job.name === 'replace-instrumental') {
+    await processor.processReplaceInstrumentalJob(String(job.data.replacementJobId));
+    return;
+  }
+  if (job.name === 'process-track' || job.data.trackJobId) {
+    await processor.processTrackJob(String(job.data.trackJobId));
+    return;
+  }
+  throw new Error(`Unsupported download queue job type: ${job.name}`);
+}
+
+export async function reEnqueueQueuedJobs(params: {
+  pipelineRepo: Pick<PgPipelineRepository, 'listQueuedDownloadTracks' | 'listQueuedReplacementJobs'>;
+  downloadQueue: Pick<Queue, 'getJob' | 'add'>;
+  logger?: { info: (obj: unknown, msg: string) => void };
+}): Promise<{ reEnqueuedTracks: number; reEnqueuedReplacements: number }> {
+  let reEnqueuedTracks = 0;
+  let reEnqueuedReplacements = 0;
+
+  const queuedTracks = await params.pipelineRepo.listQueuedDownloadTracks();
+  for (const track of queuedTracks) {
+    const existing = await params.downloadQueue.getJob(track.id);
+    if (!existing) {
+      await params.downloadQueue.add('process-track', { trackJobId: track.id }, { jobId: track.id });
+      reEnqueuedTracks++;
+    }
+  }
+
+  const queuedReplacements = await params.pipelineRepo.listQueuedReplacementJobs();
+  for (const rep of queuedReplacements) {
+    const existing = await params.downloadQueue.getJob(rep.id);
+    if (!existing) {
+      const jobName =
+        rep.type === 'replace_instrumental' ? 'replace-instrumental' : 'replace-audio';
+      await params.downloadQueue.add(
+        jobName,
+        { replacementJobId: rep.id },
+        { jobId: rep.id },
+      );
+      reEnqueuedReplacements++;
+    }
+  }
+
+  params.logger?.info(
+    { reEnqueuedTracks, reEnqueuedReplacements },
+    'Startup queued job recovery complete',
+  );
+  return { reEnqueuedTracks, reEnqueuedReplacements };
+}
 
 async function bootstrap(): Promise<void> {
   const config = loadConfig();
@@ -35,12 +100,17 @@ async function bootstrap(): Promise<void> {
     mediaRepo,
   );
 
-  // Reconcile any interrupted media promotions cleanly at worker startup
   const recon = await mediaStorage.reconcileOnStartup();
   logger.info({ recon }, 'Media storage startup reconciliation complete');
 
   const lyricsService = new LyricsService(
-    [new LrcLibProviderAdapter()],
+    [
+      new NetEaseProviderAdapter(),
+      new QQMusicProviderAdapter(),
+      new KugouProviderAdapter(),
+      new MusixmatchProviderAdapter(config.storage.musixmatchTokenPath),
+      new LrcLibProviderAdapter(),
+    ],
     config.storage.musixmatchTokenPath,
   );
   const audioEngine = new AudioEngineClient(config.audioEngineUrl, config.audioEngineTimeoutMs);
@@ -55,10 +125,11 @@ async function bootstrap(): Promise<void> {
     mediaStorage,
     lyricsService,
     audioEngine,
-    executor: new YtDlpTrackExecutor(config.storage.ytdlpBinPath),
+    executor: new YtDlpTrackExecutor(config.storage.ytdlpBinPath, config.previewMode),
     downloadsDir: config.storage.downloadsDir,
     defaultLibraryId,
     logger,
+    previewMode: config.previewMode,
     notifyOutbox: async (channel, eventId) => {
       await redis.publish(channel, eventId);
     },
@@ -66,15 +137,21 @@ async function bootstrap(): Promise<void> {
   });
 
   const startupJobRecon = await trackProcessor.reconcileInterruptedJobsOnStartup();
-  logger.info({ startupJobRecon }, 'Interrupted download job reconciliation complete');
+  logger.info({ startupJobRecon }, 'Interrupted download/replacement job reconciliation complete');
 
-  // Strict BullMQ workers — separation worker always runs with concurrency: 1
+  const downloadQueue = new Queue('yimsta-download', { connection: redis });
+  await reEnqueueQueuedJobs({ pipelineRepo, downloadQueue, logger });
+
+  // Strict BullMQ workers — sequential download/replacement processing (concurrency: 1)
   const downloadWorker = new Worker(
     'yimsta-download',
     async (job) => {
-      await trackProcessor.processTrackJob(String(job.data.trackJobId));
+      await dispatchDownloadWorkerJob(trackProcessor, {
+        name: job.name,
+        data: (job.data ?? {}) as Record<string, unknown>,
+      });
     },
-    { connection: redis, concurrency: 2 },
+    { connection: redis, concurrency: 1 },
   );
 
   const separationWorker = new Worker(
@@ -112,6 +189,7 @@ async function bootstrap(): Promise<void> {
     await downloadWorker.close();
     await separationWorker.close();
     await scanWorker.close();
+    await downloadQueue.close();
     await redis.quit();
     await dbHandle.close();
     process.exit(0);
@@ -121,7 +199,15 @@ async function bootstrap(): Promise<void> {
   process.on('SIGTERM', shutdown);
 }
 
-bootstrap().catch((err) => {
-  console.error('Worker bootstrap failed:', err);
-  process.exit(1);
-});
+const isEntrypoint =
+  typeof process !== 'undefined' &&
+  Array.isArray(process.argv) &&
+  Boolean(process.argv[1]) &&
+  import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/'));
+
+if (isEntrypoint) {
+  bootstrap().catch((err) => {
+    console.error('Worker bootstrap failed:', err);
+    process.exit(1);
+  });
+}

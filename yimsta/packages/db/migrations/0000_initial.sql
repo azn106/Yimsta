@@ -218,21 +218,34 @@ CREATE INDEX IF NOT EXISTS download_track_jobs_job_idx ON download_track_jobs(do
 CREATE TABLE IF NOT EXISTS replacement_jobs (
   id TEXT PRIMARY KEY,
   song_id INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
-  youtube_url TEXT NOT NULL,
+  type TEXT NOT NULL DEFAULT 'replace_audio',
+  youtube_url TEXT,
   re_separate_instrumental BOOLEAN NOT NULL DEFAULT TRUE,
   refetch_lyrics BOOLEAN NOT NULL DEFAULT FALSE,
   status TEXT NOT NULL DEFAULT 'queued',
+  progress INTEGER NOT NULL DEFAULT 0,
+  message TEXT,
   error TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE replacement_jobs ADD COLUMN IF NOT EXISTS type TEXT NOT NULL DEFAULT 'replace_audio';
+ALTER TABLE replacement_jobs ALTER COLUMN youtube_url DROP NOT NULL;
+ALTER TABLE replacement_jobs ADD COLUMN IF NOT EXISTS progress INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE replacement_jobs ADD COLUMN IF NOT EXISTS message TEXT;
 
 CREATE TABLE IF NOT EXISTS song_verified_sources (
   id SERIAL PRIMARY KEY,
   song_id INTEGER NOT NULL UNIQUE REFERENCES songs(id) ON DELETE CASCADE,
   youtube_url TEXT NOT NULL,
+  video_id TEXT,
+  source_title TEXT,
+  source_artist TEXT,
   verified_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE song_verified_sources ADD COLUMN IF NOT EXISTS video_id TEXT;
+ALTER TABLE song_verified_sources ADD COLUMN IF NOT EXISTS source_title TEXT;
+ALTER TABLE song_verified_sources ADD COLUMN IF NOT EXISTS source_artist TEXT;
 
 CREATE TABLE IF NOT EXISTS media_assets (
   id TEXT PRIMARY KEY,

@@ -1,4 +1,9 @@
-import type { OutboxEventEnvelope, UserRole } from '@yimsta/contracts';
+import {
+  DownloaderSettingsSchema,
+  type LyricProviderId,
+  type OutboxEventEnvelope,
+  type UserRole,
+} from '@yimsta/contracts';
 import type {
   AlbumRecord,
   ArtistRecord,
@@ -15,6 +20,7 @@ import type {
   RoomStateRecord,
   SessionRecord,
   SongRecord,
+  SongVerifiedSourceRecord,
   UserRecord,
 } from '@yimsta/db';
 import { PgOutboxStore } from '@yimsta/db';
@@ -22,7 +28,11 @@ import type { UserRepositoryPort } from './auth-service.js';
 import type { MediaAssetRepositoryPort } from './media-storage.js';
 import { SessionDomainError, type SessionRepositoryPort } from './session-coordinator.js';
 import type { CatalogRepositoryPort } from './catalog-service.js';
-import type { PipelineRepositoryPort } from './pipeline-service.js';
+import {
+  DEFAULT_RUNTIME_PIPELINE_SETTINGS,
+  type PipelineRepositoryPort,
+  type RuntimePipelineSettings,
+} from './pipeline-service.js';
 
 export class PgUserRepository implements UserRepositoryPort {
   constructor(private readonly db: DbHandle) {}
@@ -1224,20 +1234,36 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
     });
   }
 
+  async listQueuedDownloadTracks(): Promise<DownloadTrackJobRecord[]> {
+    const res = await this.db.query(
+      `SELECT t.*
+       FROM download_track_jobs t
+       JOIN download_jobs j ON j.id = t.download_job_id
+       WHERE t.status = 'queued' AND j.status <> 'cancelled'
+       ORDER BY t.created_at ASC`,
+    );
+    return res.rows.map((r) => this.mapTrack(r));
+  }
+
   async createReplacementJob(job: ReplacementJobRecord): Promise<ReplacementJobRecord> {
-    await this.db.query(
-      `INSERT INTO replacement_jobs (id, song_id, youtube_url, re_separate_instrumental, refetch_lyrics, status)
-       VALUES ($1,$2,$3,$4,$5,$6)`,
+    const res = await this.db.query(
+      `INSERT INTO replacement_jobs (id, song_id, type, youtube_url, re_separate_instrumental, refetch_lyrics, status, progress, message, error)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+       RETURNING *`,
       [
         job.id,
         job.songId,
-        job.youtubeUrl,
+        job.type ?? 'replace_audio',
+        job.youtubeUrl ?? null,
         job.reSeparateInstrumental,
         job.refetchLyrics,
         job.status,
+        job.progress ?? 0,
+        job.message ?? null,
+        job.error ?? null,
       ],
     );
-    return job;
+    return this.mapReplacementJob(res.rows[0]);
   }
 
   async listReplacementJobs(songId?: number): Promise<ReplacementJobRecord[]> {
@@ -1248,17 +1274,181 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
             [songId],
           )
         : await this.db.query('SELECT * FROM replacement_jobs ORDER BY created_at DESC');
-    return res.rows.map((r) => ({
-      id: r.id,
+    return res.rows.map((r) => this.mapReplacementJob(r));
+  }
+
+  async findReplacementJob(jobId: string): Promise<ReplacementJobRecord | null> {
+    const res = await this.db.query('SELECT * FROM replacement_jobs WHERE id = $1 LIMIT 1', [
+      jobId,
+    ]);
+    return res.rows[0] ? this.mapReplacementJob(res.rows[0]) : null;
+  }
+
+  async findActiveReplacementBySong(songId: number): Promise<ReplacementJobRecord | null> {
+    const res = await this.db.query(
+      `SELECT * FROM replacement_jobs
+       WHERE song_id = $1 AND status IN ('queued','downloading','processing','separating','finalising')
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [songId],
+    );
+    return res.rows[0] ? this.mapReplacementJob(res.rows[0]) : null;
+  }
+
+  async listInterruptedReplacementJobs(): Promise<ReplacementJobRecord[]> {
+    const res = await this.db.query(
+      `SELECT * FROM replacement_jobs
+       WHERE status IN ('downloading','processing','separating','finalising')
+       ORDER BY created_at ASC`,
+    );
+    return res.rows.map((r) => this.mapReplacementJob(r));
+  }
+
+  async listQueuedReplacementJobs(): Promise<ReplacementJobRecord[]> {
+    const res = await this.db.query(
+      `SELECT * FROM replacement_jobs WHERE status = 'queued' ORDER BY created_at ASC`,
+    );
+    return res.rows.map((r) => this.mapReplacementJob(r));
+  }
+
+  async updateReplacementJob(
+    jobId: string,
+    patch: {
+      status?: ReplacementJobRecord['status'];
+      progress?: number;
+      message?: string | null;
+      error?: string | null;
+    },
+  ): Promise<ReplacementJobRecord | null> {
+    const res = await this.db.query(
+      `UPDATE replacement_jobs
+       SET status = COALESCE($2, status),
+           progress = COALESCE($3, progress),
+           message = CASE WHEN $4::boolean THEN $5 ELSE message END,
+           error = CASE WHEN $6::boolean THEN $7 ELSE error END,
+           updated_at = NOW()
+       WHERE id = $1
+       RETURNING *`,
+      [
+        jobId,
+        patch.status ?? null,
+        patch.progress ?? null,
+        patch.message !== undefined,
+        patch.message ?? null,
+        patch.error !== undefined,
+        patch.error ?? null,
+      ],
+    );
+    return res.rows[0] ? this.mapReplacementJob(res.rows[0]) : null;
+  }
+
+  async cancelReplacementJob(jobId: string): Promise<boolean> {
+    const res = await this.db.query(
+      `UPDATE replacement_jobs
+       SET status = 'cancelled', message = 'Cancelled by user', updated_at = NOW()
+       WHERE id = $1 AND status IN ('queued','downloading','processing','separating','finalising')`,
+      [jobId],
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async upsertSongVerifiedSource(params: {
+    songId: number;
+    youtubeUrl: string;
+    videoId?: string | null;
+    sourceTitle?: string | null;
+    sourceArtist?: string | null;
+  }): Promise<SongVerifiedSourceRecord> {
+    const res = await this.db.query(
+      `INSERT INTO song_verified_sources (song_id, youtube_url, video_id, source_title, source_artist, verified_at)
+       VALUES ($1,$2,$3,$4,$5,NOW())
+       ON CONFLICT (song_id) DO UPDATE SET
+         youtube_url = EXCLUDED.youtube_url,
+         video_id = EXCLUDED.video_id,
+         source_title = EXCLUDED.source_title,
+         source_artist = EXCLUDED.source_artist,
+         verified_at = NOW()
+       RETURNING *`,
+      [
+        params.songId,
+        params.youtubeUrl,
+        params.videoId ?? null,
+        params.sourceTitle ?? null,
+        params.sourceArtist ?? null,
+      ],
+    );
+    const r = res.rows[0];
+    return {
       songId: r.song_id,
       youtubeUrl: r.youtube_url,
-      reSeparateInstrumental: r.re_separate_instrumental,
-      refetchLyrics: r.refetch_lyrics,
+      videoId: r.video_id ?? null,
+      sourceTitle: r.source_title ?? null,
+      sourceArtist: r.source_artist ?? null,
+      verifiedAt: new Date(r.verified_at),
+    };
+  }
+
+  async getSongVerifiedSource(songId: number): Promise<SongVerifiedSourceRecord | null> {
+    const res = await this.db.query(
+      'SELECT * FROM song_verified_sources WHERE song_id = $1 LIMIT 1',
+      [songId],
+    );
+    const r = res.rows[0];
+    if (!r) return null;
+    return {
+      songId: r.song_id,
+      youtubeUrl: r.youtube_url,
+      videoId: r.video_id ?? null,
+      sourceTitle: r.source_title ?? null,
+      sourceArtist: r.source_artist ?? null,
+      verifiedAt: new Date(r.verified_at),
+    };
+  }
+
+  async getRuntimePipelineSettings(): Promise<RuntimePipelineSettings> {
+    const res = await this.db.query(
+      `SELECT key, value FROM settings WHERE key IN ('downloader', 'lyricProviders')`,
+    );
+    const map = new Map<string, unknown>();
+    for (const r of res.rows) {
+      map.set(r.key, typeof r.value === 'string' ? JSON.parse(r.value) : r.value);
+    }
+    const dlParsed = DownloaderSettingsSchema.safeParse(map.get('downloader') ?? {});
+    const rawLyr = map.get('lyricProviders') as
+      | { providers?: LyricProviderId[]; leadInMs?: number }
+      | undefined;
+
+    return {
+      downloader: dlParsed.success
+        ? dlParsed.data
+        : { ...DEFAULT_RUNTIME_PIPELINE_SETTINGS.downloader },
+      lyricProviders: {
+        providers: rawLyr?.providers?.length
+          ? rawLyr.providers
+          : [...DEFAULT_RUNTIME_PIPELINE_SETTINGS.lyricProviders.providers],
+        leadInMs:
+          typeof rawLyr?.leadInMs === 'number'
+            ? rawLyr.leadInMs
+            : DEFAULT_RUNTIME_PIPELINE_SETTINGS.lyricProviders.leadInMs,
+      },
+    };
+  }
+
+  private mapReplacementJob(r: any): ReplacementJobRecord {
+    return {
+      id: r.id,
+      songId: r.song_id,
+      type: r.type || 'replace_audio',
+      youtubeUrl: r.youtube_url ?? null,
+      reSeparateInstrumental: Boolean(r.re_separate_instrumental),
+      refetchLyrics: Boolean(r.refetch_lyrics),
       status: r.status,
-      error: r.error,
+      progress: typeof r.progress === 'number' ? r.progress : 0,
+      message: r.message ?? null,
+      error: r.error ?? null,
       createdAt: new Date(r.created_at),
       updatedAt: new Date(r.updated_at),
-    }));
+    };
   }
 
   private mapJob(r: any): DownloadJobRecord {

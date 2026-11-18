@@ -315,10 +315,13 @@ export const replacementJobs = pgTable('replacement_jobs', {
   songId: integer('song_id')
     .notNull()
     .references(() => songs.id, { onDelete: 'cascade' }),
-  youtubeUrl: text('youtube_url').notNull(),
+  type: text('type').notNull().default('replace_audio'),
+  youtubeUrl: text('youtube_url'),
   reSeparateInstrumental: boolean('re_separate_instrumental').notNull().default(true),
   refetchLyrics: boolean('refetch_lyrics').notNull().default(false),
   status: text('status').notNull().default('queued'),
+  progress: integer('progress').notNull().default(0),
+  message: text('message'),
   error: text('error'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -331,6 +334,9 @@ export const songVerifiedSources = pgTable('song_verified_sources', {
     .unique()
     .references(() => songs.id, { onDelete: 'cascade' }),
   youtubeUrl: text('youtube_url').notNull(),
+  videoId: text('video_id'),
+  sourceTitle: text('source_title'),
+  sourceArtist: text('source_artist'),
   verifiedAt: timestamp('verified_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
