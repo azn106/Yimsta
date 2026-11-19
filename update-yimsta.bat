@@ -45,6 +45,11 @@ if not errorlevel 1 (
   echo [ERROR] Replace the JWT_SECRET placeholder first.
   goto FAILED
 )
+findstr /i /c:"JWT_SECRET=change_this_to_a_long_random_secret_in_production" ".env" >nul
+if not errorlevel 1 (
+  echo [ERROR] The example JWT_SECRET is not safe for deployment.
+  goto FAILED
+)
 docker network inspect cloudflared_bridge >nul 2>&1
 if errorlevel 1 (
   echo [ERROR] External network cloudflared_bridge does not exist.
