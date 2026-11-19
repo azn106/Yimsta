@@ -339,72 +339,110 @@ export default function StageView({
         }}
       />
 
-      <header className="relative z-20 px-5 py-3.5 bg-[#0D0E17]/80 backdrop-blur-md border-b border-white/10 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="relative z-50 shrink-0 px-3 sm:px-4 lg:px-6 py-2.5 bg-[#0D0E17]/85 backdrop-blur-xl border-b border-white/10 flex items-center justify-between gap-3 shadow-lg shadow-black/20">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 overflow-hidden">
           <button
             type="button"
             onClick={onExit}
-            className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold flex items-center gap-1"
+            className="shrink-0 p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-300"
+            aria-label="Back to rooms"
+            title="Rooms"
           >
             <ChevronLeft className="w-4 h-4" />
-            <span>Rooms</span>
           </button>
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-[#F472B6] flex items-center justify-center text-white shadow-lg shadow-[#F472B6]/20">
-              <Mic className="w-5 h-5" />
+
+          <div className="flex items-center gap-2 min-w-0 shrink-0">
+            <div className="w-8 h-8 rounded-xl bg-[#F472B6] flex items-center justify-center text-white shadow-lg shadow-[#F472B6]/20">
+              <Mic className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <div className="font-black text-sm tracking-[0.18em] text-white">YIMSTA</div>
-              <div className="text-[11px] text-zinc-400 truncate max-w-[180px]">
+              <div className="font-black text-xs sm:text-sm tracking-[0.16em] text-white">YIMSTA</div>
+              <div className="text-[10px] text-zinc-400 truncate max-w-[130px]">
                 {state.session.name} · {isConnected ? 'Live' : 'Reconnecting'}
               </div>
             </div>
-            <span className="hidden sm:inline-flex px-2 py-1 rounded-lg bg-[#F472B6]/10 border border-[#F472B6]/25 text-[#F472B6] text-[10px] font-black uppercase tracking-wide">
-              TV Stage
-            </span>
           </div>
-        </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
           <button
             type="button"
-            onClick={() => setShowSearchModal(true)}
-            className="px-3.5 py-2 rounded-xl bg-[#F472B6] hover:bg-[#DB2777] text-white text-xs font-bold flex items-center gap-1.5"
+            onClick={() => setShowSearchModal((open) => !open)}
+            aria-expanded={showSearchModal}
+            className={`shrink-0 px-3 py-2 rounded-xl text-white font-bold text-xs flex items-center gap-1.5 border transition-colors ${
+              showSearchModal
+                ? 'bg-[#DB2777] border-[#F472B6] shadow-lg shadow-[#F472B6]/20'
+                : 'bg-[#F472B6]/90 hover:bg-[#DB2777] border-white/15'
+            }`}
           >
-            <Plus className="w-4 h-4" />
-            <span>Add Song</span>
+            {showSearchModal ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+            <span>{showSearchModal ? 'Close Catalog' : 'Add Song'}</span>
           </button>
 
-          <div className="relative">
+          <div className="relative shrink-0">
             <button
               type="button"
               onClick={() => setShowQrModal((open) => !open)}
               aria-expanded={showQrModal}
               aria-label="Show room join QR code"
-              className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[#12131D] border border-white/15 hover:border-[#F472B6]/50"
+              className="flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-white/5 border border-white/10 hover:border-[#F472B6]/50"
             >
               <QrCode className="w-4 h-4 text-[#F472B6]" />
-              <span className="font-mono font-black text-sm tracking-widest">{formattedCode}</span>
+              <span className="hidden sm:inline font-mono font-black text-xs tracking-widest">{formattedCode}</span>
             </button>
             {showQrModal && (
-              <div className="absolute right-0 top-full mt-2 z-50 w-64 rounded-2xl border border-white/15 bg-[#12131D] p-4 shadow-2xl shadow-black/50">
+              <div className="absolute left-0 top-full mt-2 z-[70] w-60 rounded-2xl border border-white/15 bg-[#12131D] p-3.5 shadow-2xl shadow-black/60">
                 <div className="flex items-center justify-between mb-3">
-                  <span className="text-xs font-black uppercase tracking-widest">Join this room</span>
-                  <button type="button" onClick={() => setShowQrModal(false)} className="p-1 text-zinc-400 hover:text-white" aria-label="Close QR code">
+                  <span className="text-[11px] font-black uppercase tracking-widest">Join this room</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowQrModal(false)}
+                    className="p-1 text-zinc-400 hover:text-white"
+                    aria-label="Close QR code"
+                  >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
-                {qrDataUrl && <img src={qrDataUrl} alt="Room QR Code" className="w-48 h-48 mx-auto rounded-xl" />}
-                <div className="mt-3 text-center font-mono font-black tracking-widest text-[#F472B6]">{formattedCode}</div>
+                {qrDataUrl && <img src={qrDataUrl} alt="Room QR Code" className="w-44 h-44 mx-auto rounded-xl" />}
+                <div className="mt-2.5 text-center font-mono font-black tracking-widest text-[#F472B6]">{formattedCode}</div>
                 <p className="mt-1 text-[10px] text-zinc-500 text-center break-all">{joinUrl}</p>
               </div>
             )}
           </div>
 
+          <div className="hidden md:flex items-center gap-2 overflow-x-auto py-1 scrollbar-none flex-1 min-w-0">
+            <span className="shrink-0 text-[9px] font-black uppercase tracking-widest text-zinc-500">Up next</span>
+            {upcomingQueue.length === 0 ? (
+              <span className="text-[11px] text-zinc-500 italic px-1">No upcoming songs</span>
+            ) : (
+              upcomingQueue.map((item, index) => {
+                const itemState = getQueueItemDisplayState(item);
+                return (
+                  <div
+                    key={item.id}
+                    className="shrink-0 min-w-[145px] max-w-[205px] px-3 py-1.5 rounded-xl bg-[#12131D]/80 border border-white/10 flex flex-col justify-center"
+                  >
+                    <div className="text-[11px] font-bold text-white truncate">{item.songTitle} · {item.artistName}</div>
+                    <div className="text-[10px] text-zinc-400 truncate">
+                      <span className="text-[#F472B6]">{item.userName || 'Host'}</span>
+                      <span> · {itemState}</span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <span className={`hidden sm:inline-flex items-center gap-1.5 text-[10px] font-semibold ${
+            isConnected ? 'text-emerald-400' : 'text-amber-400'
+          }`}>
+            <span className={`w-1.5 h-1.5 rounded-full ${isConnected ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+            {isConnected ? 'LIVE' : 'RECONNECTING'}
+          </span>
           <button
             type="button"
             onClick={() => onCloseRoom().catch((e) => setErrorToast(e.message))}
-            className="px-3 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-200 text-xs font-bold"
+            className="px-2.5 sm:px-3 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-200 text-[11px] sm:text-xs font-bold"
           >
             End Room
           </button>
@@ -420,69 +458,8 @@ export default function StageView({
         </div>
       )}
 
-      <section className="relative z-20 shrink-0 border-b border-white/10 bg-[#0D0E17]/75 backdrop-blur-md px-4 sm:px-6 py-3">
-        <div className="flex items-center justify-between gap-3 mb-2.5">
-          <div className="flex items-center gap-2 text-[11px] font-black uppercase tracking-[0.18em] text-zinc-300">
-            <ListMusic className="w-4 h-4 text-[#F472B6]" />
-            <span>Upcoming Songs</span>
-            <span className="text-zinc-500">({upcomingQueue.length})</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowSearchModal(true)}
-            className="shrink-0 px-3 py-1.5 rounded-lg bg-[#F472B6]/10 border border-[#F472B6]/25 text-[#F472B6] text-[11px] font-bold hover:bg-[#F472B6]/20"
-          >
-            <Plus className="w-3.5 h-3.5 inline mr-1" /> Add Song
-          </button>
-        </div>
-        {state.queue.length === 0 ? (
-          <div className="h-[62px] flex items-center justify-center rounded-xl border border-dashed border-white/10 text-xs text-zinc-500">
-            No songs queued yet. Add a song or scan the room QR code.
-          </div>
-        ) : (
-          <div className="flex gap-2.5 overflow-x-auto pb-1 snap-x snap-mandatory">
-            {state.queue.map((item, idx) => {
-              const st = getQueueItemDisplayState(item);
-              return (
-                <div
-                  key={item.id}
-                  className={`snap-start shrink-0 w-[230px] max-w-[78vw] min-w-0 p-2.5 rounded-xl border flex items-center gap-2.5 ${
-                    st === 'playing'
-                      ? 'bg-[#F472B6]/15 border-[#F472B6]/40'
-                      : 'bg-[#12131D] border-white/8'
-                  }`}
-                >
-                  <div className="w-7 h-7 rounded-lg bg-white/5 text-[11px] font-black flex items-center justify-center shrink-0">
-                    {st === 'playing' ? '♪' : idx + 1}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-bold text-white truncate">{item.songTitle}</div>
-                    <div className="text-[10px] text-zinc-400 truncate">
-                      {item.artistName} · <span className="text-[#F472B6]">{item.userName || 'Host'}</span>
-                    </div>
-                    <div className={`text-[9px] font-black uppercase tracking-wider mt-0.5 ${
-                      st === 'playing' ? 'text-[#F472B6]' : 'text-zinc-500'
-                    }`}>{st === 'playing' ? 'Now Playing' : st}</div>
-                  </div>
-                  {st !== 'playing' && (
-                    <button
-                      type="button"
-                      onClick={() => safeRemoveQueueItem(item.id)}
-                      className="p-1.5 text-zinc-500 hover:text-red-400 rounded-lg"
-                      title="Remove from queue"
-                      aria-label={`Remove ${item.songTitle} from queue`}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      <main className="relative z-10 flex-1 min-h-0 min-w-0 flex flex-col items-center justify-center px-4 sm:px-8 py-3 sm:py-5">
+      <div className={`relative z-10 flex-1 min-h-0 min-w-0 flex flex-col p-2.5 sm:p-3 lg:p-4 gap-2.5 sm:gap-3 lg:gap-4 ${showSearchModal ? '[@media(min-width:900px)_and_(min-height:501px)]:flex-row' : ''}`}>
+      <main className={`order-1 relative flex-1 min-h-0 min-w-0 flex flex-col items-center justify-center px-3 sm:px-6 py-2 sm:py-3 ${showSearchModal ? '[@media(min-width:900px)_and_(min-height:501px)]:order-2' : ''}`}>
         {!activeSongId ? (
           <div className="text-center max-w-md space-y-4">
             <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-3xl bg-[#12131D] border border-white/10 mx-auto flex items-center justify-center text-[#F472B6]">
@@ -493,13 +470,6 @@ export default function StageView({
               Scan the QR code or join at <span className="text-white font-semibold">/join</span> with room
               code <span className="font-mono font-bold text-[#F472B6]">{formattedCode}</span>
             </p>
-            {qrDataUrl && (
-              <img
-                src={qrDataUrl}
-                alt="Join room QR code"
-                className="w-36 h-36 sm:w-44 sm:h-44 mx-auto rounded-2xl border border-white/15 p-2 bg-[#08090E]"
-              />
-            )}
             <button
               type="button"
               onClick={() => setShowSearchModal(true)}
@@ -524,7 +494,6 @@ export default function StageView({
               currentTime={localTime}
               lyricOffset={currentOffsetMs}
               lyricsFormat={activeFormat}
-              showDebugHUD
             />
           </div>
         ) : (
@@ -644,10 +613,9 @@ export default function StageView({
       </footer>
 
       {showSearchModal && (
-        <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl bg-[#12131D] border border-white/15 rounded-3xl flex flex-col max-h-[90vh] overflow-hidden">
-            <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between">
-              <h3 className="text-base font-black">ADD SONG TO STAGE</h3>
+        <aside className="order-2 flex-1 min-h-0 w-full max-h-[44%] bg-[#12131D] border border-white/10 rounded-2xl flex flex-col shadow-2xl overflow-hidden [@media(min-width:900px)_and_(min-height:501px)]:order-1 [@media(min-width:900px)_and_(min-height:501px)]:flex-none [@media(min-width:900px)_and_(min-height:501px)]:w-1/3 [@media(min-width:900px)_and_(min-height:501px)]:min-w-[280px] [@media(min-width:900px)_and_(min-height:501px)]:max-w-[460px] [@media(min-width:900px)_and_(min-height:501px)]:max-h-none">
+            <div className="px-3.5 py-2.5 sm:px-4 sm:py-3 border-b border-white/10 flex items-center justify-between gap-2 bg-[#0D0E17]">
+              <div className="min-w-0"><h3 className="text-sm font-black">SONG CATALOG</h3><p className="text-[10px] text-zinc-400">Search and add songs to the live queue</p></div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -661,7 +629,7 @@ export default function StageView({
                 </button>
               </div>
             </div>
-            <div className="p-4 border-b border-white/10">
+            <div className="p-2.5 sm:p-3 border-b border-white/10">
               <div className="relative">
                 <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
@@ -684,7 +652,7 @@ export default function StageView({
                 </div>
               )}
             </div>
-            <div className="flex-1 overflow-y-auto p-4 space-y-2">
+            <div className="flex-1 min-h-0 overflow-y-auto p-2.5 sm:p-3 space-y-2">
               {catalogSongs.map((s) => (
                 <div
                   key={s.id}
@@ -732,8 +700,9 @@ export default function StageView({
               )}
             </div>
           </div>
-        </div>
+        </aside>
       )}
+      </div>
     </div>
   );
 }
