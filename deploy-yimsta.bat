@@ -36,7 +36,7 @@ if errorlevel 1 (
   echo [ERROR] JWT_SECRET is missing or empty in .env.
   goto FAILED
 )
-findstr /i /c:"JWT_SECRET=REPLACE_WITH_A_UNIQUE_RANDOM_SECRET" ".env" >nul
+findstr /i /c:"JWT_SECRET=EXAMPLE_ONLY_REPLACE_WITH_YOUR_OWN_RANDOM_SECRET" ".env" >nul
 if not errorlevel 1 (
   echo [ERROR] Replace the JWT_SECRET placeholder in .env before deployment.
   goto FAILED
