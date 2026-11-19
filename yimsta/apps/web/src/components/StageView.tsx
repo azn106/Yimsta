@@ -416,13 +416,24 @@ export default function StageView({
                 return (
                   <div
                     key={item.id}
-                    className="shrink-0 min-w-[145px] max-w-[205px] px-3 py-1.5 rounded-xl bg-[#12131D]/80 border border-white/10 flex flex-col justify-center"
+                    className="shrink-0 min-w-[165px] max-w-[220px] px-2.5 py-1.5 rounded-xl bg-[#12131D]/80 border border-white/10 flex items-center gap-2"
                   >
-                    <div className="text-[11px] font-bold text-white truncate">{item.songTitle} · {item.artistName}</div>
-                    <div className="text-[10px] text-zinc-400 truncate">
-                      <span className="text-[#F472B6]">{item.userName || 'Host'}</span>
-                      <span> · {itemState}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11px] font-bold text-white truncate">{item.songTitle} · {item.artistName}</div>
+                      <div className="text-[10px] text-zinc-400 truncate">
+                        <span className="text-[#F472B6]">{item.userName || 'Host'}</span>
+                        <span> · {itemState}</span>
+                      </div>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => safeRemoveQueueItem(item.id)}
+                      className="shrink-0 p-1 text-zinc-500 hover:text-red-400 rounded-lg"
+                      title="Remove from queue"
+                      aria-label={`Remove ${item.songTitle} from queue`}
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
                   </div>
                 );
               })
