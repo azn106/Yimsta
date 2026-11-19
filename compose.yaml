@@ -1,29 +1,31 @@
+name: yimsta
+
 services:
-  yimly:
+  yimsta:
     build:
       context: .
       dockerfile: Dockerfile
-    image: yimly:latest
-    container_name: yimly
+    image: yimsta:latest
+    container_name: yimsta
     restart: unless-stopped
     expose:
       - "3000"
     networks:
       cloudflared_bridge:
         aliases:
-          - yimly
+          - yimsta
     environment:
-      - NODE_ENV=production
-      - PORT=3000
-      - JWT_SECRET=${JWT_SECRET:?Set a unique JWT_SECRET in .env before starting Yimly}
-      - DATA_DIR=/app/data
-      - WATCH_POLL_INTERVAL_MS=${WATCH_POLL_INTERVAL_MS:-3000}
-      - FANART_TV_API_KEY=${FANART_TV_API_KEY:-}
+      NODE_ENV: production
+      PORT: "3000"
+      JWT_SECRET: ${JWT_SECRET:?Set a unique JWT_SECRET in .env before starting Yimsta}
+      DATA_DIR: /app/data
+      WATCH_POLL_INTERVAL_MS: ${WATCH_POLL_INTERVAL_MS:-3000}
+      FANART_TV_API_KEY: ${FANART_TV_API_KEY:-}
     volumes:
-      # Persistent SQLite database and configuration (never wiped on rebuild)
-      - ${DATA_PATH:-./data}:/app/data
-      # Host media directory for MP3/LRC files
-      - ${MEDIA_PATH:-./media}:/media
+      # Yimsta has its own persistent data and media directories.
+      # These defaults deliberately do not reuse Yimly's ./data or ./media folders.
+      - ${YIMSTA_DATA_PATH:-./yimsta-data}:/app/data
+      - ${YIMSTA_MEDIA_PATH:-./yimsta-media}:/media
     deploy:
       resources:
         reservations:
