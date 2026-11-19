@@ -3,7 +3,6 @@ import {
   ChevronLeft,
   ChevronRight,
   FastForward,
-  ListMusic,
   Mic,
   Minus,
   Music,
@@ -15,7 +14,6 @@ import {
   Search,
   SkipForward,
   Trash2,
-  Tv,
   Volume2,
   X,
 } from 'lucide-react';
@@ -340,7 +338,7 @@ export default function StageView({
       />
 
       <header className="relative z-50 shrink-0 px-3 sm:px-4 lg:px-6 py-2.5 bg-[#0D0E17]/85 backdrop-blur-xl border-b border-white/10 flex items-center justify-between gap-3 shadow-lg shadow-black/20">
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 overflow-hidden">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
           <button
             type="button"
             onClick={onExit}
@@ -458,8 +456,8 @@ export default function StageView({
         </div>
       )}
 
-      <div className={`relative z-10 flex-1 min-h-0 min-w-0 flex flex-col p-2.5 sm:p-3 lg:p-4 gap-2.5 sm:gap-3 lg:gap-4 ${showSearchModal ? '[@media(min-width:900px)_and_(min-height:501px)]:flex-row' : ''}`}>
-      <main className={`order-1 relative flex-1 min-h-0 min-w-0 flex flex-col items-center justify-center px-3 sm:px-6 py-2 sm:py-3 ${showSearchModal ? '[@media(min-width:900px)_and_(min-height:501px)]:order-2' : ''}`}>
+      <div className={`relative z-10 flex-1 min-h-0 min-w-0 flex flex-col p-2.5 sm:p-3 lg:p-4 gap-2.5 sm:gap-3 lg:gap-4 ${showSearchModal ? '[@media(min-width:900px)_and_(min-height:501px)]:flex-row [@media(orientation:landscape)_and_(max-height:500px)]:flex-row' : ''}`}>
+      <main className={`order-1 relative flex-1 min-h-0 min-w-0 flex flex-col items-center justify-center px-3 sm:px-6 py-2 sm:py-3 ${showSearchModal ? '[@media(min-width:900px)_and_(min-height:501px)]:order-2 [@media(orientation:landscape)_and_(max-height:500px)]:order-2' : ''}`}>
         {!activeSongId ? (
           <div className="text-center max-w-md space-y-4">
             <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-3xl bg-[#12131D] border border-white/10 mx-auto flex items-center justify-center text-[#F472B6]">
@@ -509,7 +507,7 @@ export default function StageView({
 
 
       {showSearchModal && (
-        <aside className="order-2 flex-1 min-h-0 w-full max-h-[44%] bg-[#12131D] border border-white/10 rounded-2xl flex flex-col shadow-2xl overflow-hidden [@media(min-width:900px)_and_(min-height:501px)]:order-1 [@media(min-width:900px)_and_(min-height:501px)]:flex-none [@media(min-width:900px)_and_(min-height:501px)]:w-1/3 [@media(min-width:900px)_and_(min-height:501px)]:min-w-[280px] [@media(min-width:900px)_and_(min-height:501px)]:max-w-[460px] [@media(min-width:900px)_and_(min-height:501px)]:max-h-none">
+        <aside className="order-2 flex-1 min-h-0 w-full max-h-[44%] bg-[#12131D] border border-white/10 rounded-2xl flex flex-col shadow-2xl overflow-hidden [@media(min-width:900px)_and_(min-height:501px)]:order-1 [@media(min-width:900px)_and_(min-height:501px)]:flex-none [@media(min-width:900px)_and_(min-height:501px)]:w-1/3 [@media(min-width:900px)_and_(min-height:501px)]:min-w-[280px] [@media(min-width:900px)_and_(min-height:501px)]:max-w-[460px] [@media(min-width:900px)_and_(min-height:501px)]:max-h-none [@media(orientation:landscape)_and_(max-height:500px)]:order-1 [@media(orientation:landscape)_and_(max-height:500px)]:flex-none [@media(orientation:landscape)_and_(max-height:500px)]:w-[42%] [@media(orientation:landscape)_and_(max-height:500px)]:min-w-[230px] [@media(orientation:landscape)_and_(max-height:500px)]:max-w-[360px] [@media(orientation:landscape)_and_(max-height:500px)]:h-full [@media(orientation:landscape)_and_(max-height:500px)]:max-h-none">
             <div className="px-3.5 py-2.5 sm:px-4 sm:py-3 border-b border-white/10 flex items-center justify-between gap-2 bg-[#0D0E17]">
               <div className="min-w-0"><h3 className="text-sm font-black">SONG CATALOG</h3><p className="text-[10px] text-zinc-400">Search and add songs to the live queue</p></div>
               <div className="flex items-center gap-2">
