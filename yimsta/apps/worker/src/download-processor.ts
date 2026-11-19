@@ -17,11 +17,13 @@ import {
   createOutboxEnvelope,
 } from '@yimsta/db';
 import {
+  type ActivatedMediaResult,
   CatalogRepositoryPort,
   CatalogService,
   LyricsService,
   MediaAssetStorage,
   PipelineRepositoryPort,
+  StaleReplacementError,
   matchSpotifyTrackToYouTube,
   resolveReplacementDownloadFormat,
   sanitizeMediaFilename,
@@ -259,7 +261,8 @@ async function createFileBackups(
   return backups;
 }
 
-async function restoreFileBackups(backups: FileBackupEntry[]): Promise<void> {
+async function restoreFileBackups(backups: FileBackupEntry[]): Promise<string[]> {
+  const errors: string[] = [];
   for (const entry of backups) {
     try {
       if (entry.existed && entry.backupPath && fsSync.existsSync(entry.backupPath)) {
@@ -270,10 +273,13 @@ async function restoreFileBackups(backups: FileBackupEntry[]): Promise<void> {
       } else if (!entry.existed && fsSync.existsSync(entry.originalPath)) {
         await fs.rm(entry.originalPath, { force: true });
       }
-    } catch {
-      // Best-effort rollback for remaining files
+    } catch (err) {
+      errors.push(
+        `Failed to restore ${entry.originalPath}: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
+  return errors;
 }
 
 async function atomicInstallFile(stagedPath: string, destinationPath: string): Promise<void> {
@@ -314,6 +320,7 @@ export class TrackPipelineProcessor {
       defaultLibraryId: number;
       logger: YimstaLogger;
       notifyOutbox?: (channel: string, eventId: string) => Promise<void>;
+      notifyReplacement?: (job: ReplacementJobRecord) => Promise<void> | void;
       withGpuLock?: <T>(fn: () => Promise<T>) => Promise<T>;
       previewMode?: boolean;
       fetchFn?: typeof fetch;
@@ -534,6 +541,9 @@ export class TrackPipelineProcessor {
     let cleanedTempFiles = 0;
     let reconciledReplacements = 0;
 
+    // Reconcile media activation journals, active.json pointers, and stranded assets FIRST
+    await this.deps.mediaStorage.reconcileOnStartup();
+
     const jobs = await this.deps.pipelineRepo.listDownloadJobs();
     for (const entry of jobs) {
       for (const track of entry.tracks) {
@@ -562,15 +572,33 @@ export class TrackPipelineProcessor {
     const interruptedReplacements =
       await this.deps.pipelineRepo.listInterruptedReplacementJobs();
     for (const rep of interruptedReplacements) {
-      const reason = 'Worker restarted while replacement job was in progress';
-      await this.deps.pipelineRepo.updateReplacementJob(rep.id, {
-        status: 'failed',
-        progress: 0,
-        message: reason,
-        error: reason,
-      });
+      const recovery = await this.deps.mediaStorage.getReplacementJobRecoveryState(rep.id);
+      if (recovery.hasJournals && recovery.allPgCommitted) {
+        await this.deps.pipelineRepo.updateReplacementJob(rep.id, {
+          status: 'completed',
+          progress: 100,
+          message: 'Replacement completed prior to worker restart.',
+          error: null,
+          postCommitError: 'Worker restarted before replacement job status was finalised',
+        });
+      } else {
+        const reason = 'Worker restarted while replacement job was in progress';
+        await this.deps.pipelineRepo.updateReplacementJob(rep.id, {
+          status: 'failed',
+          progress: 0,
+          message: reason,
+          error: reason,
+          rollbackError: recovery.anyRollbackFailed
+            ? recovery.unresolvedErrors.join('; ') || 'Unresolved activation recovery'
+            : rep.rollbackError ?? null,
+        });
+      }
       reconciledReplacements++;
     }
+
+    const hasUnresolvedRecovery = await this.deps.mediaStorage
+      .hasUnresolvedJournals()
+      .catch(() => false);
 
     try {
       const entries = await fs.readdir(this.deps.downloadsDir, { withFileTypes: true });
@@ -580,6 +608,12 @@ export class TrackPipelineProcessor {
           await fs.rm(target, { force: true });
           cleanedTempFiles++;
         } else if (entry.isDirectory() && entry.name.startsWith('tmp_')) {
+          if (
+            hasUnresolvedRecovery &&
+            (entry.name.startsWith('tmp_bak_') || entry.name.startsWith('tmp_inst_bak_'))
+          ) {
+            continue;
+          }
           await fs.rm(target, { recursive: true, force: true });
           cleanedTempFiles++;
         }
@@ -786,7 +820,10 @@ export class TrackPipelineProcessor {
             instrumentalInstalled = true;
           } catch (instErr) {
             await this.deps.mediaStorage
-              .rollbackActivation(activatedInst, { previousSongActiveVersion })
+              .rollbackActivation(activatedInst, {
+                previousSongActiveVersion,
+                allowCatalogPreCommitRevert: true,
+              })
               .catch((rbErr) => {
                 this.deps.logger.error(
                   { trackJobId: track.id, songId: song.id, err: rbErr },
@@ -846,7 +883,10 @@ export class TrackPipelineProcessor {
               await fs.rm(instOut, { force: true }).catch(() => {});
             }
             await this.deps.mediaStorage
-              .rollbackActivation(activatedInst, { previousSongActiveVersion })
+              .rollbackActivation(activatedInst, {
+                previousSongActiveVersion,
+                allowCatalogPreCommitRevert: true,
+              })
               .catch((rbErr) => {
                 this.deps.logger.error(
                   { trackJobId: track.id, songId: song.id, err: rbErr },
@@ -989,9 +1029,11 @@ export class TrackPipelineProcessor {
     }, 500);
 
     let backups: FileBackupEntry[] = [];
-    let dbUpdated = false;
-    let activatedOrig: any = null;
-    let activatedInst: any = null;
+    let catalogPreUpdated = false;
+    let pgCommitted = false;
+    let rollbackFailed = false;
+    let activatedOrig: ActivatedMediaResult | null = null;
+    let activatedInst: ActivatedMediaResult | null = null;
     const previousSongActiveVersion = song.activeAssetVersion;
 
     try {
@@ -1113,6 +1155,8 @@ export class TrackPipelineProcessor {
         variant: 'original',
         sourceFilePath: finalMainPath,
         replacementJobId: job.id,
+        previousAudioPath: song.mainAudioPath ?? null,
+        deferPgCommit: true,
       });
 
       if (stagedInstrumentalPath) {
@@ -1121,12 +1165,16 @@ export class TrackPipelineProcessor {
           variant: 'instrumental',
           sourceFilePath: finalInstrumentalPath,
           replacementJobId: job.id,
+          previousAudioPath: song.instrumentalAudioPath ?? null,
+          deferPgCommit: true,
         });
       }
 
       const latestSong = await this.deps.catalogRepo.findSongById(song.id);
-      if (latestSong && latestSong.activeAssetVersion > previousSongActiveVersion && latestSong.activeAssetVersion !== activatedOrig.asset.version) {
-        throw new Error('Stale replacement: a newer version has already been committed');
+      if (latestSong && latestSong.activeAssetVersion > previousSongActiveVersion) {
+        throw new StaleReplacementError(
+          'Stale replacement: a newer version has already been committed',
+        );
       }
 
       const mainStat = await fs.stat(finalMainPath);
@@ -1135,20 +1183,48 @@ export class TrackPipelineProcessor {
           ? Math.round(audioMeta.format.duration)
           : song.duration;
 
-      await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
-        mainAudioPath: finalMainPath,
-        instrumentalAudioPath: stagedInstrumentalPath
-          ? finalInstrumentalPath
-          : song.instrumentalAudioPath,
-        duration: updatedDuration,
-        fileSize: mainStat.size,
-        format: formatExt,
-        variant: 'original',
-        activeAssetVersion: activatedOrig.asset.version,
-      });
-      dbUpdated = true;
+      const updatedInstPath = stagedInstrumentalPath
+        ? finalInstrumentalPath
+        : song.instrumentalAudioPath;
 
-      // Post-commit work: separation of pre-commit rollback from post-commit retryable work
+      const preCommitCatalogResult = await this.deps.catalogRepo.updateSongPathsAndVersion(
+        song.id,
+        {
+          mainAudioPath: finalMainPath,
+          instrumentalAudioPath: updatedInstPath,
+          duration: updatedDuration,
+          fileSize: mainStat.size,
+          format: formatExt,
+          variant: 'original',
+        },
+      );
+      if (!preCommitCatalogResult) {
+        throw new Error(`Song ${song.id} not found during replacement catalogue update`);
+      }
+      catalogPreUpdated = true;
+
+      const activationsToCommit = activatedInst
+        ? [activatedOrig, activatedInst]
+        : [activatedOrig];
+      await this.deps.mediaStorage.commitActivation({
+        songId: song.id,
+        activations: activationsToCommit,
+        expectedPreviousVersion: previousSongActiveVersion,
+        songUpdate: {
+          mainAudioPath: finalMainPath,
+          instrumentalAudioPath: updatedInstPath,
+          duration: updatedDuration,
+          fileSize: mainStat.size,
+          format: formatExt,
+          variant: 'original',
+          activeAssetVersion: activatedOrig.asset.version,
+        },
+      });
+      pgCommitted = true;
+
+      // POST-COMMIT BOUNDARY: Any failure below must NEVER roll back committed media.
+      const postCommitErrors: string[] = [];
+
       try {
         await this.deps.pipelineRepo.upsertSongVerifiedSource({
           songId: song.id,
@@ -1157,8 +1233,14 @@ export class TrackPipelineProcessor {
           sourceTitle: song.title,
           sourceArtist: primaryArtist,
         });
+      } catch (vsErr) {
+        postCommitErrors.push(
+          `verified-source: ${vsErr instanceof Error ? vsErr.message : String(vsErr)}`,
+        );
+      }
 
-        if (job.refetchLyrics) {
+      if (job.refetchLyrics) {
+        try {
           await this.fetchAndSaveDualLyrics({
             songId: song.id,
             audioFilePath: finalMainPath,
@@ -1168,55 +1250,99 @@ export class TrackPipelineProcessor {
             durationSec: updatedDuration || undefined,
             providers: runtimeSettings.lyricProviders.providers,
             leadInMs: runtimeSettings.lyricProviders.leadInMs,
-          }).catch(() => {});
+          });
+        } catch (lrcErr) {
+          postCommitErrors.push(
+            `lyrics: ${lrcErr instanceof Error ? lrcErr.message : String(lrcErr)}`,
+          );
         }
-
-        if (
-          song.mainAudioPath &&
-          song.mainAudioPath !== finalMainPath &&
-          fsSync.existsSync(song.mainAudioPath)
-        ) {
-          await fs.rm(song.mainAudioPath, { force: true }).catch(() => {});
-        }
-        if (
-          stagedInstrumentalPath &&
-          song.instrumentalAudioPath &&
-          song.instrumentalAudioPath !== finalInstrumentalPath &&
-          fsSync.existsSync(song.instrumentalAudioPath)
-        ) {
-          await fs.rm(song.instrumentalAudioPath, { force: true }).catch(() => {});
-        }
-      } catch (postErr) {
-        this.deps.logger.warn({ songId: song.id, err: postErr }, 'Post-commit operation encountered minor error (non-fatal)');
       }
 
-      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
-        status: 'completed',
-        progress: 100,
-        message: 'Replacement completed successfully.',
-        error: null,
-      });
+      if (
+        song.mainAudioPath &&
+        song.mainAudioPath !== finalMainPath &&
+        fsSync.existsSync(song.mainAudioPath)
+      ) {
+        await fs.rm(song.mainAudioPath, { force: true }).catch((clErr) => {
+          postCommitErrors.push(
+            `cleanup-main: ${clErr instanceof Error ? clErr.message : String(clErr)}`,
+          );
+        });
+      }
+      if (
+        stagedInstrumentalPath &&
+        song.instrumentalAudioPath &&
+        song.instrumentalAudioPath !== finalInstrumentalPath &&
+        fsSync.existsSync(song.instrumentalAudioPath)
+      ) {
+        await fs.rm(song.instrumentalAudioPath, { force: true }).catch((clErr) => {
+          postCommitErrors.push(
+            `cleanup-inst: ${clErr instanceof Error ? clErr.message : String(clErr)}`,
+          );
+        });
+      }
+
+      if (this.deps.notifyReplacement) {
+        try {
+          const snapshot = (await this.deps.pipelineRepo.findReplacementJob(job.id)) ?? job;
+          await this.deps.notifyReplacement(snapshot);
+        } catch (notifyErr) {
+          postCommitErrors.push(
+            `notify: ${notifyErr instanceof Error ? notifyErr.message : String(notifyErr)}`,
+          );
+        }
+      }
+
+      const initialPostCommitText =
+        postCommitErrors.length > 0 ? postCommitErrors.join('; ') : null;
+
+      try {
+        await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+          status: 'completed',
+          progress: 100,
+          message: initialPostCommitText
+            ? 'Replacement committed with non-fatal post-commit warnings.'
+            : 'Replacement completed successfully.',
+          error: null,
+          postCommitError: initialPostCommitText,
+        });
+      } catch (jobUpdErr) {
+        postCommitErrors.push(
+          `job-completion: ${jobUpdErr instanceof Error ? jobUpdErr.message : String(jobUpdErr)}`,
+        );
+        this.deps.logger.error(
+          { songId: song.id, jobId: job.id, err: jobUpdErr },
+          'Post-commit job completion update failed; committed media preserved',
+        );
+      }
+
+      if (postCommitErrors.length > 0) {
+        const combinedPostErr = postCommitErrors.join('; ');
+        this.deps.logger.warn(
+          { songId: song.id, jobId: job.id, postCommitError: combinedPostErr },
+          'Post-commit operation encountered error (media remains committed)',
+        );
+        await this.deps.mediaStorage
+          .markJournalsPostCommitError(job.id, combinedPostErr)
+          .catch(() => {});
+      }
     } catch (err) {
-      if (activatedOrig) {
-        await this.deps.mediaStorage
-          .rollbackActivation(activatedOrig, { previousSongActiveVersion })
-          .catch((rbErr) => {
-            this.deps.logger.error({ songId: song.id, err: rbErr }, 'Failed to roll back replacement original activation');
-          });
+      if (pgCommitted) {
+        const postErr = err instanceof Error ? err.message : String(err);
+        this.deps.logger.error(
+          { songId: song.id, jobId: job.id, err },
+          'Unexpected post-commit error; committed media preserved',
+        );
+        await this.deps.mediaStorage.markJournalsPostCommitError(job.id, postErr).catch(() => {});
+        return;
       }
-      if (activatedInst) {
-        await this.deps.mediaStorage
-          .rollbackActivation(activatedInst, { previousSongActiveVersion })
-          .catch((rbErr) => {
-            this.deps.logger.error({ songId: song.id, err: rbErr }, 'Failed to roll back replacement instrumental activation');
-          });
-      }
-      if (backups.length > 0) {
-        await restoreFileBackups(backups);
-      }
-      if (dbUpdated) {
-        await this.deps.catalogRepo
-          .updateSongPathsAndVersion(song.id, {
+
+      const originalMessage = err instanceof Error ? err.message : String(err);
+      const rollbackErrors: string[] = [];
+
+      if (catalogPreUpdated) {
+        try {
+          await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
             mainAudioPath: song.mainAudioPath,
             instrumentalAudioPath: song.instrumentalAudioPath,
             duration: song.duration,
@@ -1224,33 +1350,83 @@ export class TrackPipelineProcessor {
             format: song.format,
             variant: song.variant,
             activeAssetVersion: song.activeAssetVersion,
-          })
-          .catch(() => {});
+          });
+        } catch (catErr) {
+          rollbackErrors.push(
+            `catalog-restore: ${catErr instanceof Error ? catErr.message : String(catErr)}`,
+          );
+        }
       }
+
+      if (activatedOrig) {
+        try {
+          await this.deps.mediaStorage.rollbackActivation(activatedOrig, {
+            previousSongActiveVersion,
+            failureReason: originalMessage,
+          });
+        } catch (rbErr) {
+          const msg = rbErr instanceof Error ? rbErr.message : String(rbErr);
+          rollbackErrors.push(`orig-rollback: ${msg}`);
+          this.deps.logger.error(
+            { songId: song.id, err: rbErr },
+            'Failed to roll back replacement original activation',
+          );
+        }
+      }
+
+      if (activatedInst) {
+        try {
+          await this.deps.mediaStorage.rollbackActivation(activatedInst, {
+            previousSongActiveVersion,
+            failureReason: originalMessage,
+          });
+        } catch (rbErr) {
+          const msg = rbErr instanceof Error ? rbErr.message : String(rbErr);
+          rollbackErrors.push(`inst-rollback: ${msg}`);
+          this.deps.logger.error(
+            { songId: song.id, err: rbErr },
+            'Failed to roll back replacement instrumental activation',
+          );
+        }
+      }
+
+      if (backups.length > 0 && rollbackErrors.length === 0) {
+        const restoreErrs = await restoreFileBackups(backups);
+        if (restoreErrs.length > 0) {
+          rollbackErrors.push(...restoreErrs);
+        }
+      }
+
+      rollbackFailed = rollbackErrors.length > 0;
+      const rollbackErrorText = rollbackFailed ? rollbackErrors.join('; ') : null;
+
       if (err instanceof JobCancelledError || abortController.signal.aborted) {
         await this.deps.pipelineRepo
           .updateReplacementJob(job.id, {
-            status: 'cancelled',
+            status: rollbackFailed ? 'failed' : 'cancelled',
             progress: 0,
-            message: 'Replacement cancelled',
-            error: null,
+            message: rollbackFailed ? originalMessage : 'Replacement cancelled',
+            error: rollbackFailed ? originalMessage : null,
+            rollbackError: rollbackErrorText,
           })
           .catch(() => {});
       } else {
-        const message = err instanceof Error ? err.message : String(err);
         await this.deps.pipelineRepo
           .updateReplacementJob(job.id, {
             status: 'failed',
             progress: 0,
-            message,
-            error: message,
+            message: originalMessage,
+            error: originalMessage,
+            rollbackError: rollbackErrorText,
           })
           .catch(() => {});
       }
     } finally {
       clearInterval(cancelWatch);
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
-      await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
+      if (!rollbackFailed) {
+        await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
+      }
       this.releaseSongLock(song.id, lockToken);
     }
   }
@@ -1308,8 +1484,10 @@ export class TrackPipelineProcessor {
     }, 500);
 
     let backups: FileBackupEntry[] = [];
-    let dbUpdated = false;
-    let activatedInst: any = null;
+    let catalogPreUpdated = false;
+    let pgCommitted = false;
+    let rollbackFailed = false;
+    let activatedInst: ActivatedMediaResult | null = null;
     const previousSongActiveVersion = song.activeAssetVersion;
 
     try {
@@ -1377,22 +1555,45 @@ export class TrackPipelineProcessor {
         variant: 'instrumental',
         sourceFilePath: finalInstrumentalPath,
         replacementJobId: job.id,
+        previousAudioPath: song.instrumentalAudioPath ?? null,
+        deferPgCommit: true,
       });
 
       const latestSong = await this.deps.catalogRepo.findSongById(song.id);
-      if (latestSong && latestSong.activeAssetVersion > previousSongActiveVersion && latestSong.activeAssetVersion !== activatedInst.asset.version) {
-        throw new Error('Stale replacement: a newer version has already been committed');
+      if (latestSong && latestSong.activeAssetVersion > previousSongActiveVersion) {
+        throw new StaleReplacementError(
+          'Stale replacement: a newer version has already been committed',
+        );
       }
 
-      // Strictly update ONLY instrumentalAudioPath; original audio path & version remain intact
-      await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
-        instrumentalAudioPath: finalInstrumentalPath,
-        activeAssetVersion: activatedInst.asset.version,
-      });
-      dbUpdated = true;
+      // Strictly update ONLY instrumentalAudioPath; original audio path & activeAssetVersion wait for atomic commit
+      const preCommitCatalogResult = await this.deps.catalogRepo.updateSongPathsAndVersion(
+        song.id,
+        {
+          instrumentalAudioPath: finalInstrumentalPath,
+        },
+      );
+      if (!preCommitCatalogResult) {
+        throw new Error(`Song ${song.id} not found during instrumental catalogue update`);
+      }
+      catalogPreUpdated = true;
 
-      try {
-        if (job.refetchLyrics) {
+      await this.deps.mediaStorage.commitActivation({
+        songId: song.id,
+        activations: [activatedInst],
+        expectedPreviousVersion: previousSongActiveVersion,
+        songUpdate: {
+          instrumentalAudioPath: finalInstrumentalPath,
+          activeAssetVersion: activatedInst.asset.version,
+        },
+      });
+      pgCommitted = true;
+
+      // POST-COMMIT BOUNDARY: Any failure below must NEVER roll back committed media.
+      const postCommitErrors: string[] = [];
+
+      if (job.refetchLyrics) {
+        try {
           await this.fetchAndSaveDualLyrics({
             songId: song.id,
             audioFilePath: sourceOriginalPath,
@@ -1402,68 +1603,150 @@ export class TrackPipelineProcessor {
             durationSec: song.duration || undefined,
             providers: runtimeSettings.lyricProviders.providers,
             leadInMs: runtimeSettings.lyricProviders.leadInMs,
-          }).catch(() => {});
-        }
-
-        if (
-          song.instrumentalAudioPath &&
-          song.instrumentalAudioPath !== finalInstrumentalPath &&
-          fsSync.existsSync(song.instrumentalAudioPath)
-        ) {
-          await fs.rm(song.instrumentalAudioPath, { force: true }).catch(() => {});
-        }
-      } catch (postErr) {
-        this.deps.logger.warn({ songId: song.id, err: postErr }, 'Post-commit operation encountered minor error (non-fatal)');
-      }
-
-      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
-        status: 'completed',
-        progress: 100,
-        message: 'Instrumental regenerated successfully.',
-        error: null,
-      });
-    } catch (err) {
-      if (activatedInst) {
-        await this.deps.mediaStorage
-          .rollbackActivation(activatedInst, { previousSongActiveVersion })
-          .catch((rbErr) => {
-            this.deps.logger.error({ songId: song.id, err: rbErr }, 'Failed to roll back replacement instrumental activation');
           });
+        } catch (lrcErr) {
+          postCommitErrors.push(
+            `lyrics: ${lrcErr instanceof Error ? lrcErr.message : String(lrcErr)}`,
+          );
+        }
       }
-      if (backups.length > 0) {
-        await restoreFileBackups(backups);
+
+      if (
+        song.instrumentalAudioPath &&
+        song.instrumentalAudioPath !== finalInstrumentalPath &&
+        fsSync.existsSync(song.instrumentalAudioPath)
+      ) {
+        await fs.rm(song.instrumentalAudioPath, { force: true }).catch((clErr) => {
+          postCommitErrors.push(
+            `cleanup-inst: ${clErr instanceof Error ? clErr.message : String(clErr)}`,
+          );
+        });
       }
-      if (dbUpdated) {
-        await this.deps.catalogRepo
-          .updateSongPathsAndVersion(song.id, {
-            instrumentalAudioPath: song.instrumentalAudioPath,
-          })
+
+      if (this.deps.notifyReplacement) {
+        try {
+          const snapshot = (await this.deps.pipelineRepo.findReplacementJob(job.id)) ?? job;
+          await this.deps.notifyReplacement(snapshot);
+        } catch (notifyErr) {
+          postCommitErrors.push(
+            `notify: ${notifyErr instanceof Error ? notifyErr.message : String(notifyErr)}`,
+          );
+        }
+      }
+
+      const initialPostCommitText =
+        postCommitErrors.length > 0 ? postCommitErrors.join('; ') : null;
+
+      try {
+        await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+          status: 'completed',
+          progress: 100,
+          message: initialPostCommitText
+            ? 'Instrumental committed with non-fatal post-commit warnings.'
+            : 'Instrumental regenerated successfully.',
+          error: null,
+          postCommitError: initialPostCommitText,
+        });
+      } catch (jobUpdErr) {
+        postCommitErrors.push(
+          `job-completion: ${jobUpdErr instanceof Error ? jobUpdErr.message : String(jobUpdErr)}`,
+        );
+        this.deps.logger.error(
+          { songId: song.id, jobId: job.id, err: jobUpdErr },
+          'Post-commit instrumental job completion update failed; committed media preserved',
+        );
+      }
+
+      if (postCommitErrors.length > 0) {
+        const combinedPostErr = postCommitErrors.join('; ');
+        this.deps.logger.warn(
+          { songId: song.id, jobId: job.id, postCommitError: combinedPostErr },
+          'Post-commit operation encountered error (media remains committed)',
+        );
+        await this.deps.mediaStorage
+          .markJournalsPostCommitError(job.id, combinedPostErr)
           .catch(() => {});
       }
+    } catch (err) {
+      if (pgCommitted) {
+        const postErr = err instanceof Error ? err.message : String(err);
+        this.deps.logger.error(
+          { songId: song.id, jobId: job.id, err },
+          'Unexpected post-commit error; committed media preserved',
+        );
+        await this.deps.mediaStorage.markJournalsPostCommitError(job.id, postErr).catch(() => {});
+        return;
+      }
+
+      const originalMessage = err instanceof Error ? err.message : String(err);
+      const rollbackErrors: string[] = [];
+
+      if (catalogPreUpdated) {
+        try {
+          await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
+            instrumentalAudioPath: song.instrumentalAudioPath,
+            activeAssetVersion: song.activeAssetVersion,
+          });
+        } catch (catErr) {
+          rollbackErrors.push(
+            `catalog-restore: ${catErr instanceof Error ? catErr.message : String(catErr)}`,
+          );
+        }
+      }
+
+      if (activatedInst) {
+        try {
+          await this.deps.mediaStorage.rollbackActivation(activatedInst, {
+            previousSongActiveVersion,
+            failureReason: originalMessage,
+          });
+        } catch (rbErr) {
+          const msg = rbErr instanceof Error ? rbErr.message : String(rbErr);
+          rollbackErrors.push(`inst-rollback: ${msg}`);
+          this.deps.logger.error(
+            { songId: song.id, err: rbErr },
+            'Failed to roll back replacement instrumental activation',
+          );
+        }
+      }
+
+      if (backups.length > 0 && rollbackErrors.length === 0) {
+        const restoreErrs = await restoreFileBackups(backups);
+        if (restoreErrs.length > 0) {
+          rollbackErrors.push(...restoreErrs);
+        }
+      }
+
+      rollbackFailed = rollbackErrors.length > 0;
+      const rollbackErrorText = rollbackFailed ? rollbackErrors.join('; ') : null;
+
       if (err instanceof JobCancelledError || abortController.signal.aborted) {
         await this.deps.pipelineRepo
           .updateReplacementJob(job.id, {
-            status: 'cancelled',
+            status: rollbackFailed ? 'failed' : 'cancelled',
             progress: 0,
-            message: 'Instrumental regeneration cancelled',
-            error: null,
+            message: rollbackFailed ? originalMessage : 'Instrumental regeneration cancelled',
+            error: rollbackFailed ? originalMessage : null,
+            rollbackError: rollbackErrorText,
           })
           .catch(() => {});
       } else {
-        const message = err instanceof Error ? err.message : String(err);
         await this.deps.pipelineRepo
           .updateReplacementJob(job.id, {
             status: 'failed',
             progress: 0,
-            message,
-            error: message,
+            message: originalMessage,
+            error: originalMessage,
+            rollbackError: rollbackErrorText,
           })
           .catch(() => {});
       }
     } finally {
       clearInterval(cancelWatch);
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
-      await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
+      if (!rollbackFailed) {
+        await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
+      }
       this.releaseSongLock(song.id, lockToken);
     }
   }

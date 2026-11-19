@@ -12,6 +12,7 @@ import type {
   DownloadTrackJobRecord,
   LibraryRecord,
   LyricRecord,
+  MediaActivationJournalRecord,
   MediaAssetRecord,
   PlaylistRecord,
   QueueItemRecord,
@@ -23,9 +24,9 @@ import type {
   SongVerifiedSourceRecord,
   UserRecord,
 } from '@yimsta/db';
-import { PgOutboxStore } from '@yimsta/db';
+import { PgOutboxStore, acquirePgAdvisoryXactLock } from '@yimsta/db';
 import type { UserRepositoryPort } from './auth-service.js';
-import type { MediaAssetRepositoryPort } from './media-storage.js';
+import { StaleReplacementError, type MediaAssetRepositoryPort } from './media-storage.js';
 import { SessionDomainError, type SessionRepositoryPort } from './session-coordinator.js';
 import type { CatalogRepositoryPort } from './catalog-service.js';
 import {
@@ -144,10 +145,60 @@ export class PgMediaAssetRepository implements MediaAssetRepositoryPort {
     variant: 'original' | 'instrumental';
     version: number;
     replacementJobId?: string;
+    journal?: MediaActivationJournalRecord;
   }): Promise<void> {
+    await this.db.withTransaction(async (_tx, client) => {
+      await acquirePgAdvisoryXactLock(client, `song-media:${params.songId}`);
+      await client.query(
+        `UPDATE media_assets SET state = 'activating', replacement_job_id = COALESCE($2, replacement_job_id) WHERE id = $1`,
+        [params.assetId, params.replacementJobId ?? null],
+      );
+      if (params.journal) {
+        const j = params.journal;
+        await client.query(
+          `INSERT INTO media_activation_journals (
+            id, song_id, replacement_job_id, variant, previous_asset_id, previous_version,
+            previous_audio_path, proposed_asset_id, proposed_version, fs_activated, pg_committed,
+            status, recovery_required, recovery_completed, failure_reason, rollback_error,
+            post_commit_error, created_at, updated_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+          ON CONFLICT (id) DO UPDATE SET
+            status = EXCLUDED.status,
+            recovery_required = EXCLUDED.recovery_required,
+            recovery_completed = EXCLUDED.recovery_completed,
+            updated_at = NOW()`,
+          [
+            j.id,
+            j.songId,
+            j.replacementJobId ?? null,
+            j.variant,
+            j.previousAssetId ?? null,
+            j.previousVersion ?? null,
+            j.previousAudioPath ?? null,
+            j.proposedAssetId,
+            j.proposedVersion,
+            j.fsActivated,
+            j.pgCommitted,
+            j.status,
+            j.recoveryRequired,
+            j.recoveryCompleted,
+            j.failureReason ?? null,
+            j.rollbackError ?? null,
+            j.postCommitError ?? null,
+            j.createdAt,
+            j.updatedAt,
+          ],
+        );
+      }
+    });
+  }
+
+  async markJournalFsActivated(journalId: string): Promise<void> {
     await this.db.query(
-      `UPDATE media_assets SET state = 'activating', replacement_job_id = COALESCE($2, replacement_job_id) WHERE id = $1`,
-      [params.assetId, params.replacementJobId ?? null],
+      `UPDATE media_activation_journals
+       SET fs_activated = TRUE, status = 'fs_activated', updated_at = NOW()
+       WHERE id = $1`,
+      [journalId],
     );
   }
 
@@ -156,8 +207,35 @@ export class PgMediaAssetRepository implements MediaAssetRepositoryPort {
     songId: number,
     variant: 'original' | 'instrumental',
     version: number,
+    options?: { journalId?: string | null; expectedPreviousVersion?: number | null },
   ): Promise<void> {
     await this.db.withTransaction(async (_tx, client) => {
+      await acquirePgAdvisoryXactLock(client, `song-media:${songId}`);
+      if (
+        options?.expectedPreviousVersion !== undefined &&
+        options?.expectedPreviousVersion !== null
+      ) {
+        const songRes = await client.query(
+          `SELECT active_asset_version FROM songs WHERE id = $1 FOR UPDATE`,
+          [songId],
+        );
+        if (
+          songRes.rows[0] &&
+          Number(songRes.rows[0].active_asset_version) > options.expectedPreviousVersion
+        ) {
+          throw new StaleReplacementError();
+        }
+        const conflictRes = await client.query(
+          `SELECT id FROM media_assets
+           WHERE song_id = $1 AND variant = $2 AND state = 'active' AND id <> $3 AND version > $4
+           LIMIT 1`,
+          [songId, variant, assetId, options.expectedPreviousVersion],
+        );
+        if (conflictRes.rows.length > 0) {
+          throw new StaleReplacementError();
+        }
+      }
+
       await client.query(
         `UPDATE media_assets SET state = 'superseded' WHERE song_id = $1 AND variant = $2 AND state = 'active' AND id <> $3`,
         [songId, variant, assetId],
@@ -170,6 +248,121 @@ export class PgMediaAssetRepository implements MediaAssetRepositoryPort {
         `UPDATE songs SET active_asset_version = $2, updated_at = NOW() WHERE id = $1`,
         [songId, version],
       );
+      if (options?.journalId) {
+        await client.query(
+          `UPDATE media_activation_journals
+           SET pg_committed = TRUE, status = 'committed', recovery_required = FALSE,
+               recovery_completed = TRUE, updated_at = NOW()
+           WHERE id = $1`,
+          [options.journalId],
+        );
+      }
+    });
+  }
+
+  async commitReplacementActivations(params: {
+    songId: number;
+    activations: Array<{
+      assetId: string;
+      variant: 'original' | 'instrumental';
+      version: number;
+      journalId?: string | null;
+    }>;
+    expectedPreviousVersion?: number | null;
+    songUpdate?: {
+      mainAudioPath?: string | null;
+      instrumentalAudioPath?: string | null;
+      duration?: number;
+      fileSize?: number;
+      format?: string;
+      variant?: 'original' | 'instrumental';
+      activeAssetVersion: number;
+    };
+  }): Promise<void> {
+    await this.db.withTransaction(async (_tx, client) => {
+      await acquirePgAdvisoryXactLock(client, `song-media:${params.songId}`);
+      const songRes = await client.query(`SELECT * FROM songs WHERE id = $1 FOR UPDATE`, [
+        params.songId,
+      ]);
+      if (!songRes.rows[0]) {
+        throw new Error(`Song ${params.songId} not found during activation commit`);
+      }
+
+      if (
+        params.expectedPreviousVersion !== undefined &&
+        params.expectedPreviousVersion !== null
+      ) {
+        if (Number(songRes.rows[0].active_asset_version) !== params.expectedPreviousVersion) {
+          throw new StaleReplacementError();
+        }
+        for (const act of params.activations) {
+          const conflictRes = await client.query(
+            `SELECT id FROM media_assets
+             WHERE song_id = $1 AND variant = $2 AND state = 'active' AND id <> $3 AND version > $4
+             LIMIT 1`,
+            [params.songId, act.variant, act.assetId, params.expectedPreviousVersion],
+          );
+          if (conflictRes.rows.length > 0) {
+            throw new StaleReplacementError();
+          }
+        }
+      }
+
+      for (const act of params.activations) {
+        await client.query(
+          `UPDATE media_assets SET state = 'superseded' WHERE song_id = $1 AND variant = $2 AND state = 'active' AND id <> $3`,
+          [params.songId, act.variant, act.assetId],
+        );
+        await client.query(
+          `UPDATE media_assets SET state = 'active', activated_at = NOW() WHERE id = $1`,
+          [act.assetId],
+        );
+        if (act.journalId) {
+          await client.query(
+            `UPDATE media_activation_journals
+             SET pg_committed = TRUE, status = 'committed', recovery_required = FALSE,
+                 recovery_completed = TRUE, updated_at = NOW()
+             WHERE id = $1`,
+            [act.journalId],
+          );
+        }
+      }
+
+      if (params.songUpdate) {
+        await client.query(
+          `UPDATE songs SET
+            main_audio_path = CASE WHEN $2::boolean THEN $3 ELSE main_audio_path END,
+            instrumental_audio_path = CASE WHEN $4::boolean THEN $5 ELSE instrumental_audio_path END,
+            duration = COALESCE($6, duration),
+            file_size = COALESCE($7, file_size),
+            format = COALESCE($8, format),
+            variant = COALESCE($9, variant),
+            active_asset_version = $10,
+            updated_at = NOW()
+           WHERE id = $1`,
+          [
+            params.songId,
+            params.songUpdate.mainAudioPath !== undefined,
+            params.songUpdate.mainAudioPath ?? null,
+            params.songUpdate.instrumentalAudioPath !== undefined,
+            params.songUpdate.instrumentalAudioPath ?? null,
+            params.songUpdate.duration ?? null,
+            params.songUpdate.fileSize ?? null,
+            params.songUpdate.format ?? null,
+            params.songUpdate.variant ?? null,
+            params.songUpdate.activeAssetVersion,
+          ],
+        );
+      } else if (params.activations.length > 0) {
+        const nextVer = Math.max(
+          ...params.activations.map((a) => a.version),
+          Number(songRes.rows[0].active_asset_version),
+        );
+        await client.query(
+          `UPDATE songs SET active_asset_version = $2, updated_at = NOW() WHERE id = $1`,
+          [params.songId, nextVer],
+        );
+      }
     });
   }
 
@@ -179,8 +372,11 @@ export class PgMediaAssetRepository implements MediaAssetRepositoryPort {
     variant: 'original' | 'instrumental';
     restoreAssetId?: string | null;
     restoreSongActiveVersion?: number | null;
+    journalId?: string | null;
+    failureReason?: string | null;
   }): Promise<void> {
     await this.db.withTransaction(async (_tx, client) => {
+      await acquirePgAdvisoryXactLock(client, `song-media:${params.songId}`);
       await client.query(
         `UPDATE media_assets SET state = 'failed', activated_at = NULL WHERE id = $1`,
         [params.failedAssetId],
@@ -200,6 +396,16 @@ export class PgMediaAssetRepository implements MediaAssetRepositoryPort {
           [params.songId, params.restoreSongActiveVersion],
         );
       }
+      if (params.journalId) {
+        await client.query(
+          `UPDATE media_activation_journals
+           SET pg_committed = FALSE,
+               failure_reason = COALESCE($2, failure_reason),
+               updated_at = NOW()
+           WHERE id = $1`,
+          [params.journalId, params.failureReason ?? null],
+        );
+      }
     });
   }
 
@@ -217,6 +423,134 @@ export class PgMediaAssetRepository implements MediaAssetRepositoryPort {
     return res.rows.map((r) => this.mapAsset(r));
   }
 
+  async getJournal(journalId: string): Promise<MediaActivationJournalRecord | null> {
+    const res = await this.db.query(
+      'SELECT * FROM media_activation_journals WHERE id = $1 LIMIT 1',
+      [journalId],
+    );
+    return res.rows[0] ? this.mapJournal(res.rows[0]) : null;
+  }
+
+  async listJournals(filter?: {
+    songId?: number;
+    replacementJobId?: string;
+  }): Promise<MediaActivationJournalRecord[]> {
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+    if (filter?.songId !== undefined) {
+      params.push(filter.songId);
+      conditions.push(`song_id = $${params.length}`);
+    }
+    if (filter?.replacementJobId !== undefined) {
+      params.push(filter.replacementJobId);
+      conditions.push(`replacement_job_id = $${params.length}`);
+    }
+    const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const res = await this.db.query(
+      `SELECT * FROM media_activation_journals ${whereClause} ORDER BY created_at ASC`,
+      params,
+    );
+    return res.rows.map((r) => this.mapJournal(r));
+  }
+
+  async updateJournal(
+    journalId: string,
+    patch: Partial<Omit<MediaActivationJournalRecord, 'id' | 'songId' | 'createdAt'>>,
+  ): Promise<void> {
+    const sets: string[] = [];
+    const params: unknown[] = [journalId];
+    if (patch.fsActivated !== undefined) {
+      params.push(patch.fsActivated);
+      sets.push(`fs_activated = $${params.length}`);
+    }
+    if (patch.pgCommitted !== undefined) {
+      params.push(patch.pgCommitted);
+      sets.push(`pg_committed = $${params.length}`);
+    }
+    if (patch.status !== undefined) {
+      params.push(patch.status);
+      sets.push(`status = $${params.length}`);
+    }
+    if (patch.recoveryRequired !== undefined) {
+      params.push(patch.recoveryRequired);
+      sets.push(`recovery_required = $${params.length}`);
+    }
+    if (patch.recoveryCompleted !== undefined) {
+      params.push(patch.recoveryCompleted);
+      sets.push(`recovery_completed = $${params.length}`);
+    }
+    if (patch.failureReason !== undefined) {
+      params.push(patch.failureReason);
+      sets.push(`failure_reason = $${params.length}`);
+    }
+    if (patch.rollbackError !== undefined) {
+      params.push(patch.rollbackError);
+      sets.push(`rollback_error = $${params.length}`);
+    }
+    if (patch.postCommitError !== undefined) {
+      params.push(patch.postCommitError);
+      sets.push(`post_commit_error = $${params.length}`);
+    }
+    if (sets.length === 0) return;
+    sets.push('updated_at = NOW()');
+    await this.db.query(
+      `UPDATE media_activation_journals SET ${sets.join(', ')} WHERE id = $1`,
+      params,
+    );
+  }
+
+  async withRecoveryLock<T>(fn: () => Promise<T>): Promise<T> {
+    return this.db.withTransaction(async (_tx, client) => {
+      await acquirePgAdvisoryXactLock(client, 'media:reconciliation');
+      return fn();
+    });
+  }
+
+  async getSongPathsAndVersion(songId: number): Promise<{
+    mainAudioPath: string | null;
+    instrumentalAudioPath: string | null;
+    activeAssetVersion: number;
+  } | null> {
+    const res = await this.db.query(
+      'SELECT main_audio_path, instrumental_audio_path, active_asset_version FROM songs WHERE id = $1 LIMIT 1',
+      [songId],
+    );
+    const r = res.rows[0];
+    if (!r) return null;
+    return {
+      mainAudioPath: r.main_audio_path ?? null,
+      instrumentalAudioPath: r.instrumental_audio_path ?? null,
+      activeAssetVersion: Number(r.active_asset_version),
+    };
+  }
+
+  async restoreSongPathsAndVersion(
+    songId: number,
+    patch: {
+      mainAudioPath?: string | null;
+      instrumentalAudioPath?: string | null;
+      activeAssetVersion?: number;
+    },
+  ): Promise<void> {
+    const sets: string[] = [];
+    const params: unknown[] = [songId];
+    if (patch.mainAudioPath !== undefined) {
+      params.push(patch.mainAudioPath);
+      sets.push(`main_audio_path = $${params.length}`);
+    }
+    if (patch.instrumentalAudioPath !== undefined) {
+      params.push(patch.instrumentalAudioPath);
+      sets.push(`instrumental_audio_path = $${params.length}`);
+    }
+    if (patch.activeAssetVersion !== undefined) {
+      params.push(patch.activeAssetVersion);
+      sets.push(`active_asset_version = $${params.length}`);
+    }
+    if (sets.length === 0) return;
+    sets.push('updated_at = NOW()');
+    await this.db.query(`UPDATE songs SET ${sets.join(', ')} WHERE id = $1`, params);
+  }
+
   private mapAsset(row: any): MediaAssetRecord {
     return {
       id: row.id,
@@ -230,6 +564,33 @@ export class PgMediaAssetRepository implements MediaAssetRepositoryPort {
       replacementJobId: row.replacement_job_id ?? null,
       createdAt: new Date(row.created_at),
       activatedAt: row.activated_at ? new Date(row.activated_at) : null,
+    };
+  }
+
+  private mapJournal(row: any): MediaActivationJournalRecord {
+    return {
+      id: row.id,
+      songId: row.song_id,
+      replacementJobId: row.replacement_job_id ?? null,
+      variant: row.variant,
+      previousAssetId: row.previous_asset_id ?? null,
+      previousVersion:
+        row.previous_version !== null && row.previous_version !== undefined
+          ? Number(row.previous_version)
+          : null,
+      previousAudioPath: row.previous_audio_path ?? null,
+      proposedAssetId: row.proposed_asset_id,
+      proposedVersion: Number(row.proposed_version),
+      fsActivated: Boolean(row.fs_activated),
+      pgCommitted: Boolean(row.pg_committed),
+      status: row.status,
+      recoveryRequired: Boolean(row.recovery_required),
+      recoveryCompleted: Boolean(row.recovery_completed),
+      failureReason: row.failure_reason ?? null,
+      rollbackError: row.rollback_error ?? null,
+      postCommitError: row.post_commit_error ?? null,
+      createdAt: new Date(row.created_at),
+      updatedAt: new Date(row.updated_at),
     };
   }
 }
@@ -1292,8 +1653,11 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
 
   async createReplacementJob(job: ReplacementJobRecord): Promise<ReplacementJobRecord> {
     const res = await this.db.query(
-      `INSERT INTO replacement_jobs (id, song_id, type, youtube_url, re_separate_instrumental, refetch_lyrics, status, progress, message, error)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+      `INSERT INTO replacement_jobs (
+        id, song_id, type, youtube_url, re_separate_instrumental, refetch_lyrics,
+        status, progress, message, error, rollback_error, post_commit_error
+      )
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
        RETURNING *`,
       [
         job.id,
@@ -1306,6 +1670,8 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
         job.progress ?? 0,
         job.message ?? null,
         job.error ?? null,
+        job.rollbackError ?? null,
+        job.postCommitError ?? null,
       ],
     );
     return this.mapReplacementJob(res.rows[0]);
@@ -1363,6 +1729,8 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
       progress?: number;
       message?: string | null;
       error?: string | null;
+      rollbackError?: string | null;
+      postCommitError?: string | null;
     },
   ): Promise<ReplacementJobRecord | null> {
     const res = await this.db.query(
@@ -1371,6 +1739,8 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
            progress = COALESCE($3, progress),
            message = CASE WHEN $4::boolean THEN $5 ELSE message END,
            error = CASE WHEN $6::boolean THEN $7 ELSE error END,
+           rollback_error = CASE WHEN $8::boolean THEN $9 ELSE rollback_error END,
+           post_commit_error = CASE WHEN $10::boolean THEN $11 ELSE post_commit_error END,
            updated_at = NOW()
        WHERE id = $1
        RETURNING *`,
@@ -1382,6 +1752,10 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
         patch.message ?? null,
         patch.error !== undefined,
         patch.error ?? null,
+        patch.rollbackError !== undefined,
+        patch.rollbackError ?? null,
+        patch.postCommitError !== undefined,
+        patch.postCommitError ?? null,
       ],
     );
     return res.rows[0] ? this.mapReplacementJob(res.rows[0]) : null;
@@ -1491,6 +1865,8 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
       progress: typeof r.progress === 'number' ? r.progress : 0,
       message: r.message ?? null,
       error: r.error ?? null,
+      rollbackError: r.rollback_error ?? null,
+      postCommitError: r.post_commit_error ?? null,
       createdAt: new Date(r.created_at),
       updatedAt: new Date(r.updated_at),
     };

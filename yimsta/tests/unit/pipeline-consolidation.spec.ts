@@ -897,7 +897,7 @@ fs.copyFileSync(${JSON.stringify(realSamplePath)}, target);
     });
 
     const repJob = await pipelineService.scheduleReplacement(song.id, {
-      youtubeUrl: 'https://www.youtube.com/watch?v=crashSafe111',
+      youtubeUrl: 'https://www.youtube.com/watch?v=crashSafe11',
       reSeparateInstrumental: false,
       refetchLyrics: false,
     });

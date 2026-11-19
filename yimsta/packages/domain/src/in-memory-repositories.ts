@@ -12,6 +12,7 @@ import type {
   InMemoryYimstaStore,
   LibraryRecord,
   LyricRecord,
+  MediaActivationJournalRecord,
   MediaAssetRecord,
   PlaylistRecord,
   QueueItemRecord,
@@ -24,7 +25,7 @@ import type {
   UserRecord,
 } from '@yimsta/db';
 import type { UserRepositoryPort } from './auth-service.js';
-import type { MediaAssetRepositoryPort } from './media-storage.js';
+import { StaleReplacementError, type MediaAssetRepositoryPort } from './media-storage.js';
 import type { SessionRepositoryPort } from './session-coordinator.js';
 import type { CatalogRepositoryPort } from './catalog-service.js';
 import {
@@ -108,13 +109,36 @@ export class InMemoryMediaAssetRepository implements MediaAssetRepositoryPort {
     variant: 'original' | 'instrumental';
     version: number;
     replacementJobId?: string;
+    journal?: MediaActivationJournalRecord;
   }): Promise<void> {
-    const asset = this.store.data.mediaAssets.find((a) => a.id === params.assetId);
-    if (asset) {
-      asset.state = 'activating';
-      if (params.replacementJobId) {
-        asset.replacementJobId = params.replacementJobId;
+    await this.store.withTransaction(async () => {
+      const asset = this.store.data.mediaAssets.find((a) => a.id === params.assetId);
+      if (asset) {
+        asset.state = 'activating';
+        if (params.replacementJobId) {
+          asset.replacementJobId = params.replacementJobId;
+        }
       }
+      if (params.journal) {
+        const idx = this.store.data.mediaActivationJournals.findIndex(
+          (j) => j.id === params.journal!.id,
+        );
+        const clone = structuredClone(params.journal);
+        if (idx >= 0) {
+          this.store.data.mediaActivationJournals[idx] = clone;
+        } else {
+          this.store.data.mediaActivationJournals.push(clone);
+        }
+      }
+    });
+  }
+
+  async markJournalFsActivated(journalId: string): Promise<void> {
+    const journal = this.store.data.mediaActivationJournals.find((j) => j.id === journalId);
+    if (journal) {
+      journal.fsActivated = true;
+      journal.status = 'fs_activated';
+      journal.updatedAt = new Date();
     }
   }
 
@@ -123,21 +147,173 @@ export class InMemoryMediaAssetRepository implements MediaAssetRepositoryPort {
     songId: number,
     variant: 'original' | 'instrumental',
     version: number,
+    options?: { journalId?: string | null; expectedPreviousVersion?: number | null },
   ): Promise<void> {
-    for (const a of this.store.data.mediaAssets) {
-      if (a.songId === songId && a.variant === variant && a.state === 'active' && a.id !== assetId) {
-        a.state = 'superseded';
-      }
-      if (a.id === assetId) {
-        a.state = 'active';
-        a.activatedAt = new Date();
-      }
-    }
-    const song = this.store.data.songs.find((s) => s.id === songId);
-    if (song) {
-      song.activeAssetVersion = version;
-      song.updatedAt = new Date();
-    }
+    await this.store.withLock(`song-media:${songId}`, async () => {
+      await this.store.withTransaction(async () => {
+        const song = this.store.data.songs.find((s) => s.id === songId);
+        if (
+          options?.expectedPreviousVersion !== undefined &&
+          options?.expectedPreviousVersion !== null
+        ) {
+          if (song && song.activeAssetVersion > options.expectedPreviousVersion) {
+            throw new StaleReplacementError();
+          }
+          const newerVariantActive = this.store.data.mediaAssets.find(
+            (a) =>
+              a.songId === songId &&
+              a.variant === variant &&
+              a.state === 'active' &&
+              a.id !== assetId &&
+              a.version > options.expectedPreviousVersion!,
+          );
+          if (newerVariantActive) {
+            throw new StaleReplacementError();
+          }
+        }
+
+        const now = new Date();
+        for (const a of this.store.data.mediaAssets) {
+          if (
+            a.songId === songId &&
+            a.variant === variant &&
+            a.state === 'active' &&
+            a.id !== assetId
+          ) {
+            a.state = 'superseded';
+          }
+          if (a.id === assetId) {
+            a.state = 'active';
+            a.activatedAt = now;
+          }
+        }
+        if (song) {
+          song.activeAssetVersion = version;
+          song.updatedAt = now;
+        }
+        if (options?.journalId) {
+          const journal = this.store.data.mediaActivationJournals.find(
+            (j) => j.id === options.journalId,
+          );
+          if (journal) {
+            journal.pgCommitted = true;
+            journal.status = 'committed';
+            journal.recoveryRequired = false;
+            journal.recoveryCompleted = true;
+            journal.updatedAt = now;
+          }
+        }
+      });
+    });
+  }
+
+  async commitReplacementActivations(params: {
+    songId: number;
+    activations: Array<{
+      assetId: string;
+      variant: 'original' | 'instrumental';
+      version: number;
+      journalId?: string | null;
+    }>;
+    expectedPreviousVersion?: number | null;
+    songUpdate?: {
+      mainAudioPath?: string | null;
+      instrumentalAudioPath?: string | null;
+      duration?: number;
+      fileSize?: number;
+      format?: string;
+      variant?: 'original' | 'instrumental';
+      activeAssetVersion: number;
+    };
+  }): Promise<void> {
+    await this.store.withLock(`song-media:${params.songId}`, async () => {
+      await this.store.withTransaction(async () => {
+        const song = this.store.data.songs.find((s) => s.id === params.songId);
+        if (!song) {
+          throw new Error(`Song ${params.songId} not found during activation commit`);
+        }
+
+        if (
+          params.expectedPreviousVersion !== undefined &&
+          params.expectedPreviousVersion !== null
+        ) {
+          if (song.activeAssetVersion !== params.expectedPreviousVersion) {
+            throw new StaleReplacementError();
+          }
+          for (const act of params.activations) {
+            const conflicting = this.store.data.mediaAssets.find(
+              (a) =>
+                a.songId === params.songId &&
+                a.variant === act.variant &&
+                a.state === 'active' &&
+                a.id !== act.assetId &&
+                a.version > params.expectedPreviousVersion!,
+            );
+            if (conflicting) {
+              throw new StaleReplacementError();
+            }
+          }
+        }
+
+        const now = new Date();
+        for (const act of params.activations) {
+          for (const a of this.store.data.mediaAssets) {
+            if (
+              a.songId === params.songId &&
+              a.variant === act.variant &&
+              a.state === 'active' &&
+              a.id !== act.assetId
+            ) {
+              a.state = 'superseded';
+            }
+            if (a.id === act.assetId) {
+              a.state = 'active';
+              a.activatedAt = now;
+            }
+          }
+          if (act.journalId) {
+            const journal = this.store.data.mediaActivationJournals.find(
+              (j) => j.id === act.journalId,
+            );
+            if (journal) {
+              journal.pgCommitted = true;
+              journal.status = 'committed';
+              journal.recoveryRequired = false;
+              journal.recoveryCompleted = true;
+              journal.updatedAt = now;
+            }
+          }
+        }
+
+        if (params.songUpdate) {
+          if (params.songUpdate.mainAudioPath !== undefined) {
+            song.mainAudioPath = params.songUpdate.mainAudioPath;
+          }
+          if (params.songUpdate.instrumentalAudioPath !== undefined) {
+            song.instrumentalAudioPath = params.songUpdate.instrumentalAudioPath;
+          }
+          if (params.songUpdate.duration !== undefined) {
+            song.duration = params.songUpdate.duration;
+          }
+          if (params.songUpdate.fileSize !== undefined) {
+            song.fileSize = params.songUpdate.fileSize;
+          }
+          if (params.songUpdate.format !== undefined) {
+            song.format = params.songUpdate.format;
+          }
+          if (params.songUpdate.variant !== undefined) {
+            song.variant = params.songUpdate.variant;
+          }
+          song.activeAssetVersion = params.songUpdate.activeAssetVersion;
+        } else if (params.activations.length > 0) {
+          song.activeAssetVersion = Math.max(
+            ...params.activations.map((a) => a.version),
+            song.activeAssetVersion,
+          );
+        }
+        song.updatedAt = now;
+      });
+    });
   }
 
   async deactivateAndRestoreAsset(params: {
@@ -146,8 +322,11 @@ export class InMemoryMediaAssetRepository implements MediaAssetRepositoryPort {
     variant: 'original' | 'instrumental';
     restoreAssetId?: string | null;
     restoreSongActiveVersion?: number | null;
+    journalId?: string | null;
+    failureReason?: string | null;
   }): Promise<void> {
     await this.store.withTransaction(async () => {
+      const now = new Date();
       const failedAsset = this.store.data.mediaAssets.find((a) => a.id === params.failedAssetId);
       if (failedAsset) {
         failedAsset.state = 'failed';
@@ -171,7 +350,19 @@ export class InMemoryMediaAssetRepository implements MediaAssetRepositoryPort {
         const song = this.store.data.songs.find((s) => s.id === params.songId);
         if (song) {
           song.activeAssetVersion = params.restoreSongActiveVersion;
-          song.updatedAt = new Date();
+          song.updatedAt = now;
+        }
+      }
+      if (params.journalId) {
+        const journal = this.store.data.mediaActivationJournals.find(
+          (j) => j.id === params.journalId,
+        );
+        if (journal) {
+          journal.pgCommitted = false;
+          if (params.failureReason !== undefined) {
+            journal.failureReason = params.failureReason;
+          }
+          journal.updatedAt = now;
         }
       }
     });
@@ -188,6 +379,74 @@ export class InMemoryMediaAssetRepository implements MediaAssetRepositoryPort {
 
   async listAllAssets(): Promise<MediaAssetRecord[]> {
     return [...this.store.data.mediaAssets];
+  }
+
+  async getJournal(journalId: string): Promise<MediaActivationJournalRecord | null> {
+    const found = this.store.data.mediaActivationJournals.find((j) => j.id === journalId);
+    return found ? structuredClone(found) : null;
+  }
+
+  async listJournals(filter?: {
+    songId?: number;
+    replacementJobId?: string;
+  }): Promise<MediaActivationJournalRecord[]> {
+    let rows = this.store.data.mediaActivationJournals;
+    if (filter?.songId !== undefined) {
+      rows = rows.filter((j) => j.songId === filter.songId);
+    }
+    if (filter?.replacementJobId !== undefined) {
+      rows = rows.filter((j) => j.replacementJobId === filter.replacementJobId);
+    }
+    return [...rows]
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+      .map((j) => structuredClone(j));
+  }
+
+  async updateJournal(
+    journalId: string,
+    patch: Partial<Omit<MediaActivationJournalRecord, 'id' | 'songId' | 'createdAt'>>,
+  ): Promise<void> {
+    const found = this.store.data.mediaActivationJournals.find((j) => j.id === journalId);
+    if (!found) return;
+    Object.assign(found, patch, { updatedAt: new Date() });
+  }
+
+  async withRecoveryLock<T>(fn: () => Promise<T>): Promise<T> {
+    return this.store.withLock('media:reconciliation', fn);
+  }
+
+  async getSongPathsAndVersion(songId: number): Promise<{
+    mainAudioPath: string | null;
+    instrumentalAudioPath: string | null;
+    activeAssetVersion: number;
+  } | null> {
+    const song = this.store.data.songs.find((s) => s.id === songId);
+    if (!song) return null;
+    return {
+      mainAudioPath: song.mainAudioPath,
+      instrumentalAudioPath: song.instrumentalAudioPath,
+      activeAssetVersion: song.activeAssetVersion,
+    };
+  }
+
+  async restoreSongPathsAndVersion(
+    songId: number,
+    patch: {
+      mainAudioPath?: string | null;
+      instrumentalAudioPath?: string | null;
+      activeAssetVersion?: number;
+    },
+  ): Promise<void> {
+    const song = this.store.data.songs.find((s) => s.id === songId);
+    if (!song) return;
+    if (patch.mainAudioPath !== undefined) song.mainAudioPath = patch.mainAudioPath;
+    if (patch.instrumentalAudioPath !== undefined) {
+      song.instrumentalAudioPath = patch.instrumentalAudioPath;
+    }
+    if (patch.activeAssetVersion !== undefined) {
+      song.activeAssetVersion = patch.activeAssetVersion;
+    }
+    song.updatedAt = new Date();
   }
 }
 
@@ -902,6 +1161,8 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
       type: job.type ?? 'replace_audio',
       progress: job.progress ?? 0,
       message: job.message ?? null,
+      rollbackError: job.rollbackError ?? null,
+      postCommitError: job.postCommitError ?? null,
     };
     this.store.data.replacementJobs.push(normalized);
     return structuredClone(normalized);
@@ -954,6 +1215,8 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
       progress?: number;
       message?: string | null;
       error?: string | null;
+      rollbackError?: string | null;
+      postCommitError?: string | null;
     },
   ): Promise<ReplacementJobRecord | null> {
     const job = this.store.data.replacementJobs.find((r) => r.id === jobId);
@@ -962,6 +1225,8 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
     if (patch.progress !== undefined) job.progress = patch.progress;
     if (patch.message !== undefined) job.message = patch.message;
     if (patch.error !== undefined) job.error = patch.error;
+    if (patch.rollbackError !== undefined) job.rollbackError = patch.rollbackError;
+    if (patch.postCommitError !== undefined) job.postCommitError = patch.postCommitError;
     job.updatedAt = new Date();
     return structuredClone(job);
   }

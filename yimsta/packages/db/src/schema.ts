@@ -323,6 +323,8 @@ export const replacementJobs = pgTable('replacement_jobs', {
   progress: integer('progress').notNull().default(0),
   message: text('message'),
   error: text('error'),
+  rollbackError: text('rollback_error'),
+  postCommitError: text('post_commit_error'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
@@ -359,6 +361,37 @@ export const mediaAssets = pgTable(
     activatedAt: timestamp('activated_at', { withTimezone: true }),
   },
   (table) => [uniqueIndex('media_assets_song_var_ver_uidx').on(table.songId, table.variant, table.version)],
+);
+
+export const mediaActivationJournals = pgTable(
+  'media_activation_journals',
+  {
+    id: text('id').primaryKey(),
+    songId: integer('song_id')
+      .notNull()
+      .references(() => songs.id, { onDelete: 'cascade' }),
+    replacementJobId: text('replacement_job_id'),
+    variant: text('variant').notNull(),
+    previousAssetId: text('previous_asset_id'),
+    previousVersion: integer('previous_version'),
+    previousAudioPath: text('previous_audio_path'),
+    proposedAssetId: text('proposed_asset_id').notNull(),
+    proposedVersion: integer('proposed_version').notNull(),
+    fsActivated: boolean('fs_activated').notNull().default(false),
+    pgCommitted: boolean('pg_committed').notNull().default(false),
+    status: text('status').notNull().default('intent'),
+    recoveryRequired: boolean('recovery_required').notNull().default(false),
+    recoveryCompleted: boolean('recovery_completed').notNull().default(false),
+    failureReason: text('failure_reason'),
+    rollbackError: text('rollback_error'),
+    postCommitError: text('post_commit_error'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('media_activation_journals_song_idx').on(table.songId, table.variant, table.status),
+    index('media_activation_journals_job_idx').on(table.replacementJobId),
+  ],
 );
 
 export const outboxEvents = pgTable(

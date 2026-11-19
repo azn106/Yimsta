@@ -135,7 +135,12 @@ export default function StageView({
   }, [socket]);
 
   useEffect(() => {
-    const effectivePulse = latestPulse ?? state.playback;
+    const effectivePulse = latestPulse
+      ? {
+          ...latestPulse,
+          fenceToken: Math.max(latestPulse.fenceToken, state.playback.fenceToken),
+        }
+      : state.playback;
     engineRef.current?.syncWithServerState(effectivePulse);
   }, [
     state.playback.songId,
@@ -298,14 +303,23 @@ export default function StageView({
     [sessionId, onRefreshState],
   );
 
+  const safeCommand = useCallback(
+    (cmd: PlaybackCommand) => {
+      onCommand(cmd).catch((err) => {
+        setErrorToast(err instanceof Error ? err.message : 'Playback command failed');
+      });
+    },
+    [onCommand],
+  );
+
   const handleNudgeOffset = (deltaMs: number) => {
     const nextOffset = Math.max(-30000, Math.min(30000, currentOffsetMs + deltaMs));
-    onCommand({
+    safeCommand({
       command: 'SET_OFFSET',
       format: activeFormat,
       offsetMs: nextOffset,
       songId: activeSongId ?? undefined,
-    }).catch((err) => setErrorToast(err instanceof Error ? err.message : 'Offset update failed'));
+    });
   };
 
   const durationDisplay = localDuration || state.playback.durationSeconds || 0;
@@ -644,7 +658,7 @@ export default function StageView({
           <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3">
             <button
               type="button"
-              onClick={() => onCommand({ command: 'RESTART' })}
+              onClick={() => safeCommand({ command: 'RESTART' })}
               disabled={!activeSongId}
               className="p-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-zinc-200 disabled:opacity-40"
               title="Restart song"
@@ -653,7 +667,7 @@ export default function StageView({
             </button>
             <button
               type="button"
-              onClick={() => onCommand({ command: state.playback.playing ? 'PAUSE' : 'PLAY' })}
+              onClick={() => safeCommand({ command: state.playback.playing ? 'PAUSE' : 'PLAY' })}
               disabled={!activeSongId && upcomingQueue.length === 0}
               className="w-11 h-11 rounded-full bg-[#F472B6] hover:bg-[#DB2777] text-white flex items-center justify-center disabled:opacity-40 shadow-lg shadow-[#F472B6]/20"
               title={state.playback.playing ? 'Pause' : 'Play'}
@@ -662,7 +676,7 @@ export default function StageView({
             </button>
             <button
               type="button"
-              onClick={() => onCommand({ command: 'SKIP' })}
+              onClick={() => safeCommand({ command: 'SKIP' })}
               disabled={!activeSongId && upcomingQueue.length === 0}
               className="p-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-zinc-200 disabled:opacity-40"
               title="Skip song"
@@ -675,7 +689,7 @@ export default function StageView({
             <button
               type="button"
               onClick={() =>
-                onCommand({
+                safeCommand({
                   command: 'SET_VARIANT',
                   variant: state.playback.variant === 'instrumental' ? 'original' : 'instrumental',
                   positionSeconds: localTime,
@@ -705,7 +719,7 @@ export default function StageView({
 
             <button
               type="button"
-              onClick={() => onCommand({ command: 'SET_LYRICS_FORMAT', format: activeFormat === 'elrc' ? 'lrc' : 'elrc' })}
+              onClick={() => safeCommand({ command: 'SET_LYRICS_FORMAT', format: activeFormat === 'elrc' ? 'lrc' : 'elrc' })}
               className="px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-[11px] font-bold uppercase"
             >
               {activeFormat}

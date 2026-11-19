@@ -72,6 +72,8 @@ export interface PipelineRepositoryPort {
       progress?: number;
       message?: string | null;
       error?: string | null;
+      rollbackError?: string | null;
+      postCommitError?: string | null;
     },
   ): Promise<ReplacementJobRecord | null>;
   cancelReplacementJob(jobId: string): Promise<boolean>;

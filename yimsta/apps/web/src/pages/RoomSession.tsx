@@ -18,7 +18,7 @@ import {
   resolveLyricsSettings,
   type LyricsAppearanceSettings,
 } from '@yimsta/shared';
-import { apiRequest } from '../lib/api.js';
+import { apiRequest, ApiRequestError } from '../lib/api.js';
 import { getAuthToken, getGuestToken } from '../lib/auth.js';
 import { AutoResponsiveLyrics } from '../components/AutoResponsiveLyrics.js';
 import GuestRoom from '../components/GuestRoom.js';
@@ -143,16 +143,50 @@ export default function RoomSession() {
       if (payload?.message) setErrorMsg(payload.message);
     });
 
+    const applyFenceTokenUpdate = (nextToken: number) => {
+      if (nextToken > fenceTokenRef.current) {
+        fenceTokenRef.current = nextToken;
+      }
+      setSessionState((prev) => {
+        if (!prev || prev.session.fenceToken >= nextToken) return prev;
+        return {
+          ...prev,
+          session: { ...prev.session, fenceToken: nextToken },
+          playback: { ...prev.playback, fenceToken: nextToken },
+        };
+      });
+    };
+
     let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
     if (role === 'stage' || role === 'host_remote') {
       heartbeatTimer = setInterval(() => {
         if (socket.connected) {
-          socket.emit('host:heartbeat', { sessionId, fenceToken: fenceTokenRef.current });
+          socket.emit(
+            'host:heartbeat',
+            { sessionId, fenceToken: fenceTokenRef.current },
+            (ack?: { ok?: boolean; fenceToken?: number; error?: string }) => {
+              if (ack?.ok && typeof ack.fenceToken === 'number') {
+                applyFenceTokenUpdate(ack.fenceToken);
+              } else if (ack && ack.ok === false) {
+                void fetchState();
+              }
+            },
+          );
         } else {
-          apiRequest(`/api/karaoke/sessions/${sessionId}/heartbeat`, {
+          apiRequest<{ fenceToken?: number }>(`/api/karaoke/sessions/${sessionId}/heartbeat`, {
             method: 'POST',
             body: JSON.stringify({ fenceToken: fenceTokenRef.current }),
-          }).catch(() => {});
+          })
+            .then((res) => {
+              if (typeof res?.fenceToken === 'number') {
+                applyFenceTokenUpdate(res.fenceToken);
+              }
+            })
+            .catch((err) => {
+              if (err instanceof ApiRequestError && err.code === 'STALE_FENCE_TOKEN') {
+                void fetchState();
+              }
+            });
         }
       }, 15_000);
     }
@@ -163,19 +197,38 @@ export default function RoomSession() {
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [sessionId, role, guestMeta.controllerId, navigate]);
+  }, [sessionId, role, guestMeta.controllerId, navigate, fetchState]);
 
   const sendCommand = useCallback(
     async (cmd: PlaybackCommand) => {
       if (role === 'guest' || role === 'display') {
         throw new Error('This role cannot control playback');
       }
-      const res = await apiRequest<{ state: SessionStateDto }>(`/api/karaoke/sessions/${sessionId}/command`, {
-        method: 'POST',
-        body: JSON.stringify({ ...cmd, fenceToken: fenceTokenRef.current }),
-      });
-      setSessionState(res.state);
-      fenceTokenRef.current = res.state.session.fenceToken;
+      const execute = (token: number) =>
+        apiRequest<{ state: SessionStateDto }>(`/api/karaoke/sessions/${sessionId}/command`, {
+          method: 'POST',
+          body: JSON.stringify({ ...cmd, fenceToken: token }),
+        });
+
+      try {
+        const res = await execute(fenceTokenRef.current);
+        setSessionState(res.state);
+        fenceTokenRef.current = res.state.session.fenceToken;
+      } catch (err) {
+        if (err instanceof ApiRequestError && err.code === 'STALE_FENCE_TOKEN') {
+          const latest = await apiRequest<{ state: SessionStateDto }>(
+            `/api/karaoke/sessions/${sessionId}/state`,
+            { sessionId },
+          );
+          setSessionState(latest.state);
+          fenceTokenRef.current = latest.state.session.fenceToken;
+          const retryRes = await execute(latest.state.session.fenceToken);
+          setSessionState(retryRes.state);
+          fenceTokenRef.current = retryRes.state.session.fenceToken;
+          return;
+        }
+        throw err;
+      }
     },
     [sessionId, role],
   );

@@ -201,6 +201,8 @@ export interface ReplacementJobRecord {
   progress: number;
   message: string | null;
   error: string | null;
+  rollbackError?: string | null;
+  postCommitError?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -228,6 +230,38 @@ export interface MediaAssetRecord {
   activatedAt: Date | null;
 }
 
+export type MediaActivationJournalStatus =
+  | 'intent'
+  | 'fs_activated'
+  | 'pg_committed'
+  | 'committed'
+  | 'rollback_required'
+  | 'rolled_back'
+  | 'rollback_failed'
+  | 'recovered';
+
+export interface MediaActivationJournalRecord {
+  id: string;
+  songId: number;
+  replacementJobId: string | null;
+  variant: 'original' | 'instrumental';
+  previousAssetId: string | null;
+  previousVersion: number | null;
+  previousAudioPath: string | null;
+  proposedAssetId: string;
+  proposedVersion: number;
+  fsActivated: boolean;
+  pgCommitted: boolean;
+  status: MediaActivationJournalStatus;
+  recoveryRequired: boolean;
+  recoveryCompleted: boolean;
+  failureReason: string | null;
+  rollbackError: string | null;
+  postCommitError: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 interface SnapshotData {
   users: UserRecord[];
   settings: Map<string, unknown>;
@@ -250,6 +284,7 @@ interface SnapshotData {
   replacementJobs: ReplacementJobRecord[];
   songVerifiedSources: Map<number, SongVerifiedSourceRecord>;
   mediaAssets: MediaAssetRecord[];
+  mediaActivationJournals: MediaActivationJournalRecord[];
   outboxEvents: StoredOutboxEvent[];
   processedEvents: Map<string, { consumerName: string; eventId: string; aggregateVersion: number }>;
   consumerCheckpoints: Map<string, number>;
@@ -308,6 +343,7 @@ export class InMemoryYimstaStore implements OutboxStorePort {
       replacementJobs: [],
       songVerifiedSources: new Map(),
       mediaAssets: [],
+      mediaActivationJournals: [],
       outboxEvents: [],
       processedEvents: new Map(),
       consumerCheckpoints: new Map(),

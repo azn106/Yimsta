@@ -233,6 +233,8 @@ ALTER TABLE replacement_jobs ADD COLUMN IF NOT EXISTS type TEXT NOT NULL DEFAULT
 ALTER TABLE replacement_jobs ALTER COLUMN youtube_url DROP NOT NULL;
 ALTER TABLE replacement_jobs ADD COLUMN IF NOT EXISTS progress INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE replacement_jobs ADD COLUMN IF NOT EXISTS message TEXT;
+ALTER TABLE replacement_jobs ADD COLUMN IF NOT EXISTS rollback_error TEXT;
+ALTER TABLE replacement_jobs ADD COLUMN IF NOT EXISTS post_commit_error TEXT;
 
 CREATE TABLE IF NOT EXISTS song_verified_sources (
   id SERIAL PRIMARY KEY,
@@ -261,6 +263,30 @@ CREATE TABLE IF NOT EXISTS media_assets (
   CONSTRAINT media_assets_song_var_ver_uidx UNIQUE (song_id, variant, version)
 );
 ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS replacement_job_id TEXT;
+
+CREATE TABLE IF NOT EXISTS media_activation_journals (
+  id TEXT PRIMARY KEY,
+  song_id INTEGER NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+  replacement_job_id TEXT,
+  variant TEXT NOT NULL,
+  previous_asset_id TEXT,
+  previous_version INTEGER,
+  previous_audio_path TEXT,
+  proposed_asset_id TEXT NOT NULL,
+  proposed_version INTEGER NOT NULL,
+  fs_activated BOOLEAN NOT NULL DEFAULT FALSE,
+  pg_committed BOOLEAN NOT NULL DEFAULT FALSE,
+  status TEXT NOT NULL DEFAULT 'intent',
+  recovery_required BOOLEAN NOT NULL DEFAULT FALSE,
+  recovery_completed BOOLEAN NOT NULL DEFAULT FALSE,
+  failure_reason TEXT,
+  rollback_error TEXT,
+  post_commit_error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS media_activation_journals_song_idx ON media_activation_journals(song_id, variant, status);
+CREATE INDEX IF NOT EXISTS media_activation_journals_job_idx ON media_activation_journals(replacement_job_id);
 
 CREATE TABLE IF NOT EXISTS outbox_events (
   event_id TEXT PRIMARY KEY,
