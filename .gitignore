@@ -9,6 +9,8 @@ coverage/
 !.env.example
 data/
 media/
+yimsta-data/
+yimsta-media/
 backups/
 *.db
 *.sqlite
