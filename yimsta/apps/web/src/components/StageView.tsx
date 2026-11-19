@@ -413,7 +413,7 @@ export default function StageView({
             {upcomingQueue.length === 0 ? (
               <span className="text-[11px] text-zinc-500 italic px-1">No upcoming songs</span>
             ) : (
-              upcomingQueue.map((item, index) => {
+              upcomingQueue.map((item) => {
                 const itemState = getQueueItemDisplayState(item);
                 return (
                   <div
@@ -505,6 +505,100 @@ export default function StageView({
           </div>
         )}
       </main>
+
+
+
+      {showSearchModal && (
+        <aside className="order-2 flex-1 min-h-0 w-full max-h-[44%] bg-[#12131D] border border-white/10 rounded-2xl flex flex-col shadow-2xl overflow-hidden [@media(min-width:900px)_and_(min-height:501px)]:order-1 [@media(min-width:900px)_and_(min-height:501px)]:flex-none [@media(min-width:900px)_and_(min-height:501px)]:w-1/3 [@media(min-width:900px)_and_(min-height:501px)]:min-w-[280px] [@media(min-width:900px)_and_(min-height:501px)]:max-w-[460px] [@media(min-width:900px)_and_(min-height:501px)]:max-h-none">
+            <div className="px-3.5 py-2.5 sm:px-4 sm:py-3 border-b border-white/10 flex items-center justify-between gap-2 bg-[#0D0E17]">
+              <div className="min-w-0"><h3 className="text-sm font-black">SONG CATALOG</h3><p className="text-[10px] text-zinc-400">Search and add songs to the live queue</p></div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowKeyboard((k) => !k)}
+                  className="px-3 py-1 rounded-lg bg-white/5 text-xs font-semibold text-zinc-300"
+                >
+                  {showKeyboard ? 'Hide TV Keyboard' : 'TV Keyboard'}
+                </button>
+                <button type="button" onClick={() => setShowSearchModal(false)} className="p-1.5 text-zinc-400">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+            <div className="p-2.5 sm:p-3 border-b border-white/10">
+              <div className="relative">
+                <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search library or resolve Spotify / YouTube..."
+                  autoFocus
+                  className="w-full bg-[#08090E] border border-white/15 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white"
+                />
+              </div>
+              {showKeyboard && (
+                <div className="mt-3">
+                  <CompactSearchKeyboard
+                    onChar={(ch) => setSearchQuery((q) => q + ch)}
+                    onBackspace={() => setSearchQuery((q) => q.slice(0, -1))}
+                    onSpace={() => setSearchQuery((q) => q + ' ')}
+                    onDone={() => setShowKeyboard(false)}
+                  />
+                </div>
+              )}
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto p-2.5 sm:p-3 space-y-2">
+              {catalogSongs.map((s) => (
+                <div
+                  key={s.id}
+                  className="p-3 rounded-xl bg-[#08090E] border border-white/10 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-white truncate">{s.title}</div>
+                    <div className="text-xs text-zinc-400 truncate">{s.artist}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => safeEnqueue(s.id)}
+                    className="px-3 py-1.5 rounded-lg bg-[#F472B6] text-white text-xs font-bold shrink-0 flex items-center gap-1"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Queue</span>
+                  </button>
+                </div>
+              ))}
+              {externalResults.length > 0 && (
+                <div className="pt-3 space-y-2">
+                  <div className="text-xs font-bold uppercase tracking-wider text-[#F472B6]">
+                    Download & Queue
+                  </div>
+                  {externalResults.map((track) => (
+                    <div
+                      key={track.id}
+                      className="p-3 rounded-xl bg-[#08090E] border border-white/10 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-white truncate">{track.title}</div>
+                        <div className="text-xs text-zinc-400 truncate">{track.artist}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => safeEnqueueDownload(track)}
+                        className="px-3 py-1.5 rounded-lg bg-[#F472B6]/20 border border-[#F472B6]/40 text-[#F472B6] text-xs font-bold shrink-0 flex items-center gap-1"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                        <span>DL & Queue</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </aside>
+      )}
+      </div>
 
       <footer className="relative z-20 shrink-0 px-4 sm:px-6 py-3 bg-[#0D0E17]/95 border-t border-white/10">
         <div className="max-w-5xl mx-auto space-y-3">
@@ -611,98 +705,6 @@ export default function StageView({
           </div>
         </div>
       </footer>
-
-      {showSearchModal && (
-        <aside className="order-2 flex-1 min-h-0 w-full max-h-[44%] bg-[#12131D] border border-white/10 rounded-2xl flex flex-col shadow-2xl overflow-hidden [@media(min-width:900px)_and_(min-height:501px)]:order-1 [@media(min-width:900px)_and_(min-height:501px)]:flex-none [@media(min-width:900px)_and_(min-height:501px)]:w-1/3 [@media(min-width:900px)_and_(min-height:501px)]:min-w-[280px] [@media(min-width:900px)_and_(min-height:501px)]:max-w-[460px] [@media(min-width:900px)_and_(min-height:501px)]:max-h-none">
-            <div className="px-3.5 py-2.5 sm:px-4 sm:py-3 border-b border-white/10 flex items-center justify-between gap-2 bg-[#0D0E17]">
-              <div className="min-w-0"><h3 className="text-sm font-black">SONG CATALOG</h3><p className="text-[10px] text-zinc-400">Search and add songs to the live queue</p></div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowKeyboard((k) => !k)}
-                  className="px-3 py-1 rounded-lg bg-white/5 text-xs font-semibold text-zinc-300"
-                >
-                  {showKeyboard ? 'Hide TV Keyboard' : 'TV Keyboard'}
-                </button>
-                <button type="button" onClick={() => setShowSearchModal(false)} className="p-1.5 text-zinc-400">
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
-            <div className="p-2.5 sm:p-3 border-b border-white/10">
-              <div className="relative">
-                <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search library or resolve Spotify / YouTube..."
-                  autoFocus
-                  className="w-full bg-[#08090E] border border-white/15 rounded-xl pl-10 pr-4 py-2.5 text-sm text-white"
-                />
-              </div>
-              {showKeyboard && (
-                <div className="mt-3">
-                  <CompactSearchKeyboard
-                    onChar={(ch) => setSearchQuery((q) => q + ch)}
-                    onBackspace={() => setSearchQuery((q) => q.slice(0, -1))}
-                    onSpace={() => setSearchQuery((q) => q + ' ')}
-                    onDone={() => setShowKeyboard(false)}
-                  />
-                </div>
-              )}
-            </div>
-            <div className="flex-1 min-h-0 overflow-y-auto p-2.5 sm:p-3 space-y-2">
-              {catalogSongs.map((s) => (
-                <div
-                  key={s.id}
-                  className="p-3 rounded-xl bg-[#08090E] border border-white/10 flex items-center justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <div className="text-sm font-bold text-white truncate">{s.title}</div>
-                    <div className="text-xs text-zinc-400 truncate">{s.artist}</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => safeEnqueue(s.id)}
-                    className="px-3 py-1.5 rounded-lg bg-[#F472B6] text-white text-xs font-bold shrink-0 flex items-center gap-1"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Queue</span>
-                  </button>
-                </div>
-              ))}
-              {externalResults.length > 0 && (
-                <div className="pt-3 space-y-2">
-                  <div className="text-xs font-bold uppercase tracking-wider text-[#F472B6]">
-                    Download & Queue
-                  </div>
-                  {externalResults.map((track) => (
-                    <div
-                      key={track.id}
-                      className="p-3 rounded-xl bg-[#08090E] border border-white/10 flex items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-sm font-bold text-white truncate">{track.title}</div>
-                        <div className="text-xs text-zinc-400 truncate">{track.artist}</div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => safeEnqueueDownload(track)}
-                        className="px-3 py-1.5 rounded-lg bg-[#F472B6]/20 border border-[#F472B6]/40 text-[#F472B6] text-xs font-bold shrink-0 flex items-center gap-1"
-                      >
-                        <ChevronRight className="w-3.5 h-3.5" />
-                        <span>DL & Queue</span>
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </aside>
-      )}
-      </div>
     </div>
   );
 }
