@@ -604,7 +604,6 @@ export default function StageView({
                 </div>
               )}
             </div>
-          </div>
         </aside>
       )}
       </div>
