@@ -102,6 +102,22 @@ export class InMemoryMediaAssetRepository implements MediaAssetRepositoryPort {
     this.store.data.mediaAssets.push(structuredClone(record));
   }
 
+  async recordActivationIntent(params: {
+    assetId: string;
+    songId: number;
+    variant: 'original' | 'instrumental';
+    version: number;
+    replacementJobId?: string;
+  }): Promise<void> {
+    const asset = this.store.data.mediaAssets.find((a) => a.id === params.assetId);
+    if (asset) {
+      asset.state = 'activating';
+      if (params.replacementJobId) {
+        asset.replacementJobId = params.replacementJobId;
+      }
+    }
+  }
+
   async markAssetActivated(
     assetId: string,
     songId: number,

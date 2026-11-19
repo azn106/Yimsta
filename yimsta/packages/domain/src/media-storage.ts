@@ -10,6 +10,7 @@ export interface StageMediaInput {
   sourceFilePath: string;
   extension?: string;
   expectedSha256?: string;
+  replacementJobId?: string;
 }
 
 export interface ActivatedMediaResult {
@@ -73,6 +74,13 @@ export async function computeFileDigestAndSize(
 export interface MediaAssetRepositoryPort {
   getNextAssetVersion(songId: number, variant: 'original' | 'instrumental'): Promise<number>;
   insertAsset(record: MediaAssetRecord): Promise<void>;
+  recordActivationIntent?(params: {
+    assetId: string;
+    songId: number;
+    variant: 'original' | 'instrumental';
+    version: number;
+    replacementJobId?: string;
+  }): Promise<void>;
   markAssetActivated(
     assetId: string,
     songId: number,
@@ -163,6 +171,7 @@ export class MediaAssetStorage {
         sha256,
         byteSize,
         state: 'staged',
+        replacementJobId: input.replacementJobId ?? null,
         createdAt: new Date(),
         activatedAt: null,
       };
@@ -181,6 +190,17 @@ export class MediaAssetStorage {
       const promotedCheck = await computeFileDigestAndSize(activeFilePath);
       if (promotedCheck.sha256 !== sha256 || promotedCheck.byteSize !== byteSize) {
         throw new MediaVerificationError(`Post-promotion verification failed for ${assetId}`);
+      }
+
+      // Record activation intent in repository before changing filesystem pointer
+      if (this.repo.recordActivationIntent) {
+        await this.repo.recordActivationIntent({
+          assetId,
+          songId: input.songId,
+          variant: input.variant,
+          version,
+          replacementJobId: input.replacementJobId,
+        });
       }
 
       // Write pointer temp + fsync + atomic rename
@@ -363,9 +383,11 @@ export class MediaAssetStorage {
         }
       }
 
-      if (asset.state === 'staged') {
+      if (asset.state === 'staged' || asset.state === 'activating') {
         await this.repo.markAssetFailed(asset.id);
         markedFailedAssets++;
+        const pointerPath = this.getPointerPath(asset.songId, asset.variant);
+        await clearBrokenPointer(pointerPath, asset);
         continue;
       }
 

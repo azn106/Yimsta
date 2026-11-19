@@ -222,7 +222,8 @@ export interface MediaAssetRecord {
   relativePath: string;
   sha256: string;
   byteSize: number;
-  state: 'staged' | 'active' | 'superseded' | 'failed';
+  state: 'staged' | 'active' | 'superseded' | 'failed' | 'activating';
+  replacementJobId?: string | null;
   createdAt: Date;
   activatedAt: Date | null;
 }

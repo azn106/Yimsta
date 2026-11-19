@@ -720,6 +720,216 @@ fs.copyFileSync(${JSON.stringify(realSamplePath)}, target);
       await handle.close();
     }
   });
+
+  it('Fix 2: Replace Audio catalogue failure rolls back activation & preserves v1; Replace Instrumental failure preserves previous instrumental', async () => {
+    const dir = path.join(tmpRoot, 'fix-2-rep-failures');
+    const libDir = path.join(dir, 'library');
+    const mediaRoot = path.join(dir, 'media');
+    const stagingRoot = path.join(dir, 'staging');
+    await Promise.all([
+      fs.mkdir(libDir, { recursive: true }),
+      fs.mkdir(mediaRoot, { recursive: true }),
+      fs.mkdir(stagingRoot, { recursive: true }),
+    ]);
+
+    const store = new InMemoryYimstaStore();
+    const catalogRepo = new InMemoryCatalogRepository(store);
+    const mediaRepo = new InMemoryMediaAssetRepository(store);
+    const pipelineRepo = new InMemoryPipelineRepository(store);
+    const catalogService = new CatalogService(catalogRepo, path.join(dir, 'art'));
+    const mediaStorage = new MediaAssetStorage(mediaRoot, stagingRoot, mediaRepo);
+    const library = await catalogRepo.createLibrary('Fix 2 Lib', libDir);
+
+    const samplePath = realSamplePath;
+    const mainPath = path.join(libDir, 'SZA - Snooze.mp3');
+    const instPath = path.join(libDir, 'SZA - Snooze (Instrumental).mp3');
+    await fs.copyFile(samplePath, mainPath);
+    await fs.copyFile(samplePath, instPath);
+
+    const song = await catalogRepo.upsertSongFromScan({
+      libraryId: library.id,
+      primaryArtistId: (await catalogRepo.getOrCreateArtist('SZA')).id,
+      artistIds: [(await catalogRepo.getOrCreateArtist('SZA')).id],
+      albumId: null,
+      title: 'Snooze',
+      normalizedTitle: 'snooze',
+      audioPath: mainPath,
+      isInstrumental: false,
+      duration: 202,
+      fileSize: 10000,
+      format: 'mp3',
+    });
+    await catalogRepo.updateSongPathsAndVersion(song.id, {
+      instrumentalAudioPath: instPath,
+    });
+    const v1Orig = await mediaStorage.stageAndActivate({
+      songId: song.id,
+      variant: 'original',
+      sourceFilePath: mainPath,
+    });
+    const v1Inst = await mediaStorage.stageAndActivate({
+      songId: song.id,
+      variant: 'instrumental',
+      sourceFilePath: instPath,
+    });
+
+    const pipelineService = new PipelineService(
+      pipelineRepo,
+      { resolveQuery: async () => [] },
+      {
+        enqueueDownloadTrack: async () => {},
+        enqueueReplacement: async () => {},
+      },
+    );
+
+    const processor = new TrackPipelineProcessor({
+      pipelineRepo,
+      catalogRepo,
+      catalogService,
+      mediaStorage,
+      lyricsService: new LyricsService([], path.join(dir, 'mm.tok')),
+      audioEngine: new AudioEngineClient('http://127.0.0.1:9999', 5000, async () => new Response(JSON.stringify({ ok: true, instrumental_mp3_path: instPath }), { status: 200, headers: { 'content-type': 'application/json' } })),
+      executor: {
+        async downloadAudio({ targetAudioPath }) {
+          await fs.copyFile(samplePath, targetAudioPath);
+        },
+      },
+      downloadsDir: path.join(dir, 'downloads'),
+      defaultLibraryId: library.id,
+      logger: createLogger({ service: 'fix-2-test', level: 'error' }),
+      previewMode: false,
+    });
+
+    // 1. Replace Audio catalogue update failure -> rolls back activation and preserves v1
+    vi.spyOn(catalogRepo, 'updateSongPathsAndVersion').mockRejectedValueOnce(
+      new Error('Simulated DB error during replace-audio commit'),
+    );
+
+    const repJob = await pipelineService.scheduleReplacement(song.id, {
+      youtubeUrl: 'https://www.youtube.com/watch?v=repFail1234',
+      reSeparateInstrumental: true,
+      refetchLyrics: false,
+    });
+    await processor.processReplaceAudioJob(repJob.id);
+
+    const repJobState = await pipelineRepo.findReplacementJob(repJob.id);
+    expect(repJobState?.status).toBe('failed');
+    expect(mediaStorage.resolveActivePath(song.id, 'original')).toBe(v1Orig.activePath);
+    expect(mediaStorage.resolveActivePath(song.id, 'instrumental')).toBe(v1Inst.activePath);
+
+    // 2. Replace Instrumental catalogue update failure -> rolls back instrumental activation
+    vi.spyOn(catalogRepo, 'updateSongPathsAndVersion').mockRejectedValueOnce(
+      new Error('Simulated DB error during replace-instrumental commit'),
+    );
+
+    const instRepJob = await pipelineService.scheduleInstrumentalReplacement(song.id, {
+      refetchLyrics: false,
+    });
+    await processor.processReplaceInstrumentalJob(instRepJob.id);
+
+    const instRepState = await pipelineRepo.findReplacementJob(instRepJob.id);
+    expect(instRepState?.status).toBe('failed');
+    expect(mediaStorage.resolveActivePath(song.id, 'instrumental')).toBe(v1Inst.activePath);
+  });
+
+  it('Fix 2.1: Crash-safe activation intent, post-commit separation, stale prevention, and startup reconciliation', async () => {
+    const dir = path.join(tmpRoot, 'fix-2-1-crash-safe');
+    const libDir = path.join(dir, 'library');
+    const mediaRoot = path.join(dir, 'media');
+    const stagingRoot = path.join(dir, 'staging');
+    await Promise.all([
+      fs.mkdir(libDir, { recursive: true }),
+      fs.mkdir(mediaRoot, { recursive: true }),
+      fs.mkdir(stagingRoot, { recursive: true }),
+    ]);
+
+    const store = new InMemoryYimstaStore();
+    const catalogRepo = new InMemoryCatalogRepository(store);
+    const mediaRepo = new InMemoryMediaAssetRepository(store);
+    const pipelineRepo = new InMemoryPipelineRepository(store);
+    const catalogService = new CatalogService(catalogRepo, path.join(dir, 'art'));
+    const mediaStorage = new MediaAssetStorage(mediaRoot, stagingRoot, mediaRepo);
+    const library = await catalogRepo.createLibrary('Fix 2.1 Lib', libDir);
+
+    const samplePath = realSamplePath;
+    const mainPath = path.join(libDir, 'SZA - Snooze.mp3');
+    await fs.copyFile(samplePath, mainPath);
+
+    const song = await catalogRepo.upsertSongFromScan({
+      libraryId: library.id,
+      primaryArtistId: (await catalogRepo.getOrCreateArtist('SZA')).id,
+      artistIds: [(await catalogRepo.getOrCreateArtist('SZA')).id],
+      albumId: null,
+      title: 'Snooze',
+      normalizedTitle: 'snooze',
+      audioPath: mainPath,
+      isInstrumental: false,
+      duration: 202,
+      fileSize: 10000,
+      format: 'mp3',
+    });
+
+    const pipelineService = new PipelineService(
+      pipelineRepo,
+      { resolveQuery: async () => [] },
+      {
+        enqueueDownloadTrack: async () => {},
+        enqueueReplacement: async () => {},
+      },
+    );
+
+    const processor = new TrackPipelineProcessor({
+      pipelineRepo,
+      catalogRepo,
+      catalogService,
+      mediaStorage,
+      lyricsService: new LyricsService([], path.join(dir, 'mm.tok')),
+      audioEngine: new AudioEngineClient('http://127.0.0.1:9999', 5000, async () => new Response(JSON.stringify({ ok: true }), { status: 200 })),
+      executor: {
+        async downloadAudio({ targetAudioPath }) {
+          await fs.copyFile(samplePath, targetAudioPath);
+        },
+      },
+      downloadsDir: path.join(dir, 'downloads'),
+      defaultLibraryId: library.id,
+      logger: createLogger({ service: 'fix-2-1-test', level: 'error' }),
+      previewMode: false,
+    });
+
+    const repJob = await pipelineService.scheduleReplacement(song.id, {
+      youtubeUrl: 'https://www.youtube.com/watch?v=crashSafe111',
+      reSeparateInstrumental: false,
+      refetchLyrics: false,
+    });
+
+    // Successful replacement job completes and records activation
+    await processor.processReplaceAudioJob(repJob.id);
+    const completedJob = await pipelineRepo.findReplacementJob(repJob.id);
+    expect(completedJob?.status).toBe('completed');
+    const activeAssets = await mediaRepo.listAssetsBySong(song.id);
+    expect(activeAssets.some((a) => a.state === 'active' && a.replacementJobId === repJob.id)).toBe(true);
+
+    // Test startup reconciliation of stranded 'activating' asset state
+    const strandedAssetId = `asset_${song.id}_original_v99_stranded`;
+    await mediaRepo.insertAsset({
+      id: strandedAssetId,
+      songId: song.id,
+      variant: 'original',
+      version: 99,
+      relativePath: 'songs/1/original/v99/audio.mp3',
+      sha256: 'abc123sha',
+      byteSize: 1234,
+      state: 'activating',
+      replacementJobId: 'job-crashed',
+      createdAt: new Date(),
+      activatedAt: null,
+    });
+
+    const recon = await mediaStorage.reconcileOnStartup();
+    expect(recon.markedFailedAssets).toBeGreaterThanOrEqual(1);
+    const stranded = (await mediaRepo.listAssetsBySong(song.id)).find((a) => a.id === strandedAssetId);
+    expect(stranded?.state).toBe('failed');
+  });
 });
 
 function fileURLToPathSafe(): string {

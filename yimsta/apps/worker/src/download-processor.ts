@@ -990,6 +990,9 @@ export class TrackPipelineProcessor {
 
     let backups: FileBackupEntry[] = [];
     let dbUpdated = false;
+    let activatedOrig: any = null;
+    let activatedInst: any = null;
+    const previousSongActiveVersion = song.activeAssetVersion;
 
     try {
       await fs.mkdir(stagingDir, { recursive: true });
@@ -1105,18 +1108,25 @@ export class TrackPipelineProcessor {
         await verifyValidMp3File(finalInstrumentalPath);
       }
 
-      const activatedOrig = await this.deps.mediaStorage.stageAndActivate({
+      activatedOrig = await this.deps.mediaStorage.stageAndActivate({
         songId: song.id,
         variant: 'original',
         sourceFilePath: finalMainPath,
+        replacementJobId: job.id,
       });
 
       if (stagedInstrumentalPath) {
-        await this.deps.mediaStorage.stageAndActivate({
+        activatedInst = await this.deps.mediaStorage.stageAndActivate({
           songId: song.id,
           variant: 'instrumental',
           sourceFilePath: finalInstrumentalPath,
+          replacementJobId: job.id,
         });
+      }
+
+      const latestSong = await this.deps.catalogRepo.findSongById(song.id);
+      if (latestSong && latestSong.activeAssetVersion > previousSongActiveVersion && latestSong.activeAssetVersion !== activatedOrig.asset.version) {
+        throw new Error('Stale replacement: a newer version has already been committed');
       }
 
       const mainStat = await fs.stat(finalMainPath);
@@ -1138,41 +1148,46 @@ export class TrackPipelineProcessor {
       });
       dbUpdated = true;
 
-      await this.deps.pipelineRepo.upsertSongVerifiedSource({
-        songId: song.id,
-        youtubeUrl: ytCheck.canonicalUrl,
-        videoId: ytCheck.videoId ?? null,
-        sourceTitle: song.title,
-        sourceArtist: primaryArtist,
-      });
-
-      if (job.refetchLyrics) {
-        await this.fetchAndSaveDualLyrics({
+      // Post-commit work: separation of pre-commit rollback from post-commit retryable work
+      try {
+        await this.deps.pipelineRepo.upsertSongVerifiedSource({
           songId: song.id,
-          audioFilePath: finalMainPath,
-          title: song.title,
-          artist: primaryArtist,
-          album: album?.title,
-          durationSec: updatedDuration || undefined,
-          providers: runtimeSettings.lyricProviders.providers,
-          leadInMs: runtimeSettings.lyricProviders.leadInMs,
-        }).catch(() => {});
-      }
+          youtubeUrl: ytCheck.canonicalUrl,
+          videoId: ytCheck.videoId ?? null,
+          sourceTitle: song.title,
+          sourceArtist: primaryArtist,
+        });
 
-      if (
-        song.mainAudioPath &&
-        song.mainAudioPath !== finalMainPath &&
-        fsSync.existsSync(song.mainAudioPath)
-      ) {
-        await fs.rm(song.mainAudioPath, { force: true }).catch(() => {});
-      }
-      if (
-        stagedInstrumentalPath &&
-        song.instrumentalAudioPath &&
-        song.instrumentalAudioPath !== finalInstrumentalPath &&
-        fsSync.existsSync(song.instrumentalAudioPath)
-      ) {
-        await fs.rm(song.instrumentalAudioPath, { force: true }).catch(() => {});
+        if (job.refetchLyrics) {
+          await this.fetchAndSaveDualLyrics({
+            songId: song.id,
+            audioFilePath: finalMainPath,
+            title: song.title,
+            artist: primaryArtist,
+            album: album?.title,
+            durationSec: updatedDuration || undefined,
+            providers: runtimeSettings.lyricProviders.providers,
+            leadInMs: runtimeSettings.lyricProviders.leadInMs,
+          }).catch(() => {});
+        }
+
+        if (
+          song.mainAudioPath &&
+          song.mainAudioPath !== finalMainPath &&
+          fsSync.existsSync(song.mainAudioPath)
+        ) {
+          await fs.rm(song.mainAudioPath, { force: true }).catch(() => {});
+        }
+        if (
+          stagedInstrumentalPath &&
+          song.instrumentalAudioPath &&
+          song.instrumentalAudioPath !== finalInstrumentalPath &&
+          fsSync.existsSync(song.instrumentalAudioPath)
+        ) {
+          await fs.rm(song.instrumentalAudioPath, { force: true }).catch(() => {});
+        }
+      } catch (postErr) {
+        this.deps.logger.warn({ songId: song.id, err: postErr }, 'Post-commit operation encountered minor error (non-fatal)');
       }
 
       await this.deps.pipelineRepo.updateReplacementJob(job.id, {
@@ -1182,6 +1197,20 @@ export class TrackPipelineProcessor {
         error: null,
       });
     } catch (err) {
+      if (activatedOrig) {
+        await this.deps.mediaStorage
+          .rollbackActivation(activatedOrig, { previousSongActiveVersion })
+          .catch((rbErr) => {
+            this.deps.logger.error({ songId: song.id, err: rbErr }, 'Failed to roll back replacement original activation');
+          });
+      }
+      if (activatedInst) {
+        await this.deps.mediaStorage
+          .rollbackActivation(activatedInst, { previousSongActiveVersion })
+          .catch((rbErr) => {
+            this.deps.logger.error({ songId: song.id, err: rbErr }, 'Failed to roll back replacement instrumental activation');
+          });
+      }
       if (backups.length > 0) {
         await restoreFileBackups(backups);
       }
@@ -1280,6 +1309,8 @@ export class TrackPipelineProcessor {
 
     let backups: FileBackupEntry[] = [];
     let dbUpdated = false;
+    let activatedInst: any = null;
+    const previousSongActiveVersion = song.activeAssetVersion;
 
     try {
       const sourceOriginalPath =
@@ -1341,37 +1372,48 @@ export class TrackPipelineProcessor {
       await atomicInstallFile(stagedInstrumentalPath, finalInstrumentalPath);
       await verifyValidMp3File(finalInstrumentalPath);
 
-      await this.deps.mediaStorage.stageAndActivate({
+      activatedInst = await this.deps.mediaStorage.stageAndActivate({
         songId: song.id,
         variant: 'instrumental',
         sourceFilePath: finalInstrumentalPath,
+        replacementJobId: job.id,
       });
+
+      const latestSong = await this.deps.catalogRepo.findSongById(song.id);
+      if (latestSong && latestSong.activeAssetVersion > previousSongActiveVersion && latestSong.activeAssetVersion !== activatedInst.asset.version) {
+        throw new Error('Stale replacement: a newer version has already been committed');
+      }
 
       // Strictly update ONLY instrumentalAudioPath; original audio path & version remain intact
       await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
         instrumentalAudioPath: finalInstrumentalPath,
+        activeAssetVersion: activatedInst.asset.version,
       });
       dbUpdated = true;
 
-      if (job.refetchLyrics) {
-        await this.fetchAndSaveDualLyrics({
-          songId: song.id,
-          audioFilePath: sourceOriginalPath,
-          title: song.title,
-          artist: primaryArtist,
-          album: album?.title,
-          durationSec: song.duration || undefined,
-          providers: runtimeSettings.lyricProviders.providers,
-          leadInMs: runtimeSettings.lyricProviders.leadInMs,
-        }).catch(() => {});
-      }
+      try {
+        if (job.refetchLyrics) {
+          await this.fetchAndSaveDualLyrics({
+            songId: song.id,
+            audioFilePath: sourceOriginalPath,
+            title: song.title,
+            artist: primaryArtist,
+            album: album?.title,
+            durationSec: song.duration || undefined,
+            providers: runtimeSettings.lyricProviders.providers,
+            leadInMs: runtimeSettings.lyricProviders.leadInMs,
+          }).catch(() => {});
+        }
 
-      if (
-        song.instrumentalAudioPath &&
-        song.instrumentalAudioPath !== finalInstrumentalPath &&
-        fsSync.existsSync(song.instrumentalAudioPath)
-      ) {
-        await fs.rm(song.instrumentalAudioPath, { force: true }).catch(() => {});
+        if (
+          song.instrumentalAudioPath &&
+          song.instrumentalAudioPath !== finalInstrumentalPath &&
+          fsSync.existsSync(song.instrumentalAudioPath)
+        ) {
+          await fs.rm(song.instrumentalAudioPath, { force: true }).catch(() => {});
+        }
+      } catch (postErr) {
+        this.deps.logger.warn({ songId: song.id, err: postErr }, 'Post-commit operation encountered minor error (non-fatal)');
       }
 
       await this.deps.pipelineRepo.updateReplacementJob(job.id, {
@@ -1381,6 +1423,13 @@ export class TrackPipelineProcessor {
         error: null,
       });
     } catch (err) {
+      if (activatedInst) {
+        await this.deps.mediaStorage
+          .rollbackActivation(activatedInst, { previousSongActiveVersion })
+          .catch((rbErr) => {
+            this.deps.logger.error({ songId: song.id, err: rbErr }, 'Failed to roll back replacement instrumental activation');
+          });
+      }
       if (backups.length > 0) {
         await restoreFileBackups(backups);
       }

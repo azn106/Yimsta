@@ -260,6 +260,7 @@ CREATE TABLE IF NOT EXISTS media_assets (
   activated_at TIMESTAMPTZ,
   CONSTRAINT media_assets_song_var_ver_uidx UNIQUE (song_id, variant, version)
 );
+ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS replacement_job_id TEXT;
 
 CREATE TABLE IF NOT EXISTS outbox_events (
   event_id TEXT PRIMARY KEY,

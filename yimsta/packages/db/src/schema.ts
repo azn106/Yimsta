@@ -353,7 +353,8 @@ export const mediaAssets = pgTable(
     relativePath: text('relative_path').notNull(),
     sha256: text('sha256').notNull(),
     byteSize: bigint('byte_size', { mode: 'number' }).notNull(),
-    state: text('state').notNull().default('staged'), // 'staged'|'active'|'superseded'|'failed'
+    state: text('state').notNull().default('staged'), // 'staged'|'active'|'superseded'|'failed'|'activating'
+    replacementJobId: text('replacement_job_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     activatedAt: timestamp('activated_at', { withTimezone: true }),
   },

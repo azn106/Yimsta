@@ -122,8 +122,8 @@ export class PgMediaAssetRepository implements MediaAssetRepositoryPort {
 
   async insertAsset(record: MediaAssetRecord): Promise<void> {
     await this.db.query(
-      `INSERT INTO media_assets (id, song_id, variant, version, relative_path, sha256, byte_size, state)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      `INSERT INTO media_assets (id, song_id, variant, version, relative_path, sha256, byte_size, state, replacement_job_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
       [
         record.id,
         record.songId,
@@ -133,7 +133,21 @@ export class PgMediaAssetRepository implements MediaAssetRepositoryPort {
         record.sha256,
         record.byteSize,
         record.state,
+        record.replacementJobId ?? null,
       ],
+    );
+  }
+
+  async recordActivationIntent(params: {
+    assetId: string;
+    songId: number;
+    variant: 'original' | 'instrumental';
+    version: number;
+    replacementJobId?: string;
+  }): Promise<void> {
+    await this.db.query(
+      `UPDATE media_assets SET state = 'activating', replacement_job_id = COALESCE($2, replacement_job_id) WHERE id = $1`,
+      [params.assetId, params.replacementJobId ?? null],
     );
   }
 
@@ -213,6 +227,7 @@ export class PgMediaAssetRepository implements MediaAssetRepositoryPort {
       sha256: row.sha256,
       byteSize: Number(row.byte_size),
       state: row.state,
+      replacementJobId: row.replacement_job_id ?? null,
       createdAt: new Date(row.created_at),
       activatedAt: row.activated_at ? new Date(row.activated_at) : null,
     };
