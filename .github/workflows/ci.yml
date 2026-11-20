@@ -113,3 +113,13 @@ jobs:
         uses: actions/checkout@v4
       - name: Build CUDA audio-engine image
         run: docker build --file infrastructure/docker/audio-engine.Dockerfile --tag yimsta-audio-engine:ci .
+      - name: Smoke-test audio-engine container without GPU requirements
+        run: |
+          docker run -d --name yimsta-audio-engine-ci -p 8000:8000 -e REQUIRE_CUDA=false yimsta-audio-engine:ci
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8000/health > /tmp/audio-engine-health.json; then break; fi
+            sleep 5
+          done
+          cat /tmp/audio-engine-health.json
+          python3 -c "import json; data=json.load(open('/tmp/audio-engine-health.json')); assert data['status'] == 'ok' and data['cuda_available'] is False"
+          docker rm -f yimsta-audio-engine-ci
