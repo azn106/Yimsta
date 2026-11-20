@@ -97,6 +97,8 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
       .expect(201);
 
     adminToken = extractAuthCookieToken(setupRes.headers['set-cookie']);
+    expect(setupRes.body).not.toHaveProperty('token');
+    expect(setupRes.headers['set-cookie']?.[0]).toMatch(/HttpOnly/i);
     expect(setupRes.body.user.role).toBe('admin');
 
     const docs = await request(httpServer).get('/api/docs.json').expect(200);
@@ -506,6 +508,7 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
       .send({ username: 'member1', password: 'memberpassword123' })
       .expect(200);
     const memberToken = extractAuthCookieToken(memberLogin.headers['set-cookie']);
+    expect(memberLogin.body).not.toHaveProperty('token');
 
     const hostRoom = await request(httpServer)
       .post('/api/karaoke/sessions')
