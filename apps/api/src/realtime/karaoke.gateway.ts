@@ -23,6 +23,22 @@ import {
 import { SlidingWindowRateLimiter } from '@yimsta/domain';
 import { YIMSTA_CONTEXT, type YimstaContext } from '../runtime/yimsta-context.js';
 
+function readCookieValue(cookieHeader: string | undefined, name: string): string | null {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(';')) {
+    const separator = part.indexOf('=');
+    if (separator < 0) continue;
+    const key = part.slice(0, separator).trim();
+    if (key !== name) continue;
+    try {
+      return decodeURIComponent(part.slice(separator + 1).trim());
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 interface SocketIdentity {
   kind: 'user' | 'guest';
   userId?: number;
@@ -69,7 +85,8 @@ export class KaraokeGateway implements OnGatewayConnection, OnGatewayDisconnect 
         (typeof auth.token === 'string' && auth.token) ||
         (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
           ? authHeader.slice(7).trim()
-          : null);
+          : null) ||
+        readCookieValue(client.handshake.headers.cookie, 'yimsta_token');
 
       if (userToken) {
         try {
