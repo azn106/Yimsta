@@ -3,31 +3,38 @@
 ## 1. Local / Development Verification
 ```bash
 cd yimsta
-corepack pnpm install
+corepack pnpm install --frozen-lockfile
 corepack pnpm build
 corepack pnpm typecheck
 corepack pnpm test
 python3 apps/audio-engine/tests/test_audio_engine.py -v
 ```
 
-## 2. Docker Compose Stack (Production / LAN Appliance)
-Copy `.env.example` to `.env`, set unique values for `JWT_SECRET` and `GUEST_JWT_SECRET`, and launch:
+## 2. Docker Compose Stack (Windows Docker Desktop / LAN Appliance)
+Inside `yimsta/`, copy `.env.example` to `.env` and populate high-entropy values for `POSTGRES_PASSWORD`, `JWT_SECRET` (32+ chars), and `GUEST_JWT_SECRET` (32+ chars, distinct from `JWT_SECRET`), then launch:
 ```bash
 docker compose up -d --build
 ```
+
 Services started:
-- `caddy` (HTTP `:80` default for smart TVs, optional TLS `:443`)
+- `caddy` (HTTP `:80` default for Smart TVs & mobile phones, optional TLS `:443`)
 - `web` (Static Vite SPA + legacy TV bundle)
-- `api` (NestJS + Socket.IO + Outbox Dispatcher)
-- `worker` (BullMQ downloader + yt-dlp + Demucs client)
-- `audio-engine` (CUDA-accelerated FastAPI + Demucs)
+- `api` (NestJS + Socket.IO + Outbox Dispatcher + automatic PostgreSQL schema bootstrap)
+- `worker` (BullMQ downloader + `yt-dlp` + CUDA audio-engine client)
+- `audio-engine` (CUDA 12.4.1 FastAPI + FFmpeg + Demucs GPU service)
 - `postgres` (PostgreSQL 16)
 - `redis` (Redis 7 with AOF enabled)
 
+### Optional Cloudflare Tunnel Network Attachment
+To attach **only Caddy** to an existing external `cloudflared_bridge` network (with alias `yimsta-caddy`) while keeping `api`, `worker`, `postgres`, `redis`, and `audio-engine` isolated on Yimsta's internal network:
+```bash
+docker compose -f docker-compose.yml -f docker-compose.cloudflare.yml up -d --build
+```
+
 ## 3. Importing Legacy SQLite Catalog
 ```bash
-pnpm db:migrate
-pnpm db:import-sqlite -- --sqlite /path/to/yimly.db
+corepack pnpm db:migrate
+corepack pnpm db:import-sqlite -- --sqlite /path/to/yimly.db
 ```
 
 ## 4. Backup & Restore

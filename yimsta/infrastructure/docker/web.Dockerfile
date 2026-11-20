@@ -3,8 +3,13 @@ RUN corepack enable && corepack prepare pnpm@12.21.0 --activate
 WORKDIR /app
 
 COPY pnpm-workspace.yaml pnpm-lock.yaml package.json tsconfig.base.json ./
+COPY packages/config/package.json packages/config/
 COPY packages/shared/package.json packages/shared/
 COPY packages/contracts/package.json packages/contracts/
+COPY packages/db/package.json packages/db/
+COPY packages/domain/package.json packages/domain/
+COPY apps/api/package.json apps/api/
+COPY apps/worker/package.json apps/worker/
 COPY apps/web/package.json apps/web/
 
 RUN pnpm install --filter @yimsta/web... --frozen-lockfile

@@ -5,7 +5,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-yimsta}
       POSTGRES_USER: ${POSTGRES_USER:-yimsta}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-yimsta_dev_password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env before starting Yimsta}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./infrastructure/database/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
@@ -14,6 +14,7 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+      start_period: 10s
 
   redis:
     image: redis:7-alpine
@@ -26,6 +27,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 5s
 
   audio-engine:
     build:
@@ -38,6 +40,8 @@ services:
       FFMPEG_BIN: ffmpeg
       DEMUCS_MODEL: ${DEMUCS_MODEL:-htdemucs}
       DATA_DIR: /data
+      TORCH_HOME: /data/cache/torch
+      HF_HOME: /data/cache/huggingface
     volumes:
       - yimsta_storage:/data
     deploy:
@@ -48,10 +52,11 @@ services:
               count: 1
               capabilities: [gpu]
     healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health').read()"]
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health').read()"]
       interval: 15s
       timeout: 5s
       retries: 5
+      start_period: 30s
 
   api:
     build:
@@ -66,21 +71,34 @@ services:
     environment:
       NODE_ENV: production
       PORT: "3001"
-      DATABASE_URL: postgres://${POSTGRES_USER:-yimsta}:${POSTGRES_PASSWORD:-yimsta_dev_password}@postgres:5432/${POSTGRES_DB:-yimsta}
+      HOST: "0.0.0.0"
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-yimsta}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env before starting Yimsta}@postgres:5432/${POSTGRES_DB:-yimsta}
       REDIS_URL: redis://redis:6379
       AUDIO_ENGINE_URL: http://audio-engine:8000
+      AUDIO_ENGINE_TIMEOUT_MS: ${AUDIO_ENGINE_TIMEOUT_MS:-600000}
+      GPU_SEPARATION_ENABLED: ${GPU_SEPARATION_ENABLED:-true}
       DATA_DIR: /data
+      PREVIEW_MODE: "false"
       TRUST_PROXY: ${TRUST_PROXY:-true}
-      JWT_SECRET: ${JWT_SECRET}
-      GUEST_JWT_SECRET: ${GUEST_JWT_SECRET}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (min 32 chars) in .env before starting Yimsta}
+      GUEST_JWT_SECRET: ${GUEST_JWT_SECRET:?Set GUEST_JWT_SECRET (min 32 chars, distinct) in .env before starting Yimsta}
+      JWT_TTL_SECONDS: ${JWT_TTL_SECONDS:-604800}
+      GUEST_JWT_TTL_SECONDS: ${GUEST_JWT_TTL_SECONDS:-14400}
       COOKIE_SECURE: ${COOKIE_SECURE:-auto}
+      HOST_HEARTBEAT_TIMEOUT_MS: ${HOST_HEARTBEAT_TIMEOUT_MS:-45000}
+      HOST_HEARTBEAT_SWEEP_INTERVAL_MS: ${HOST_HEARTBEAT_SWEEP_INTERVAL_MS:-15000}
+      OUTBOX_DISPATCH_INTERVAL_MS: ${OUTBOX_DISPATCH_INTERVAL_MS:-500}
+      OUTBOX_MAX_RETRIES: ${OUTBOX_MAX_RETRIES:-8}
     volumes:
       - yimsta_storage:/data
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"fetch('http://localhost:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3001/api/health').then(async r=>{if(!r.ok)process.exit(1);const j=await r.json();process.exit(j.ok?0:1)}).catch(()=>process.exit(1))\""]
       interval: 10s
       timeout: 5s
       retries: 6
+      start_period: 20s
 
   worker:
     build:
@@ -98,35 +116,58 @@ services:
         condition: service_healthy
     environment:
       NODE_ENV: production
-      DATABASE_URL: postgres://${POSTGRES_USER:-yimsta}:${POSTGRES_PASSWORD:-yimsta_dev_password}@postgres:5432/${POSTGRES_DB:-yimsta}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-yimsta}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env before starting Yimsta}@postgres:5432/${POSTGRES_DB:-yimsta}
       REDIS_URL: redis://redis:6379
       AUDIO_ENGINE_URL: http://audio-engine:8000
+      AUDIO_ENGINE_TIMEOUT_MS: ${AUDIO_ENGINE_TIMEOUT_MS:-600000}
+      GPU_SEPARATION_ENABLED: ${GPU_SEPARATION_ENABLED:-true}
       DATA_DIR: /data
-      JWT_SECRET: ${JWT_SECRET}
-      GUEST_JWT_SECRET: ${GUEST_JWT_SECRET}
-      WORKER_DOWNLOAD_CONCURRENCY: ${WORKER_DOWNLOAD_CONCURRENCY:-2}
+      PREVIEW_MODE: "false"
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (min 32 chars) in .env before starting Yimsta}
+      GUEST_JWT_SECRET: ${GUEST_JWT_SECRET:?Set GUEST_JWT_SECRET (min 32 chars, distinct) in .env before starting Yimsta}
     volumes:
       - yimsta_storage:/data
+    healthcheck:
+      test: ["CMD-SHELL", "grep -qa 'apps/worker/dist/main.js' /proc/1/cmdline || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
 
   web:
     build:
       context: .
       dockerfile: infrastructure/docker/web.Dockerfile
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
     depends_on:
-      - api
-      - web
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
     ports:
-      - "80:80"
-      - "443:443"
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
     volumes:
       - ./infrastructure/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:80/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
 volumes:
   pgdata:

@@ -1,0 +1,19 @@
+# Optional Cloudflare Tunnel overlay for Yimsta Architecture V1.0
+# Attaches ONLY the Caddy reverse proxy to the existing external `cloudflared_bridge`
+# network under the stable alias `yimsta-caddy`, keeping api/worker/postgres/redis/audio-engine
+# isolated on Yimsta's internal Docker network.
+#
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.cloudflare.yml up -d --build
+
+services:
+  caddy:
+    networks:
+      default: {}
+      cloudflared_bridge:
+        aliases:
+          - yimsta-caddy
+
+networks:
+  cloudflared_bridge:
+    external: true

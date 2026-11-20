@@ -1,5 +1,11 @@
+{
+  servers {
+    trusted_proxies static private_ranges
+  }
+}
+
 # Default LAN HTTP entrypoint for Smart TVs & mobile phones without self-signed cert warnings.
-# For HTTPS deployments with a custom domain or internal CA, see the commented TLS block below.
+# Also accepts proxied HTTP traffic from Cloudflare Tunnel (preserving X-Forwarded-Proto: https).
 :80 {
   encode gzip zstd
 
