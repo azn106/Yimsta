@@ -125,6 +125,14 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
       .expect(409);
   });
 
+  it('authenticates HTTP requests with the HttpOnly cookie and no bearer token', async () => {
+    const response = await request(httpServer)
+      .get('/api/auth/me')
+      .set('Cookie', `yimsta_token=${adminToken}`)
+      .expect(200);
+    expect(response.body.user.username).toBe('hostadmin');
+  });
+
   it('authenticates same-origin Socket.IO sessions using the HttpOnly user cookie', async () => {
     const created = await request(httpServer)
       .post('/api/karaoke/sessions')
