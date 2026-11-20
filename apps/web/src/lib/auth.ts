@@ -2,53 +2,25 @@ let memoryToken: string | null = null;
 const memoryGuestTokens = new Map<string, string>();
 
 export function getAuthToken(): string | null {
-  if (memoryToken) return memoryToken;
-  if (typeof window !== 'undefined' && (window as any).__yimsta_token) {
-    memoryToken = (window as any).__yimsta_token;
-    return memoryToken;
-  }
-  try {
-    const stored = localStorage.getItem('yimsta_token');
-    if (stored) {
-      memoryToken = stored;
-      return stored;
-    }
-  } catch {}
-  try {
-    const stored = sessionStorage.getItem('yimsta_token');
-    if (stored) {
-      memoryToken = stored;
-      return stored;
-    }
-  } catch {}
-  return null;
+  return memoryToken;
 }
 
 export function setAuthToken(token: string): void {
-  if (!token) return;
-  memoryToken = token;
-  if (typeof window !== 'undefined') {
-    (window as any).__yimsta_token = token;
-  }
-  try {
-    localStorage.setItem('yimsta_token', token);
-  } catch {}
-  try {
-    sessionStorage.setItem('yimsta_token', token);
-  } catch {}
+  if (token) memoryToken = token;
 }
 
 export function clearAuthToken(): void {
   memoryToken = null;
-  if (typeof window !== 'undefined') {
-    delete (window as any).__yimsta_token;
-  }
+  // Remove tokens persisted by older builds; user sessions now use the HttpOnly cookie.
   try {
     localStorage.removeItem('yimsta_token');
   } catch {}
   try {
     sessionStorage.removeItem('yimsta_token');
   } catch {}
+  if (typeof window !== 'undefined') {
+    delete (window as any).__yimsta_token;
+  }
 }
 
 export function getGuestToken(sessionId: string): string | null {
