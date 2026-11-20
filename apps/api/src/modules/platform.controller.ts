@@ -105,7 +105,7 @@ export class PlatformController {
     const deadLetters = await this.ctx.outboxStore.listDeadLetters();
 
     return {
-      ok: dbOk && storageOk,
+      ok: dbOk && storageOk && (this.ctx.mode !== 'postgres' || redisOk),
       service: 'yimsta-api',
       mode: this.ctx.mode,
       previewMode: this.ctx.config.previewMode,
