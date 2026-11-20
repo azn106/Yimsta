@@ -38,7 +38,7 @@ async function startDevServer() {
     root: path.resolve(workspaceRoot, 'apps/web'),
     server: {
       middlewareMode: true,
-      hmr: process.env.DISABLE_HMR === 'true' ? false : undefined,
+      hmr: false,
     },
     appType: 'spa',
   });
