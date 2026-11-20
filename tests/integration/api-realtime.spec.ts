@@ -60,6 +60,21 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
+  it('allows only explicitly configured browser origins for credentialed API CORS', async () => {
+    const allowed = await request(httpServer)
+      .get('/api/setup/status')
+      .set('Origin', 'http://localhost:5173')
+      .expect(200);
+    expect(allowed.headers['access-control-allow-origin']).toBe('http://localhost:5173');
+    expect(allowed.headers['access-control-allow-credentials']).toBe('true');
+
+    const rejected = await request(httpServer)
+      .get('/api/setup/status')
+      .set('Origin', 'https://untrusted.example')
+      .expect(200);
+    expect(rejected.headers['access-control-allow-origin']).toBeUndefined();
+  });
+
   it('completes setup, issues OpenAPI docs, and enforces RBAC & last-admin protection', async () => {
     const status0 = await request(httpServer).get('/api/setup/status').expect(200);
     expect(status0.body.setupCompleted).toBe(false);
