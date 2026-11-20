@@ -43,3 +43,12 @@ jobs:
         run: |
           python3 -m py_compile apps/audio-engine/server.py apps/audio-engine/demucs_runner.py apps/audio-engine/transcoder.py
           python3 apps/audio-engine/tests/test_audio_engine.py -v
+      - name: Validate Docker Compose configuration
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+      - name: Build API, worker, and web container images
+        run: |
+          docker build --file infrastructure/docker/api.Dockerfile --tag yimsta-api:ci .
+          docker build --file infrastructure/docker/worker.Dockerfile --tag yimsta-worker:ci .
+          docker build --file infrastructure/docker/web.Dockerfile --tag yimsta-web:ci
