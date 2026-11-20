@@ -116,6 +116,15 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
       .expect(409);
   });
 
+  it('rejects cross-origin state changes authenticated by the HttpOnly session cookie', async () => {
+    await request(httpServer)
+      .post('/api/karaoke/sessions')
+      .set('Cookie', `yimsta_token=${adminToken}`)
+      .set('Origin', 'https://untrusted.example')
+      .send({ name: 'CSRF Attempt' })
+      .expect(403);
+  });
+
   it('retires downloader_concurrency completely from settings API', async () => {
     const getRes = await request(httpServer)
       .get('/api/settings')
