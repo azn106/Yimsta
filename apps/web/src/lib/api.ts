@@ -1,5 +1,5 @@
 import { QueryClient } from '@tanstack/react-query';
-import { getAuthToken, getGuestToken } from './auth.js';
+import { getGuestToken } from './auth.js';
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -33,10 +33,6 @@ export async function apiRequest<T>(
     reqHeaders.set('Content-Type', 'application/json');
   }
 
-  const userToken = getAuthToken();
-  if (userToken && !reqHeaders.has('Authorization')) {
-    reqHeaders.set('Authorization', `Bearer ${userToken}`);
-  }
   if (sessionId) {
     const guestJwt = getGuestToken(sessionId);
     if (guestJwt && !reqHeaders.has('x-guest-token')) {
