@@ -3,7 +3,8 @@ dist/
 build/
 .turbo/
 .env
-.env.local
+.env.*
+!.env.example
 storage/
 storage-preview/
 *.log
