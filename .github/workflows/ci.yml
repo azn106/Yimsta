@@ -57,6 +57,22 @@ jobs:
         run: pnpm test
       - name: Validate database backup and restore shell scripts
         run: bash -n infrastructure/database/backup.sh infrastructure/database/restore.sh
+      - name: Validate PowerShell backup and restore scripts
+        shell: pwsh
+        run: |
+          $files = @(
+            "infrastructure/database/backup.ps1",
+            "infrastructure/database/restore.ps1"
+          )
+          foreach ($file in $files) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_ }
+              exit 1
+            }
+          }
       - name: Validate Python audio engine
         run: |
           python3 -m py_compile apps/audio-engine/server.py apps/audio-engine/demucs_runner.py apps/audio-engine/transcoder.py
