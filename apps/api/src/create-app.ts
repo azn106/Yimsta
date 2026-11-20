@@ -137,7 +137,7 @@ function createOriginPolicy(configuredOrigins: string) {
       callback(null, true);
       return;
     }
-    callback(new Error('Origin not allowed by Yimsta CORS policy'));
+    callback(null, false);
   };
 }
 
