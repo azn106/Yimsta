@@ -21,7 +21,7 @@ restore_services() {
 trap restore_services EXIT
 
 echo "[Yimsta Backup] Stopping API and worker to take a consistent database/media snapshot..."
-docker compose stop api worker
+docker compose stop --timeout 1800 worker api
 
 echo "[Yimsta Backup] Dumping PostgreSQL database..."
 docker compose exec -T postgres pg_dump -U "$PG_USER" -d "$PG_DB" -Fc > "$BACKUP_DIR/yimsta_${TIMESTAMP}.dump"
