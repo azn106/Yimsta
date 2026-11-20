@@ -152,7 +152,9 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
       socket.once('room:error', (payload: { message?: string }) =>
         reject(new Error(payload.message ?? 'Socket cookie authentication failed')),
       );
-      socket.once('connect_error', reject);
+      socket.once('connect_error', (error: Error & { description?: unknown; context?: unknown }) =>
+        reject(new Error(`${error.message}; description=${String(error.description)}; context=${String(error.context)}`)),
+      );
       socket.once('connect', () => {
         socket.emit('room:join', { sessionId, role: 'stage' }, (ack: { ok: boolean; error?: string }) => {
           if (ack.ok) resolve();
