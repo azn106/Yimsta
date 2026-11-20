@@ -1,6 +1,18 @@
 let memoryToken: string | null = null;
 const memoryGuestTokens = new Map<string, string>();
 
+// Remove long-lived user JWTs written by older builds. User sessions now rely on
+// the server-set HttpOnly cookie; guestJwt remains separately scoped per room.
+if (typeof window !== 'undefined') {
+  try {
+    localStorage.removeItem('yimsta_token');
+  } catch {}
+  try {
+    sessionStorage.removeItem('yimsta_token');
+  } catch {}
+  delete (window as any).__yimsta_token;
+}
+
 export function getAuthToken(): string | null {
   return memoryToken;
 }
