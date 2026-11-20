@@ -42,7 +42,7 @@ function createSuccessfulLyricsService(baseDir: string): LyricsService {
             '[00:01.00]First lyric line',
             '[00:05.00]Second lyric line',
             '[00:09.00]Third lyric line',
-          ].join('\\n'),
+          ].join('\n'),
           candTitle: query.title,
           candArtist: query.artist,
           candDurationSec: query.durationSec,
