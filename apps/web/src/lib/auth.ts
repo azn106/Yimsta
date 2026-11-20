@@ -39,7 +39,8 @@ export function getGuestToken(sessionId: string): string | null {
   const mem = memoryGuestTokens.get(sessionId);
   if (mem) return mem;
   try {
-    const stored = sessionStorage.getItem(`yimsta_guest_${sessionId}`) ?? localStorage.getItem(`yimsta_guest_${sessionId}`);
+    const stored = sessionStorage.getItem(`yimsta_guest_${sessionId}`);
+    localStorage.removeItem(`yimsta_guest_${sessionId}`);
     if (stored) {
       memoryGuestTokens.set(sessionId, stored);
       return stored;
@@ -53,7 +54,7 @@ export function setGuestToken(sessionId: string, token: string): void {
   memoryGuestTokens.set(sessionId, token);
   try {
     sessionStorage.setItem(`yimsta_guest_${sessionId}`, token);
-    localStorage.setItem(`yimsta_guest_${sessionId}`, token);
+    localStorage.removeItem(`yimsta_guest_${sessionId}`);
   } catch {}
 }
 
