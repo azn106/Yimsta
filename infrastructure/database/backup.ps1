@@ -15,7 +15,7 @@ $WorkerWasRunning = $RunningServices -contains "worker"
 
 try {
   Write-Host "[Yimsta Backup] Stopping API and worker for a consistent database/media snapshot..."
-  docker compose stop api worker
+  docker compose stop --timeout 1800 worker api
   if ($LASTEXITCODE -ne 0) { throw "Unable to stop API and worker" }
 
   Write-Host "[Yimsta Backup] Dumping PostgreSQL database..."
