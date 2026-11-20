@@ -7,6 +7,10 @@ $ErrorActionPreference = "Stop"
 $PgUser = if ($env:POSTGRES_USER) { $env:POSTGRES_USER } else { "yimsta" }
 $PgDb = if ($env:POSTGRES_DB) { $env:POSTGRES_DB } else { "yimsta" }
 
+Write-Host "[Yimsta Restore] Stopping api & worker before restore..."
+docker compose stop api worker
+if ($LASTEXITCODE -ne 0) { throw "Unable to stop api/worker before restore" }
+
 Write-Host "[Yimsta Restore] WARNING: replacing the contents of PostgreSQL database $PgDb..."
 Write-Host "[Yimsta Restore] Restoring PostgreSQL from $DumpFile..."
 cmd /c "type `"$DumpFile`" | docker compose exec -T postgres pg_restore -U $PgUser -d $PgDb --clean --if-exists --no-owner --no-privileges --exit-on-error --single-transaction"
