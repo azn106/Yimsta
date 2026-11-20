@@ -55,6 +55,8 @@ jobs:
         run: pnpm typecheck
       - name: Run workspace tests
         run: pnpm test
+      - name: Validate database backup and restore shell scripts
+        run: bash -n infrastructure/database/backup.sh infrastructure/database/restore.sh
       - name: Validate Python audio engine
         run: |
           python3 -m py_compile apps/audio-engine/server.py apps/audio-engine/demucs_runner.py apps/audio-engine/transcoder.py
