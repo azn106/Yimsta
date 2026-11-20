@@ -13,7 +13,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from demucs_runner import CudaUnavailableError, WarmDemucsRunner
-from server import handle_health, handle_separate, handle_transcode
+from server import app, handle_health, handle_separate, handle_transcode
 from transcoder import transcode_to_320k_mp3, verify_valid_mp3
 
 
@@ -31,6 +31,20 @@ def write_sine_wav(target: Path, duration_sec: float = 0.6, sample_rate: int = 2
 
 
 class AudioEngineTests(unittest.TestCase):
+    def test_fastapi_routes_do_not_require_response_query_parameter(self) -> None:
+        if app is None:
+            self.skipTest("FastAPI is not installed")
+
+        schema = app.openapi()
+        for path, method in (("/health", "get"), ("/transcode", "post"), ("/separate", "post")):
+            operation = schema["paths"][path][method]
+            parameters = operation.get("parameters", [])
+            self.assertFalse(
+                any(parameter.get("name") == "response" and parameter.get("in") == "query"
+                    for parameter in parameters),
+                f"{method.upper()} {path} must not expose response as a query parameter",
+            )
+
     def test_verify_valid_mp3_rejects_missing_and_corrupt_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
