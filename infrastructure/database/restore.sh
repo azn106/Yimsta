@@ -7,7 +7,7 @@ PG_USER="${POSTGRES_USER:-yimsta}"
 PG_DB="${POSTGRES_DB:-yimsta}"
 
 echo "[Yimsta Restore] Stopping api & worker before restore..."
-docker compose stop api worker
+docker compose stop --timeout 1800 worker api
 
 echo "[Yimsta Restore] WARNING: replacing the contents of PostgreSQL database $PG_DB..."
 echo "[Yimsta Restore] Restoring PostgreSQL from $DUMP_FILE..."
