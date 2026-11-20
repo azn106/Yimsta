@@ -179,7 +179,14 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
     socket.disconnect();
   });
 
-  it('rejects cross-origin state changes authenticated by the HttpOnly session cookie', async () => {
+  it('allows configured cookie-authenticated mutations and rejects cross-origin CSRF attempts', async () => {
+    await request(httpServer)
+      .post('/api/karaoke/sessions')
+      .set('Cookie', `yimsta_token=${adminToken}`)
+      .set('Origin', 'http://localhost:5173')
+      .send({ name: 'Allowed Cookie Origin' })
+      .expect(201);
+
     await request(httpServer)
       .post('/api/karaoke/sessions')
       .set('Cookie', `yimsta_token=${adminToken}`)
