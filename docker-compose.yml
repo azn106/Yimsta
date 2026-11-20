@@ -94,7 +94,10 @@ services:
     volumes:
       - yimsta_storage:/data
     healthcheck:
-      test: ["CMD-SHELL", "node -e \\"fetch('http://127.0.0.1:3001/api/health').then(async r=>{if(!r.ok)process.exit(1);const j=await r.json();process.exit(j.ok?0:1)}).catch(()=>process.exit(1))\\""]
+      test:
+        - CMD-SHELL
+        - >-
+          node -e "fetch('http://127.0.0.1:3001/api/health').then(async r=>{if(!r.ok)process.exit(1);const j=await r.json();process.exit(j.ok?0:1)}).catch(()=>process.exit(1))"
       interval: 10s
       timeout: 5s
       retries: 6
