@@ -10,7 +10,7 @@
   },
   "scripts": {
     "build": "corepack pnpm -r --workspace-concurrency=1 build",
-    "dev": "corepack pnpm --filter @yimsta/api... build && corepack pnpm --filter @yimsta/web... build && corepack pnpm --parallel --filter @yimsta/api --filter @yimsta/web dev",
+    "dev": "DISABLE_HMR=true PREVIEW_MODE=true AUTO_REGISTER_SAMPLE_LIBRARY=true tsx server.ts",
     "dev:api": "corepack pnpm --filter @yimsta/api... build && corepack pnpm --filter @yimsta/api dev",
     "dev:worker": "corepack pnpm --filter @yimsta/worker... build && corepack pnpm --filter @yimsta/worker dev",
     "dev:web": "corepack pnpm --filter @yimsta/web... build && corepack pnpm --filter @yimsta/web dev",
