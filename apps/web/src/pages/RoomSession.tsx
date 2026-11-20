@@ -90,13 +90,10 @@ export default function RoomSession() {
     if (!sessionId) return;
     const userToken = getAuthToken();
     const guestJwt = getGuestToken(sessionId);
-    if (!userToken && !guestJwt) {
-      navigate('/join');
-      return;
-    }
-
+    // If no JavaScript token is present, the browser still sends the HttpOnly
+    // yimsta_token cookie with this same-origin Socket.IO handshake.
     const socket = io('/karaoke', {
-      auth: userToken ? { token: userToken } : { guestJwt },
+      auth: userToken ? { token: userToken } : guestJwt ? { guestJwt } : {},
       transports: ['websocket', 'polling'],
     });
     socketRef.current = socket;
