@@ -105,7 +105,8 @@ class FallbackHttpHandler(BaseHTTPRequestHandler):
 
 def create_app():
     try:
-        from fastapi import FastAPI, Response
+        from fastapi import FastAPI
+        from fastapi.responses import JSONResponse
         from pydantic import BaseModel
 
         app = FastAPI(title="Yimsta Audio Engine", version="1.0.0")
@@ -129,22 +130,19 @@ def create_app():
             artwork_path: Optional[str] = None
 
         @app.get("/health")
-        def health(response: Response):
+        def health():
             code, payload = handle_health()
-            response.status_code = code
-            return payload
+            return JSONResponse(status_code=code, content=payload)
 
         @app.post("/transcode")
-        def transcode(req: TranscodeReq, response: Response):
+        def transcode(req: TranscodeReq):
             code, payload = handle_transcode(req.model_dump())
-            response.status_code = code
-            return payload
+            return JSONResponse(status_code=code, content=payload)
 
         @app.post("/separate")
-        def separate(req: SeparateReq, response: Response):
+        def separate(req: SeparateReq):
             code, payload = handle_separate(req.model_dump())
-            response.status_code = code
-            return payload
+            return JSONResponse(status_code=code, content=payload)
 
         return app
     except ImportError:
