@@ -9,6 +9,13 @@ import type { PlaybackSyncPulse, SessionStateDto } from '@yimsta/contracts';
 import { createYimstaNestApp, type YimstaNestHandle } from '../../apps/api/src/create-app.js';
 import { createOutboxEnvelope } from '@yimsta/db';
 
+function extractAuthCookieToken(setCookie: string[] | string | undefined): string {
+  const header = Array.isArray(setCookie) ? setCookie[0] : setCookie;
+  const match = header?.match(/(?:^|;\s*)yimsta_token=([^;]+)/);
+  if (!match) throw new Error('Expected the server to issue an HttpOnly yimsta_token cookie');
+  return decodeURIComponent(match[1]);
+}
+
 describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
   let tmpRoot: string;
   let libDir: string;
@@ -60,6 +67,21 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
+  it('allows only explicitly configured browser origins for credentialed API CORS', async () => {
+    const allowed = await request(httpServer)
+      .get('/api/setup/status')
+      .set('Origin', 'http://localhost:5173')
+      .expect(200);
+    expect(allowed.headers['access-control-allow-origin']).toBe('http://localhost:5173');
+    expect(allowed.headers['access-control-allow-credentials']).toBe('true');
+
+    const rejected = await request(httpServer)
+      .get('/api/setup/status')
+      .set('Origin', 'https://untrusted.example')
+      .expect(200);
+    expect(rejected.headers['access-control-allow-origin']).toBeUndefined();
+  });
+
   it('completes setup, issues OpenAPI docs, and enforces RBAC & last-admin protection', async () => {
     const status0 = await request(httpServer).get('/api/setup/status').expect(200);
     expect(status0.body.setupCompleted).toBe(false);
@@ -74,7 +96,9 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
       })
       .expect(201);
 
-    adminToken = setupRes.body.token;
+    adminToken = extractAuthCookieToken(setupRes.headers['set-cookie']);
+    expect(setupRes.body).not.toHaveProperty('token');
+    expect(setupRes.headers['set-cookie']?.[0]).toMatch(/HttpOnly/i);
     expect(setupRes.body.user.role).toBe('admin');
 
     const docs = await request(httpServer).get('/api/docs.json').expect(200);
@@ -99,6 +123,47 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
       .delete(`/api/users/${setupRes.body.user.id}`)
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(409);
+  });
+
+  it('authenticates HTTP requests with the HttpOnly cookie and no bearer token', async () => {
+    const response = await request(httpServer)
+      .get('/api/auth/me')
+      .set('Cookie', `yimsta_token=${adminToken}`)
+      .expect(200);
+    expect(response.body.user.username).toBe('hostadmin');
+  });
+
+
+  it('rejects untrusted browser origins at the Socket.IO handshake', async () => {
+    const socket = ioClient(`${baseUrl}/karaoke`, {
+      auth: {},
+      extraHeaders: { Origin: 'https://untrusted.example' },
+      transports: ['polling'],
+      reconnection: false,
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      socket.once('connect', () => reject(new Error('Untrusted Socket.IO origin was accepted')));
+      socket.once('connect_error', () => resolve());
+    });
+    expect(socket.connected).toBe(false);
+    socket.disconnect();
+  });
+
+  it('allows configured cookie-authenticated mutations and rejects cross-origin CSRF attempts', async () => {
+    await request(httpServer)
+      .post('/api/karaoke/sessions')
+      .set('Cookie', `yimsta_token=${adminToken}`)
+      .set('Origin', 'http://localhost:5173')
+      .send({ name: 'Allowed Cookie Origin' })
+      .expect(201);
+
+    await request(httpServer)
+      .post('/api/karaoke/sessions')
+      .set('Cookie', `yimsta_token=${adminToken}`)
+      .set('Origin', 'https://untrusted.example')
+      .send({ name: 'CSRF Attempt' })
+      .expect(403);
   });
 
   it('retires downloader_concurrency completely from settings API', async () => {
@@ -428,7 +493,8 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
       .post('/api/auth/login')
       .send({ username: 'member1', password: 'memberpassword123' })
       .expect(200);
-    const memberToken: string = memberLogin.body.token;
+    const memberToken = extractAuthCookieToken(memberLogin.headers['set-cookie']);
+    expect(memberLogin.body).not.toHaveProperty('token');
 
     const hostRoom = await request(httpServer)
       .post('/api/karaoke/sessions')

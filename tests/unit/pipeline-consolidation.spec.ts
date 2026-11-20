@@ -672,7 +672,9 @@ fs.copyFileSync(${JSON.stringify(realSamplePath)}, target);
           libraryPath: libDir,
         })
         .expect(201);
-      const adminToken = setupRes.body.token;
+      const setupCookie = setupRes.headers['set-cookie']?.[0] as string | undefined;
+      const adminToken = decodeURIComponent(setupCookie?.match(/yimsta_token=([^;]+)/)?.[1] ?? '');
+      expect(adminToken).toBeTruthy();
 
       const songsRes = await request(httpServer)
         .get('/api/songs')

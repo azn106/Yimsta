@@ -11,7 +11,15 @@ from transcoder import TranscodeError, transcode_to_320k_mp3
 
 def handle_health(runner: Any = RUNNER_SINGLETON) -> tuple[int, dict[str, Any]]:
     caps = runner.get_capabilities()
-    return 200, {"status": "ok", "engine": "yimsta-audio-engine", **caps}
+    cuda_required = os.environ.get("REQUIRE_CUDA", "false").strip().lower() in {"1", "true", "yes"}
+    cuda_available = bool(caps.get("cuda_available"))
+    healthy = not cuda_required or cuda_available
+    return (200 if healthy else 503), {
+        "status": "ok" if healthy else "degraded",
+        "engine": "yimsta-audio-engine",
+        "cuda_required": cuda_required,
+        **caps,
+    }
 
 
 def handle_transcode(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -121,8 +129,9 @@ def create_app():
             artwork_path: Optional[str] = None
 
         @app.get("/health")
-        def health():
-            _, payload = handle_health()
+        def health(response: Response):
+            code, payload = handle_health()
+            response.status_code = code
             return payload
 
         @app.post("/transcode")

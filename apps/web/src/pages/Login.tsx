@@ -2,7 +2,6 @@ import { FormEvent, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { LogIn, Mic, QrCode } from 'lucide-react';
 import { queryClient, apiRequest } from '../lib/api.js';
-import { setAuthToken } from '../lib/auth.js';
 
 export default function Login() {
   const [username, setUsername] = useState('');
@@ -16,11 +15,10 @@ export default function Login() {
     setError('');
     setLoading(true);
     try {
-      const res = await apiRequest<{ token: string }>('/api/auth/login', {
+      await apiRequest<{ user: unknown }>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({ username, password }),
       });
-      if (res.token) setAuthToken(res.token);
       await queryClient.invalidateQueries({ queryKey: ['auth-me'] });
       navigate('/');
     } catch (err) {

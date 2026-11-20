@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import fsSync from 'node:fs';
 import path from 'node:path';
+import type { IncomingMessage } from 'node:http';
 import type { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { IoAdapter } from '@nestjs/platform-socket.io';
@@ -123,6 +124,28 @@ async function verifyOutboxDeadLetterConsistency(
   };
 }
 
+function getAllowedOrigins(configuredOrigins: string): Set<string> {
+  return new Set(
+    configuredOrigins
+      .split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean),
+  );
+}
+
+function createOriginPolicy(configuredOrigins: string) {
+  const allowedOrigins = getAllowedOrigins(configuredOrigins);
+
+  return (origin: string | undefined, callback: (error: Error | null, allowed?: boolean) => void) => {
+    // Requests without an Origin header are non-browser clients (health checks, workers, etc.).
+    if (!origin || allowedOrigins.has(origin)) {
+      callback(null, true);
+      return;
+    }
+    callback(null, false);
+  };
+}
+
 class YimstaSocketIoAdapter extends IoAdapter {
   constructor(
     app: INestApplication,
@@ -132,9 +155,21 @@ class YimstaSocketIoAdapter extends IoAdapter {
   }
 
   override createIOServer(port: number, options?: ServerOptions) {
+    const allowedOrigins = getAllowedOrigins(this.ctx.config.appOrigin);
     const io = super.createIOServer(port, {
       ...options,
-      cors: { origin: true, credentials: true },
+      cors: { origin: createOriginPolicy(this.ctx.config.appOrigin), credentials: true },
+      allowRequest: (
+        request: IncomingMessage,
+        callback: (error: string | null | undefined, success: boolean) => void,
+      ) => {
+        const origin = request.headers.origin;
+        if (!origin || allowedOrigins.has(origin)) {
+          callback(null, true);
+          return;
+        }
+        callback('Origin not allowed by Yimsta Socket.IO policy', false);
+      },
     });
     if (this.ctx.redis && this.ctx.redisSub) {
       io.adapter(createAdapter(this.ctx.redis, this.ctx.redisSub));
@@ -166,7 +201,7 @@ export async function createYimstaNestApp(
   });
 
   app.enableCors({
-    origin: true,
+    origin: createOriginPolicy(ctx.config.appOrigin),
     credentials: true,
   });
 
@@ -182,6 +217,22 @@ export async function createYimstaNestApp(
     expressInstance.set('trust proxy', 1);
   }
   expressInstance.use(cookieParser());
+  const allowedOrigins = getAllowedOrigins(ctx.config.appOrigin);
+  expressInstance.use((req, res, next) => {
+    const isUnsafeMethod = !['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase());
+    const cookies = (req as express.Request & { cookies?: Record<string, string> }).cookies;
+    if (isUnsafeMethod && cookies?.yimsta_token) {
+      const origin = req.get('origin');
+      if (!origin || !allowedOrigins.has(origin)) {
+        res.status(403).json({
+          error: 'Cross-origin request rejected for cookie-authenticated session',
+          code: 'CSRF_ORIGIN_REJECTED',
+        });
+        return;
+      }
+    }
+    next();
+  });
   app.useGlobalFilters(new YimstaExceptionFilter());
   app.useWebSocketAdapter(new YimstaSocketIoAdapter(app, ctx));
 

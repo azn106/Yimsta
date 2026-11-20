@@ -9,6 +9,22 @@ jobs:
   yimsta:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      TEST_DATABASE_URL: postgresql://yimsta:yimsta-ci-password@localhost:5432/yimsta_test
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: yimsta_test
+          POSTGRES_USER: yimsta
+          POSTGRES_PASSWORD: yimsta-ci-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U yimsta -d yimsta_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -26,6 +42,11 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Install FFmpeg for audio-engine integration tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
+          ffmpeg -version
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
       - name: Build all workspace packages
@@ -34,7 +55,71 @@ jobs:
         run: pnpm typecheck
       - name: Run workspace tests
         run: pnpm test
+      - name: Validate database backup and restore shell scripts
+        run: bash -n infrastructure/database/backup.sh infrastructure/database/restore.sh
+      - name: Validate PowerShell backup and restore scripts
+        shell: pwsh
+        run: |
+          $files = @(
+            "infrastructure/database/backup.ps1",
+            "infrastructure/database/restore.ps1"
+          )
+          foreach ($file in $files) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_ }
+              exit 1
+            }
+          }
       - name: Validate Python audio engine
         run: |
           python3 -m py_compile apps/audio-engine/server.py apps/audio-engine/demucs_runner.py apps/audio-engine/transcoder.py
           python3 apps/audio-engine/tests/test_audio_engine.py -v
+      - name: Validate Docker Compose configuration
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+      - name: Build API, worker, and web container images
+        run: docker compose build api worker web
+      - name: Smoke-test PostgreSQL, Redis, API, web, and Caddy startup
+        run: |
+          docker compose up -d postgres redis api web caddy
+          API_HEALTH=""
+          CADDY_HEALTH=""
+          for attempt in $(seq 1 60); do
+            API_ID="$(docker compose ps -q api)"
+            CADDY_ID="$(docker compose ps -q caddy)"
+            if [ -n "$API_ID" ] && [ -n "$CADDY_ID" ]; then
+              API_HEALTH="$(docker inspect --format='{{.State.Health.Status}}' "$API_ID" 2>/dev/null || true)"
+              CADDY_HEALTH="$(docker inspect --format='{{.State.Health.Status}}' "$CADDY_ID" 2>/dev/null || true)"
+              if [ "$API_HEALTH" = "healthy" ] && [ "$CADDY_HEALTH" = "healthy" ]; then break; fi
+            fi
+            sleep 5
+          done
+          docker compose ps
+          test "$API_HEALTH" = "healthy"
+          test "$CADDY_HEALTH" = "healthy"
+          curl --fail --silent --show-error http://127.0.0.1:80/api/health
+          curl --fail --silent --show-error http://127.0.0.1:80/ > /dev/null
+          docker compose down --volumes --remove-orphans
+
+  audio-engine-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Build CUDA audio-engine image
+        run: docker build --file infrastructure/docker/audio-engine.Dockerfile --tag yimsta-audio-engine:ci .
+      - name: Smoke-test audio-engine container without GPU requirements
+        run: |
+          docker run -d --name yimsta-audio-engine-ci -p 8000:8000 -e REQUIRE_CUDA=false yimsta-audio-engine:ci
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8000/health > /tmp/audio-engine-health.json; then break; fi
+            sleep 5
+          done
+          cat /tmp/audio-engine-health.json
+          python3 -c "import json; data=json.load(open('/tmp/audio-engine-health.json')); assert data['status'] == 'ok' and data['cuda_available'] is False"
+          docker rm -f yimsta-audio-engine-ci

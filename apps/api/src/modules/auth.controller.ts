@@ -81,7 +81,6 @@ export class AuthController {
     setAuthCookie(res, req, this.ctx, result.token);
     return {
       user: result.user,
-      token: result.token,
       libraryId: createdLibraryId,
     };
   }
@@ -104,7 +103,7 @@ export class AuthController {
     const input = LoginRequestSchema.parse(body);
     const result = await this.ctx.authService.login(input.username, input.password);
     setAuthCookie(res, req, this.ctx, result.token);
-    return result;
+    return { user: result.user };
   }
 
   @Post('auth/logout')
