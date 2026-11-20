@@ -1,9 +1,7 @@
 import { FormEvent, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { FolderPlus, Mic } from 'lucide-react';
-import type { UserSummary } from '@yimsta/contracts';
 import { apiRequest } from '../lib/api.js';
-import { setAuthToken } from '../lib/auth.js';
 
 export default function Setup({ onSetupComplete }: { onSetupComplete?: () => void }) {
   const [username, setUsername] = useState('admin');
@@ -28,11 +26,10 @@ export default function Setup({ onSetupComplete }: { onSetupComplete?: () => voi
     }
     setLoading(true);
     try {
-      const res = await apiRequest<{ user: UserSummary; token: string }>('/api/setup', {
+      await apiRequest('/api/setup', {
         method: 'POST',
         body: JSON.stringify({ username, password, libraryName, libraryPath }),
       });
-      if (res.token) setAuthToken(res.token);
       onSetupComplete?.();
       navigate('/');
     } catch (err) {
