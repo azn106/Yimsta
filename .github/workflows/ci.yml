@@ -6,40 +6,9 @@ on:
     branches: [main]
 
 jobs:
-  legacy-root:
+  yimsta:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 12.21.0
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - name: Install root dependencies
-        run: npm ci
-      - name: Install Yimsta workspace dependencies
-        run: pnpm --dir yimsta install --frozen-lockfile
-      - name: Build Yimsta API and its workspace dependencies
-        run: pnpm --dir yimsta --filter @yimsta/api... build
-      - name: Type-check root app
-        run: npm run lint
-      - name: Run root tests
-        run: npm test
-      - name: Build root app
-        run: npm run build
-
-  yimsta-workspace:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: yimsta
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -52,7 +21,11 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: yimsta/pnpm-lock.yaml
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
       - name: Build all workspace packages
@@ -61,3 +34,7 @@ jobs:
         run: pnpm typecheck
       - name: Run workspace tests
         run: pnpm test
+      - name: Validate Python audio engine
+        run: |
+          python3 -m py_compile apps/audio-engine/server.py apps/audio-engine/demucs_runner.py apps/audio-engine/transcoder.py
+          python3 apps/audio-engine/tests/test_audio_engine.py -v

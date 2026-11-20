@@ -1,12 +1,42 @@
-node_modules
-dist
-data
-media
+# Git & CI
 .git
 .github
-*.log
-.DS_Store
-cookies.txt
+.gitignore
+
+# Dependencies & build outputs (rebuilt cleanly inside Docker stages)
+node_modules
+**/node_modules
+dist
+**/dist
+*.tsbuildinfo
+
+# Local runtime & preview storage (persisted via Docker named volumes at runtime)
+storage
+storage-preview
+backups
+data
+sample
+metadata.json
+
+# Environment & secrets (never bake host .env into images)
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+
+# Tests, coverage & reports
+tests
+playwright-report
+test-results
+coverage
+
+# Python caches
+**/__pycache__
+**/*.pyc
+.pytest_cache
+
+# Logs & OS junk
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db
