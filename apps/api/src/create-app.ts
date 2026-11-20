@@ -123,7 +123,9 @@ async function verifyOutboxDeadLetterConsistency(
   };
 }
 
-function createOriginPolicy(configuredOrigins: string) {
+function createOriginPolicy(
+  configuredOrigins: string,
+): NonNullable<ServerOptions['cors']>['origin'] {
   const allowedOrigins = new Set(
     configuredOrigins
       .split(',')
@@ -131,7 +133,7 @@ function createOriginPolicy(configuredOrigins: string) {
       .filter(Boolean),
   );
 
-  return (origin: string | undefined, callback: (error: Error | null, allowed?: boolean) => void) => {
+  return (origin, callback) => {
     // Requests without an Origin header are non-browser clients (health checks, workers, etc.).
     if (!origin || allowedOrigins.has(origin)) {
       callback(null, true);
