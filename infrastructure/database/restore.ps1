@@ -8,7 +8,7 @@ $PgUser = if ($env:POSTGRES_USER) { $env:POSTGRES_USER } else { "yimsta" }
 $PgDb = if ($env:POSTGRES_DB) { $env:POSTGRES_DB } else { "yimsta" }
 
 Write-Host "[Yimsta Restore] Stopping api & worker before restore..."
-docker compose stop api worker
+docker compose stop --timeout 1800 worker api
 if ($LASTEXITCODE -ne 0) { throw "Unable to stop api/worker before restore" }
 
 Write-Host "[Yimsta Restore] WARNING: replacing the contents of PostgreSQL database $PgDb..."
