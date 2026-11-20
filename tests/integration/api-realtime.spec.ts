@@ -117,17 +117,32 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
   });
 
   it('authenticates same-origin Socket.IO sessions using the HttpOnly user cookie', async () => {
+    const created = await request(httpServer)
+      .post('/api/karaoke/sessions')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Cookie Socket Room' })
+      .expect(201);
+    const sessionId: string = created.body.session.id;
+
     const socket = ioClient(`${baseUrl}/karaoke`, {
       auth: {},
       extraHeaders: { Cookie: `yimsta_token=${adminToken}` },
       transports: ['websocket'],
+      reconnection: false,
     });
 
     await new Promise<void>((resolve, reject) => {
-      socket.once('connect', resolve);
+      socket.once('room:error', (payload: { message?: string }) =>
+        reject(new Error(payload.message ?? 'Socket cookie authentication failed')),
+      );
       socket.once('connect_error', reject);
+      socket.once('connect', () => {
+        socket.emit('room:join', { sessionId, role: 'stage' }, (ack: { ok: boolean; error?: string }) => {
+          if (ack.ok) resolve();
+          else reject(new Error(ack.error ?? 'Cookie-authenticated room join failed'));
+        });
+      });
     });
-    expect(socket.connected).toBe(true);
     socket.disconnect();
   });
 
