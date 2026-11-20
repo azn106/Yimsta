@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import math
+import os
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 import wave
 from pathlib import Path
 import sys
@@ -73,6 +75,17 @@ class AudioEngineTests(unittest.TestCase):
         )
         self.assertEqual(code, 503)
         self.assertEqual(payload["code"], "CUDA_UNAVAILABLE")
+
+    def test_health_fails_when_cuda_is_required_but_unavailable(self) -> None:
+        class NoCudaRunner:
+            def get_capabilities(self):
+                return {"cuda_available": False, "device_name": None}
+
+        with patch.dict(os.environ, {"REQUIRE_CUDA": "true"}):
+            code, health = handle_health(runner=NoCudaRunner())
+        self.assertEqual(code, 503)
+        self.assertEqual(health["status"], "degraded")
+        self.assertTrue(health["cuda_required"])
 
     def test_http_handlers_health_and_transcode(self) -> None:
         code, health = handle_health()
