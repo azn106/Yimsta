@@ -56,7 +56,6 @@ interface JoinedRoomContext {
 
 @WebSocketGateway({
   namespace: '/karaoke',
-  cors: { origin: true, credentials: true },
 })
 export class KaraokeGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @WebSocketServer()
