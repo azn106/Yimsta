@@ -132,12 +132,10 @@ function getAllowedOrigins(configuredOrigins: string): Set<string> {
   );
 }
 
-function createOriginPolicy(
-  configuredOrigins: string,
-): NonNullable<ServerOptions['cors']>['origin'] {
+function createOriginPolicy(configuredOrigins: string) {
   const allowedOrigins = getAllowedOrigins(configuredOrigins);
 
-  return (origin, callback) => {
+  return (origin: string | undefined, callback: (error: Error | null, allowed?: boolean) => void) => {
     // Requests without an Origin header are non-browser clients (health checks, workers, etc.).
     if (!origin || allowedOrigins.has(origin)) {
       callback(null, true);
