@@ -32,8 +32,43 @@ function resolveSampleMp3(): string {
   throw new Error(`Sample MP3 not found in candidates: ${candidates.join(', ')}`);
 }
 
+function createSuccessfulLyricsService(baseDir: string): LyricsService {
+  return new LyricsService(
+    [{
+      id: 'lrclib',
+      async fetchLyrics(query) {
+        return {
+          lrcContent: [
+            '[00:01.00]First lyric line',
+            '[00:05.00]Second lyric line',
+            '[00:09.00]Third lyric line',
+          ].join('\\n'),
+          candTitle: query.title,
+          candArtist: query.artist,
+          candDurationSec: query.durationSec,
+        };
+      },
+    }],
+    path.join(baseDir, 'mxm.txt'),
+  );
+}
+
+function createFailingLyricsService(baseDir: string): LyricsService {
+  return new LyricsService(
+    [{
+      id: 'lrclib',
+      async fetchLyrics() {
+        throw new Error('Lyrics provider unavailable');
+      },
+    }],
+    path.join(baseDir, 'mxm.txt'),
+  );
+}
+
 async function createTestHarness(baseDir: string, options?: {
   autoSeparateInstrumental?: boolean;
+  autoFetchLyrics?: boolean;
+  lyricsService?: LyricsService;
   audioEngine?: AudioEngineClient;
   mediaStorage?: MediaAssetStorage;
   mediaRepo?: InMemoryMediaAssetRepository;
@@ -57,7 +92,7 @@ async function createTestHarness(baseDir: string, options?: {
   const store = new InMemoryYimstaStore();
   store.data.settings.set('downloader', {
     autoSeparateInstrumental: options?.autoSeparateInstrumental ?? true,
-    autoFetchLyrics: false,
+    autoFetchLyrics: options?.autoFetchLyrics ?? false,
     audioBitrateKbps: 320,
     preferInstrumentalOnReady: true,
   });
@@ -69,7 +104,7 @@ async function createTestHarness(baseDir: string, options?: {
   const mediaStorage =
     options?.mediaStorage ?? new MediaAssetStorage(mediaRoot, stagingRoot, mediaRepo);
   const library = await catalogRepo.createLibrary('Test Library', libDir);
-  const lyricsService = new LyricsService([], path.join(baseDir, 'mxm.txt'));
+  const lyricsService = options?.lyricsService ?? new LyricsService([], path.join(baseDir, 'mxm.txt'));
 
   const pipelineService = new PipelineService(
     pipelineRepo,
@@ -179,7 +214,11 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
 
   it('1. Original download + Demucs instrumental generation succeed: activates both variants and marks track ready', async () => {
     const dir = path.join(tmpRoot, 'case-1-success');
-    const h = await createTestHarness(dir, { autoSeparateInstrumental: true });
+    const h = await createTestHarness(dir, {
+      autoSeparateInstrumental: true,
+      autoFetchLyrics: true,
+      lyricsService: createSuccessfulLyricsService(dir),
+    });
     const created = await enqueueSingleTrack(h);
     const trackId = created.tracks[0].id;
 
@@ -194,6 +233,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     const song = songs[0];
     expect(song.mainAudioPath && fsSync.existsSync(song.mainAudioPath)).toBe(true);
     expect(song.instrumentalAudioPath && fsSync.existsSync(song.instrumentalAudioPath)).toBe(true);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA - Snooze.lrc'))).toBe(true);
     expect(h.mediaStorage.resolveActivePath(song.id, 'original')).toBeTruthy();
     expect(h.mediaStorage.resolveActivePath(song.id, 'instrumental')).toBeTruthy();
 
@@ -220,6 +260,8 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
 
     const h = await createTestHarness(dir, {
       autoSeparateInstrumental: true,
+      autoFetchLyrics: true,
+      lyricsService: createSuccessfulLyricsService(dir),
       audioEngine: failingEngine,
     });
     const created = await enqueueSingleTrack(h);
@@ -235,6 +277,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(songs).toHaveLength(1);
     const song = songs[0];
     expect(song.mainAudioPath && fsSync.existsSync(song.mainAudioPath)).toBe(true);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA - Snooze.lrc'))).toBe(true);
     expect(song.instrumentalAudioPath).toBeNull();
     expect(h.mediaStorage.resolveActivePath(song.id, 'original')).toBeTruthy();
     expect(h.mediaStorage.resolveActivePath(song.id, 'instrumental')).toBeNull();
@@ -438,6 +481,8 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
 
     const h = await createTestHarness(dir, {
       autoSeparateInstrumental: true,
+      autoFetchLyrics: true,
+      lyricsService: createSuccessfulLyricsService(dir),
       audioEngine: cancellingEngine,
     });
     pipelineRepoRef = h.pipelineRepo;
@@ -714,5 +759,51 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     ]);
     expect(trackEvents.map((e) => e.aggregateVersion)).toEqual([1, 2, 3, 4]);
     expect(trackEvents.some((e) => e.eventType === 'download.track.failed')).toBe(false);
+  });
+
+  it('16. Lyrics provider failure does not prevent successful instrumental processing', async () => {
+    const dir = path.join(tmpRoot, 'case-16-lyrics-provider-failure');
+    const h = await createTestHarness(dir, {
+      autoSeparateInstrumental: true,
+      autoFetchLyrics: true,
+      lyricsService: createFailingLyricsService(dir),
+    });
+    const created = await enqueueSingleTrack(h);
+    await h.processor.processTrackJob(created.tracks[0].id);
+
+    const jobState = await h.pipelineRepo.findDownloadJob(created.job.id);
+    expect(jobState?.tracks[0].status).toBe('ready');
+    const song = (await h.catalogRepo.listSongs())[0];
+    expect(song.mainAudioPath && fsSync.existsSync(song.mainAudioPath)).toBe(true);
+    expect(song.instrumentalAudioPath && fsSync.existsSync(song.instrumentalAudioPath)).toBe(true);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA - Snooze.lrc'))).toBe(false);
+  });
+
+  it('17. Lyrics and instrumental failures preserve the original recording and fail the track', async () => {
+    const dir = path.join(tmpRoot, 'case-17-lyrics-and-instrumental-failure');
+    const failingEngine = new AudioEngineClient('http://127.0.0.1:9999', 5000, async (input) => {
+      if (String(input).endsWith('/health')) {
+        return new Response(JSON.stringify({ ok: true, cuda_available: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ detail: 'Demucs CUDA OOM' }), { status: 500 });
+    });
+    const h = await createTestHarness(dir, {
+      autoSeparateInstrumental: true,
+      autoFetchLyrics: true,
+      lyricsService: createFailingLyricsService(dir),
+      audioEngine: failingEngine,
+    });
+    const created = await enqueueSingleTrack(h);
+    const trackId = created.tracks[0].id;
+    await h.processor.processTrackJob(trackId);
+
+    const jobState = await h.pipelineRepo.findDownloadJob(created.job.id);
+    expect(jobState?.tracks[0].status).toBe('failed');
+    expect(jobState?.tracks[0].error).toContain('Demucs CUDA OOM');
+    const song = (await h.catalogRepo.listSongs())[0];
+    expect(song.mainAudioPath && fsSync.existsSync(song.mainAudioPath)).toBe(true);
+    expect(song.instrumentalAudioPath).toBeNull();
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA - Snooze.lrc'))).toBe(false);
+    expect(h.mediaStorage.resolveActivePath(song.id, 'original')).toBeTruthy();
   });
 });
