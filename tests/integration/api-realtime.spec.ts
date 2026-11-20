@@ -127,7 +127,7 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
     const socket = ioClient(`${baseUrl}/karaoke`, {
       auth: {},
       extraHeaders: { Cookie: `yimsta_token=${adminToken}` },
-      transports: ['websocket'],
+      transports: ['polling'],
       reconnection: false,
     });
 
@@ -150,7 +150,7 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
     const socket = ioClient(`${baseUrl}/karaoke`, {
       auth: {},
       extraHeaders: { Origin: 'https://untrusted.example' },
-      transports: ['websocket'],
+      transports: ['polling'],
       reconnection: false,
     });
 
