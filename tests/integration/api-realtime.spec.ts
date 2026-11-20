@@ -11,7 +11,7 @@ import { createOutboxEnvelope } from '@yimsta/db';
 
 function extractAuthCookieToken(setCookie: string[] | string | undefined): string {
   const header = Array.isArray(setCookie) ? setCookie[0] : setCookie;
-  const match = header?.match(/(?:^|;\\s*)yimsta_token=([^;]+)/);
+  const match = header?.match(/(?:^|;\s*)yimsta_token=([^;]+)/);
   if (!match) throw new Error('Expected the server to issue an HttpOnly yimsta_token cookie');
   return decodeURIComponent(match[1]);
 }
