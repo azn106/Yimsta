@@ -104,3 +104,12 @@ jobs:
           curl --fail --silent --show-error http://127.0.0.1:80/api/health
           curl --fail --silent --show-error http://127.0.0.1:80/ > /dev/null
           docker compose down --volumes --remove-orphans
+
+  audio-engine-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Build CUDA audio-engine image
+        run: docker build --file infrastructure/docker/audio-engine.Dockerfile --tag yimsta-audio-engine:ci .
