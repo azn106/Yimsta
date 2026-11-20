@@ -9,6 +9,13 @@ import type { PlaybackSyncPulse, SessionStateDto } from '@yimsta/contracts';
 import { createYimstaNestApp, type YimstaNestHandle } from '../../apps/api/src/create-app.js';
 import { createOutboxEnvelope } from '@yimsta/db';
 
+function extractAuthCookieToken(setCookie: string[] | string | undefined): string {
+  const header = Array.isArray(setCookie) ? setCookie[0] : setCookie;
+  const match = header?.match(/(?:^|;\\s*)yimsta_token=([^;]+)/);
+  if (!match) throw new Error('Expected the server to issue an HttpOnly yimsta_token cookie');
+  return decodeURIComponent(match[1]);
+}
+
 describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
   let tmpRoot: string;
   let libDir: string;
@@ -89,7 +96,7 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
       })
       .expect(201);
 
-    adminToken = setupRes.body.token;
+    adminToken = extractAuthCookieToken(setupRes.headers['set-cookie']);
     expect(setupRes.body.user.role).toBe('admin');
 
     const docs = await request(httpServer).get('/api/docs.json').expect(200);
@@ -498,7 +505,7 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
       .post('/api/auth/login')
       .send({ username: 'member1', password: 'memberpassword123' })
       .expect(200);
-    const memberToken: string = memberLogin.body.token;
+    const memberToken = extractAuthCookieToken(memberLogin.headers['set-cookie']);
 
     const hostRoom = await request(httpServer)
       .post('/api/karaoke/sessions')
