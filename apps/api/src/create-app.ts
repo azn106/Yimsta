@@ -123,6 +123,24 @@ async function verifyOutboxDeadLetterConsistency(
   };
 }
 
+function createOriginPolicy(configuredOrigins: string) {
+  const allowedOrigins = new Set(
+    configuredOrigins
+      .split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean),
+  );
+
+  return (origin: string | undefined, callback: (error: Error | null, allowed?: boolean) => void) => {
+    // Requests without an Origin header are non-browser clients (health checks, workers, etc.).
+    if (!origin || allowedOrigins.has(origin)) {
+      callback(null, true);
+      return;
+    }
+    callback(new Error('Origin not allowed by Yimsta CORS policy'));
+  };
+}
+
 class YimstaSocketIoAdapter extends IoAdapter {
   constructor(
     app: INestApplication,
@@ -134,7 +152,7 @@ class YimstaSocketIoAdapter extends IoAdapter {
   override createIOServer(port: number, options?: ServerOptions) {
     const io = super.createIOServer(port, {
       ...options,
-      cors: { origin: true, credentials: true },
+      cors: { origin: createOriginPolicy(this.ctx.config.appOrigin), credentials: true },
     });
     if (this.ctx.redis && this.ctx.redisSub) {
       io.adapter(createAdapter(this.ctx.redis, this.ctx.redisSub));
@@ -166,7 +184,7 @@ export async function createYimstaNestApp(
   });
 
   app.enableCors({
-    origin: true,
+    origin: createOriginPolicy(ctx.config.appOrigin),
     credentials: true,
   });
 
