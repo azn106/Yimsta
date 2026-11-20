@@ -10,7 +10,7 @@ describePostgres('PostgreSQL production bootstrap integration', () => {
 
   beforeAll(async () => {
     handle = createPgDbHandle(databaseUrl!);
-    await runInitialSqlMigration(handle.pool);
+    await runInitialSqlMigration(handle!.pool);
   });
 
   afterAll(async () => {
@@ -53,14 +53,14 @@ describePostgres('PostgreSQL production bootstrap integration', () => {
         ]);
       });
 
-      const committed = await handle.query<{ value: { committed: boolean } }>(
+      const committed = await handle!.query<{ value: { committed: boolean } }>(
         'SELECT value FROM settings WHERE key = $1',
         [key],
       );
       expect(committed.rows[0]?.value.committed).toBe(true);
 
       await expect(
-        handle.withTransaction(async (_tx, client) => {
+        handle!.withTransaction(async (_tx, client) => {
           await client.query('DELETE FROM settings WHERE key = $1', [key]);
           throw new Error('intentional rollback probe');
         }),
