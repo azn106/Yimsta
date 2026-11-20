@@ -94,7 +94,7 @@ services:
     volumes:
       - yimsta_storage:/data
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3001/api/health').then(async r=>{if(!r.ok)process.exit(1);const j=await r.json();process.exit(j.ok?0:1)}).catch(()=>process.exit(1))\""]
+      test: ["CMD-SHELL", "node -e \\"fetch('http://127.0.0.1:3001/api/health').then(async r=>{if(!r.ok)process.exit(1);const j=await r.json();process.exit(j.ok?0:1)}).catch(()=>process.exit(1))\\""]
       interval: 10s
       timeout: 5s
       retries: 6
@@ -161,6 +161,11 @@ services:
       - ./infrastructure/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    networks:
+      default: {}
+      cloudflared_bridge:
+        aliases:
+          - caddy
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:80/api/health || exit 1"]
       interval: 15s
@@ -174,3 +179,8 @@ volumes:
   yimsta_storage:
   caddy_data:
   caddy_config:
+
+networks:
+  cloudflared_bridge:
+    external: true
+    name: cloudflared_bridge
