@@ -91,6 +91,7 @@ export default function RoomSession() {
     // yimsta_token cookie with this same-origin Socket.IO handshake.
     const socket = io('/karaoke', {
       auth: guestJwt ? { guestJwt } : {},
+      withCredentials: true,
       transports: ['websocket', 'polling'],
     });
     socketRef.current = socket;
