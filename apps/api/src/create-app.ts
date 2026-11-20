@@ -154,9 +154,18 @@ class YimstaSocketIoAdapter extends IoAdapter {
   }
 
   override createIOServer(port: number, options?: ServerOptions) {
+    const allowedOrigins = getAllowedOrigins(this.ctx.config.appOrigin);
     const io = super.createIOServer(port, {
       ...options,
       cors: { origin: createOriginPolicy(this.ctx.config.appOrigin), credentials: true },
+      allowRequest: (request, callback) => {
+        const origin = request.headers.origin;
+        if (!origin || allowedOrigins.has(origin)) {
+          callback(null, true);
+          return;
+        }
+        callback('Origin not allowed by Yimsta Socket.IO policy', false);
+      },
     });
     if (this.ctx.redis && this.ctx.redisSub) {
       io.adapter(createAdapter(this.ctx.redis, this.ctx.redisSub));
