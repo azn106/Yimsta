@@ -19,7 +19,7 @@ import {
   type LyricsAppearanceSettings,
 } from '@yimsta/shared';
 import { apiRequest, ApiRequestError } from '../lib/api.js';
-import { getAuthToken, getGuestToken } from '../lib/auth.js';
+import { getGuestToken } from '../lib/auth.js';
 import { AutoResponsiveLyrics } from '../components/AutoResponsiveLyrics.js';
 import GuestRoom from '../components/GuestRoom.js';
 import HostRemoteView from '../components/HostRemoteView.js';
@@ -34,9 +34,7 @@ export default function RoomSession() {
   const role: ClientRole =
     rawRole === 'stage' || rawRole === 'host_remote' || rawRole === 'display' || rawRole === 'guest'
       ? rawRole
-      : getAuthToken()
-        ? 'stage'
-        : 'guest';
+      : 'guest';
 
   const [sessionState, setSessionState] = useState<SessionStateDto | null>(null);
   const [latestPulse, setLatestPulse] = useState<PlaybackSyncPulse | null>(null);
@@ -88,12 +86,11 @@ export default function RoomSession() {
 
   useEffect(() => {
     if (!sessionId) return;
-    const userToken = getAuthToken();
     const guestJwt = getGuestToken(sessionId);
     // If no JavaScript token is present, the browser still sends the HttpOnly
     // yimsta_token cookie with this same-origin Socket.IO handshake.
     const socket = io('/karaoke', {
-      auth: userToken ? { token: userToken } : guestJwt ? { guestJwt } : {},
+      auth: guestJwt ? { guestJwt } : {},
       transports: ['websocket', 'polling'],
     });
     socketRef.current = socket;
@@ -244,7 +241,7 @@ export default function RoomSession() {
           <p className="text-xs text-zinc-400">{errorMsg}</p>
           <button
             type="button"
-            onClick={() => navigate(getAuthToken() ? '/rooms' : '/join')}
+            onClick={() => navigate(role === 'stage' || role === 'host_remote' ? '/rooms' : '/join')}
             className="px-5 py-2.5 rounded-xl bg-[#F472B6] text-white text-xs font-bold"
           >
             Go Back
