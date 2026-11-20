@@ -62,6 +62,8 @@ export async function withGlobalGpuLock<T>(
 
   try {
     const result = await fn();
+    clearInterval(renewalTimer);
+    if (renewalInFlight) await renewalInFlight;
     if (leaseLost) throw leaseLost;
     return result;
   } finally {
