@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import fsSync from 'node:fs';
 import path from 'node:path';
+import type { IncomingMessage } from 'node:http';
 import type { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { IoAdapter } from '@nestjs/platform-socket.io';
@@ -158,7 +159,10 @@ class YimstaSocketIoAdapter extends IoAdapter {
     const io = super.createIOServer(port, {
       ...options,
       cors: { origin: createOriginPolicy(this.ctx.config.appOrigin), credentials: true },
-      allowRequest: (request, callback) => {
+      allowRequest: (
+        request: IncomingMessage,
+        callback: (error: string | null | undefined, success: boolean) => void,
+      ) => {
         const origin = request.headers.origin;
         if (!origin || allowedOrigins.has(origin)) {
           callback(null, true);
