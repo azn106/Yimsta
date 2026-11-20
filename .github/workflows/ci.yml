@@ -82,7 +82,25 @@ jobs:
           cp .env.example .env
           docker compose config --quiet
       - name: Build API, worker, and web container images
+        run: docker compose build api worker web
+      - name: Smoke-test PostgreSQL, Redis, API, web, and Caddy startup
         run: |
-          docker build --file infrastructure/docker/api.Dockerfile --tag yimsta-api:ci .
-          docker build --file infrastructure/docker/worker.Dockerfile --tag yimsta-worker:ci .
-          docker build --file infrastructure/docker/web.Dockerfile --tag yimsta-web:ci .
+          docker compose up -d postgres redis api web caddy
+          API_HEALTH=""
+          CADDY_HEALTH=""
+          for attempt in $(seq 1 60); do
+            API_ID="$(docker compose ps -q api)"
+            CADDY_ID="$(docker compose ps -q caddy)"
+            if [ -n "$API_ID" ] && [ -n "$CADDY_ID" ]; then
+              API_HEALTH="$(docker inspect --format='{{.State.Health.Status}}' "$API_ID" 2>/dev/null || true)"
+              CADDY_HEALTH="$(docker inspect --format='{{.State.Health.Status}}' "$CADDY_ID" 2>/dev/null || true)"
+              if [ "$API_HEALTH" = "healthy" ] && [ "$CADDY_HEALTH" = "healthy" ]; then break; fi
+            fi
+            sleep 5
+          done
+          docker compose ps
+          test "$API_HEALTH" = "healthy"
+          test "$CADDY_HEALTH" = "healthy"
+          curl --fail --silent --show-error http://127.0.0.1:80/api/health
+          curl --fail --silent --show-error http://127.0.0.1:80/ > /dev/null
+          docker compose down --volumes --remove-orphans
