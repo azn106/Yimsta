@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPgDbHandle, runInitialSqlMigration, type DbHandle } from '@yimsta/db';
 
@@ -5,7 +6,7 @@ const databaseUrl = process.env.TEST_DATABASE_URL;
 const describePostgres = databaseUrl ? describe : describe.skip;
 
 describePostgres('PostgreSQL production bootstrap integration', () => {
-  let handle: DbHandle;
+  let handle: DbHandle | null = null;
 
   beforeAll(async () => {
     handle = createPgDbHandle(databaseUrl!);
@@ -13,7 +14,7 @@ describePostgres('PostgreSQL production bootstrap integration', () => {
   });
 
   afterAll(async () => {
-    await handle?.close();
+    if (handle) await handle.close();
   });
 
   it('applies the initial schema repeatedly and exposes required production tables', async () => {
@@ -32,7 +33,7 @@ describePostgres('PostgreSQL production bootstrap integration', () => {
       'consumer_checkpoints',
       'dead_letter_events',
     ];
-    const result = await handle.query<{ table_name: string }>(
+    const result = await handle!.query<{ table_name: string }>(
       `SELECT table_name
        FROM information_schema.tables
        WHERE table_schema = 'public' AND table_name = ANY($1::text[])`,
@@ -43,9 +44,9 @@ describePostgres('PostgreSQL production bootstrap integration', () => {
   });
 
   it('uses real PostgreSQL transaction commit and rollback semantics', async () => {
-    const key = `integration_probe_${crypto.randomUUID()}`;
+    const key = `integration_probe_${randomUUID()}`;
     try {
-      await handle.withTransaction(async (_tx, client) => {
+      await handle!.withTransaction(async (_tx, client) => {
         await client.query('INSERT INTO settings (key, value) VALUES ($1, $2::jsonb)', [
           key,
           JSON.stringify({ committed: true }),
