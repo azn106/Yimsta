@@ -473,6 +473,70 @@ export class TrackPipelineProcessor {
     return sep.instrumental_mp3_path;
   }
 
+  private async fetchDualLyrics(params: {
+    title: string;
+    artist: string;
+    album?: string;
+    durationSec?: number;
+    providers?: Array<'netease' | 'qqmusic' | 'kugou' | 'musixmatch' | 'lrclib'>;
+    leadInMs?: number;
+  }): Promise<Awaited<ReturnType<LyricsService['runProviderCascade']>>> {
+    return this.deps.lyricsService.runProviderCascade(
+      {
+        title: params.title,
+        artist: params.artist,
+        album: params.album,
+        durationSec: params.durationSec || undefined,
+      },
+      params.providers,
+      { leadInMs: params.leadInMs },
+    );
+  }
+
+  private async saveDualLyrics(params: {
+    songId: number;
+    audioFilePath: string;
+    result: Awaited<ReturnType<LyricsService['runProviderCascade']>>;
+  }): Promise<void> {
+    const lrcResult = params.result;
+    if (!lrcResult.success) return;
+
+    let savedLrcPath: string | undefined;
+    let savedElrcPath: string | undefined;
+
+    if (lrcResult.elrcContent) {
+      savedElrcPath = await this.deps.lyricsService.writeSidecarLyric({
+        audioFilePath: params.audioFilePath,
+        format: 'elrc',
+        content: lrcResult.elrcContent,
+      });
+    }
+    if (lrcResult.lrcContent) {
+      savedLrcPath = await this.deps.lyricsService.writeSidecarLyric({
+        audioFilePath: params.audioFilePath,
+        format: 'lrc',
+        content: lrcResult.lrcContent,
+      });
+    } else if (!lrcResult.elrcContent && lrcResult.content && lrcResult.format) {
+      const saved = await this.deps.lyricsService.writeSidecarLyric({
+        audioFilePath: params.audioFilePath,
+        format: lrcResult.format,
+        content: lrcResult.content,
+      });
+      if (lrcResult.format === 'elrc') savedElrcPath = saved;
+      else savedLrcPath = saved;
+    }
+
+    if (savedLrcPath || savedElrcPath) {
+      await this.deps.catalogRepo.upsertLyricsPaths({
+        songId: params.songId,
+        lrcPath: savedLrcPath,
+        elrcPath: savedElrcPath ?? null,
+        source: lrcResult.elrcProvider ?? lrcResult.lrcProvider ?? lrcResult.provider ?? null,
+      });
+    }
+  }
+
   private async fetchAndSaveDualLyrics(params: {
     songId: number;
     audioFilePath: string;
@@ -662,6 +726,21 @@ export class TrackPipelineProcessor {
     try {
       const runtimeSettings = await this.deps.pipelineRepo.getRuntimePipelineSettings();
 
+      // Fetch lyrics alongside the original download so instrumental failures cannot skip them.
+      const lyricsPromise = runtimeSettings.downloader.autoFetchLyrics
+        ? this.fetchDualLyrics({
+            title: track.title,
+            artist: track.artist,
+            album: track.album ?? undefined,
+            durationSec: track.duration || undefined,
+            providers: runtimeSettings.lyricProviders.providers,
+            leadInMs: runtimeSettings.lyricProviders.leadInMs,
+          }).catch((lrcErr) => {
+            this.deps.logger.warn({ trackJobId, err: lrcErr }, 'Lyrics fetch failed cleanly');
+            return null;
+          })
+        : null;
+
       // 1. Downloading state -> Outbox
       await this.emitTrackEvent(track, 'download.track.downloading', 'downloading', nextVersion, {
         downloadJobId: track.downloadJobId,
@@ -777,6 +856,23 @@ export class TrackPipelineProcessor {
       }
 
       await this.assertNotCancelled(track.id, abortController.signal);
+
+      // Persist lyrics after the original is installed and catalogued, before instrumental work.
+      if (lyricsPromise) {
+        const lyricsResult = await lyricsPromise;
+        await this.assertNotCancelled(track.id, abortController.signal);
+        if (lyricsResult) {
+          try {
+            await this.saveDualLyrics({
+              songId: song.id,
+              audioFilePath: finalOriginalPath,
+              result: lyricsResult,
+            });
+          } catch (lrcErr) {
+            this.deps.logger.warn({ trackJobId, err: lrcErr }, 'Lyrics save failed cleanly');
+          }
+        }
+      }
 
       // Instrumental stem separation (honors autoSeparateInstrumental setting strictly)
       if (runtimeSettings.downloader.autoSeparateInstrumental) {
@@ -895,24 +991,6 @@ export class TrackPipelineProcessor {
               });
             throw instErr;
           }
-        }
-      }
-
-      // Dual-format lyrics cascade (honors autoFetchLyrics & configured provider order)
-      if (runtimeSettings.downloader.autoFetchLyrics) {
-        try {
-          await this.fetchAndSaveDualLyrics({
-            songId: song.id,
-            audioFilePath: finalOriginalPath,
-            title: track.title,
-            artist: track.artist,
-            album: track.album ?? undefined,
-            durationSec: song.duration || track.duration || undefined,
-            providers: runtimeSettings.lyricProviders.providers,
-            leadInMs: runtimeSettings.lyricProviders.leadInMs,
-          });
-        } catch (lrcErr) {
-          this.deps.logger.warn({ trackJobId, err: lrcErr }, 'Lyrics fetch failed cleanly');
         }
       }
 
