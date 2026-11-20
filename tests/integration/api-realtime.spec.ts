@@ -131,6 +131,22 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
     socket.disconnect();
   });
 
+  it('rejects untrusted browser origins at the Socket.IO handshake', async () => {
+    const socket = ioClient(`${baseUrl}/karaoke`, {
+      auth: {},
+      extraHeaders: { Origin: 'https://untrusted.example' },
+      transports: ['websocket'],
+      reconnection: false,
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      socket.once('connect', () => reject(new Error('Untrusted Socket.IO origin was accepted')));
+      socket.once('connect_error', () => resolve());
+    });
+    expect(socket.connected).toBe(false);
+    socket.disconnect();
+  });
+
   it('rejects cross-origin state changes authenticated by the HttpOnly session cookie', async () => {
     await request(httpServer)
       .post('/api/karaoke/sessions')
