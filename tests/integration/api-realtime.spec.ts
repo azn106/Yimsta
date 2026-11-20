@@ -116,6 +116,21 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
       .expect(409);
   });
 
+  it('authenticates same-origin Socket.IO sessions using the HttpOnly user cookie', async () => {
+    const socket = ioClient(`${baseUrl}/karaoke`, {
+      auth: {},
+      extraHeaders: { Cookie: `yimsta_token=${adminToken}` },
+      transports: ['websocket'],
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      socket.once('connect', resolve);
+      socket.once('connect_error', reject);
+    });
+    expect(socket.connected).toBe(true);
+    socket.disconnect();
+  });
+
   it('rejects cross-origin state changes authenticated by the HttpOnly session cookie', async () => {
     await request(httpServer)
       .post('/api/karaoke/sessions')
