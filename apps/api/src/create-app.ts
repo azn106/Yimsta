@@ -123,15 +123,19 @@ async function verifyOutboxDeadLetterConsistency(
   };
 }
 
-function createOriginPolicy(
-  configuredOrigins: string,
-): NonNullable<ServerOptions['cors']>['origin'] {
-  const allowedOrigins = new Set(
+function getAllowedOrigins(configuredOrigins: string): Set<string> {
+  return new Set(
     configuredOrigins
       .split(',')
       .map((origin) => origin.trim())
       .filter(Boolean),
   );
+}
+
+function createOriginPolicy(
+  configuredOrigins: string,
+): NonNullable<ServerOptions['cors']>['origin'] {
+  const allowedOrigins = getAllowedOrigins(configuredOrigins);
 
   return (origin, callback) => {
     // Requests without an Origin header are non-browser clients (health checks, workers, etc.).
@@ -202,6 +206,22 @@ export async function createYimstaNestApp(
     expressInstance.set('trust proxy', 1);
   }
   expressInstance.use(cookieParser());
+  const allowedOrigins = getAllowedOrigins(ctx.config.appOrigin);
+  expressInstance.use((req, res, next) => {
+    const isUnsafeMethod = !['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase());
+    const cookies = (req as express.Request & { cookies?: Record<string, string> }).cookies;
+    if (isUnsafeMethod && cookies?.yimsta_token) {
+      const origin = req.get('origin');
+      if (!origin || !allowedOrigins.has(origin)) {
+        res.status(403).json({
+          error: 'Cross-origin request rejected for cookie-authenticated session',
+          code: 'CSRF_ORIGIN_REJECTED',
+        });
+        return;
+      }
+    }
+    next();
+  });
   app.useGlobalFilters(new YimstaExceptionFilter());
   app.useWebSocketAdapter(new YimstaSocketIoAdapter(app, ctx));
 
