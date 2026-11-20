@@ -51,4 +51,4 @@ jobs:
         run: |
           docker build --file infrastructure/docker/api.Dockerfile --tag yimsta-api:ci .
           docker build --file infrastructure/docker/worker.Dockerfile --tag yimsta-worker:ci .
-          docker build --file infrastructure/docker/web.Dockerfile --tag yimsta-web:ci
+          docker build --file infrastructure/docker/web.Dockerfile --tag yimsta-web:ci .
