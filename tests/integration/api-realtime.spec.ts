@@ -135,7 +135,7 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
 
     const socket = ioClient(`${baseUrl}/karaoke`, {
       auth: {},
-      extraHeaders: { Cookie: `yimsta_token=${adminToken}` },
+      extraHeaders: { Cookie: `yimsta_token=${adminToken}`, Origin: 'http://localhost:5173' },
       transports: ['polling'],
       reconnection: false,
     });
