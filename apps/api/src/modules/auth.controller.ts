@@ -30,13 +30,26 @@ function setAuthCookie(res: Response, req: Request, ctx: YimstaContext, token: s
     (ctx.config.cookieSecure === 'auto' &&
       (req.secure || req.headers['x-forwarded-proto'] === 'https'));
 
-  res.cookie('yimsta_token', token, {
+  const cookieOptions: {
+    httpOnly: boolean;
+    sameSite: 'lax' | 'strict' | 'none';
+    secure: boolean;
+    maxAge: number;
+    path: string;
+    partitioned?: boolean;
+  } = {
     httpOnly: true,
-    sameSite: 'lax',
-    secure: isSecure,
+    sameSite: ctx.config.previewMode ? 'none' : 'lax',
+    secure: isSecure || ctx.config.previewMode,
     maxAge: ctx.config.jwtTtlSeconds * 1000,
     path: '/',
-  });
+  };
+
+  if (ctx.config.previewMode) {
+    cookieOptions.partitioned = true;
+  }
+
+  res.cookie('yimsta_token', token, cookieOptions);
 }
 
 @Controller('api')

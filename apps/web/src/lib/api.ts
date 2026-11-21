@@ -43,7 +43,7 @@ export async function apiRequest<T>(
   const res = await fetch(url, {
     ...rest,
     headers: reqHeaders,
-    credentials: 'same-origin',
+    credentials: 'include',
   });
 
   const isJson = res.headers.get('content-type')?.includes('application/json');

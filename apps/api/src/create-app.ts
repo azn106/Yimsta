@@ -223,7 +223,13 @@ export async function createYimstaNestApp(
     const cookies = (req as express.Request & { cookies?: Record<string, string> }).cookies;
     if (isUnsafeMethod && cookies?.yimsta_token) {
       const origin = req.get('origin');
-      if (!origin || !allowedOrigins.has(origin)) {
+      const host = req.get('host');
+      const isPreviewSameOrigin =
+        Boolean(ctx.config.previewMode) &&
+        Boolean(host) &&
+        (origin === `https://${host}` || origin === `http://${host}`);
+
+      if (!origin || (!allowedOrigins.has(origin) && !isPreviewSameOrigin)) {
         res.status(403).json({
           error: 'Cross-origin request rejected for cookie-authenticated session',
           code: 'CSRF_ORIGIN_REJECTED',
