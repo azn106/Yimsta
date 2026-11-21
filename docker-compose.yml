@@ -93,6 +93,7 @@ services:
       OUTBOX_MAX_RETRIES: ${OUTBOX_MAX_RETRIES:-8}
     volumes:
       - yimsta_storage:/data
+      - ./yimsta-media:/media
     healthcheck:
       test:
         - CMD-SHELL
@@ -131,6 +132,7 @@ services:
       GUEST_JWT_SECRET: ${GUEST_JWT_SECRET:?Set GUEST_JWT_SECRET (min 32 chars, distinct) in .env before starting Yimsta}
     volumes:
       - yimsta_storage:/data
+      - ./yimsta-media:/media
     healthcheck:
       test: ["CMD-SHELL", "grep -qa 'apps/worker/dist/main.js' /proc/1/cmdline || exit 1"]
       interval: 15s

@@ -13,3 +13,5 @@ test-results/
 coverage/
 __pycache__/
 *.pyc
+/yimsta-media/*
+!/yimsta-media/.gitkeep
