@@ -975,16 +975,17 @@ export class TrackPipelineProcessor {
           )
         : null;
 
+      const originalTagTarget = reuseExistingOriginal ? finalOriginalPath : rawDownloadPath;
+      if (path.extname(originalTagTarget).toLowerCase() === '.mp3') {
+        await writeMp3Tags(originalTagTarget, {
+          ...baseTagPayload,
+          variant: 'original',
+          artworkBuffer: artworkData?.buffer,
+          artworkMime: artworkData?.mime,
+          lyricsText: plainLyrics,
+        });
+      }
       if (!reuseExistingOriginal) {
-        if (path.extname(rawDownloadPath).toLowerCase() === '.mp3') {
-          await writeMp3Tags(rawDownloadPath, {
-            ...baseTagPayload,
-            variant: 'original',
-            artworkBuffer: artworkData?.buffer,
-            artworkMime: artworkData?.mime,
-            lyricsText: plainLyrics,
-          });
-        }
         await atomicInstallFile(rawDownloadPath, finalOriginalPath);
       }
 
@@ -1063,6 +1064,15 @@ export class TrackPipelineProcessor {
           preInstSong?.activeAssetVersion ?? activatedOrig.asset.version;
 
         if (reuseExistingInst) {
+          if (path.extname(instOut).toLowerCase() === '.mp3') {
+            await writeMp3Tags(instOut, {
+              ...baseTagPayload,
+              variant: 'instrumental',
+              artworkBuffer: artworkData?.buffer,
+              artworkMime: artworkData?.mime,
+              lyricsText: null,
+            });
+          }
           const activatedInst = await this.deps.mediaStorage.stageAndActivate({
             songId: song.id,
             variant: 'instrumental',
