@@ -10,7 +10,7 @@ from typing import Optional
 from transcoder import Mp3VerificationResult, transcode_to_320k_mp3
 
 
-INSTRUMENTAL_AUDIO_FILTER = "lowshelf=f=150:g=-2"
+INSTRUMENTAL_AUDIO_FILTER = "volume=-7.4dB"
 
 
 class CudaUnavailableError(RuntimeError):
@@ -152,8 +152,8 @@ class DemucsRunner:
                         else f"{cleaned_title} (Instrumental)"
                     )
 
-                # Use Demucs' official no_vocals.wav output directly. No manual
-                # bass/drums/other stem summation or additional audio processing.
+                # Use Demucs' official no_vocals.wav output directly. Apply a
+                # measured overall gain trim to the instrumental, not a bass EQ.
                 verification = transcode_to_320k_mp3(
                     instrumental_wav,
                     out_inst_path,
