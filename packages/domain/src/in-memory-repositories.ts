@@ -1133,6 +1133,24 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
     return true;
   }
 
+  async clearTerminalDownloadHistory(): Promise<number> {
+    return this.store.withTransaction(async () => {
+      const terminalStatuses = new Set(['ready', 'failed', 'cancelled']);
+      const removedIds = new Set(
+        this.store.data.downloadJobs
+          .filter((job) => terminalStatuses.has(job.status))
+          .map((job) => job.id),
+      );
+      this.store.data.downloadJobs = this.store.data.downloadJobs.filter(
+        (job) => !removedIds.has(job.id),
+      );
+      this.store.data.downloadTrackJobs = this.store.data.downloadTrackJobs.filter(
+        (track) => !removedIds.has(track.downloadJobId),
+      );
+      return removedIds.size;
+    });
+  }
+
   async updateDownloadTrackStatusWithOutbox(params: {
     trackJobId: string;
     status: DownloadTrackJobRecord['status'];
