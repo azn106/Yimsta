@@ -49,7 +49,7 @@ def _expected_demucs_outputs(
     return track_dir / "no_vocals.wav", track_dir / "vocals.wav"
 
 
-class WarmDemucsRunner:
+class DemucsRunner:
     """
     CUDA-only Demucs runner using the official Demucs CLI two-stem path.
     GPU jobs are serialized to protect the shared device.
@@ -183,6 +183,6 @@ class WarmDemucsRunner:
             )
 
 
-RUNNER_SINGLETON = WarmDemucsRunner(
+RUNNER_SINGLETON = DemucsRunner(
     model_name=os.environ.get("DEMUCS_MODEL", "htdemucs")
 )
