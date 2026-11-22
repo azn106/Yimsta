@@ -93,22 +93,37 @@ class WarmDemucsRunner:
         with self._lock:
             model, torch = self._ensure_loaded()
             import torchaudio  # type: ignore
+            from demucs.audio import convert_audio  # type: ignore
             from demucs.apply import apply_model  # type: ignore
 
+            # Match Demucs' official CLI preparation exactly: resample to the
+            # model's sample rate and convert to the model's expected channel count.
             wav, sr = torchaudio.load(str(input_audio_path))
-            if wav.dim() == 1:
-                wav = wav.unsqueeze(0)
-            if wav.shape[0] == 1:
-                wav = wav.repeat(2, 1)
+            wav = convert_audio(wav, sr, model.samplerate, model.audio_channels)
 
+            # Demucs normalises around the mono reference signal before inference.
+            # Keep the scale values and restore them to every predicted stem after
+            # inference; omitting this step changes the output level and dynamics.
             ref = wav.mean(0)
-            wav = (wav - ref.mean()) / (ref.std() + 1e-8)
+            mean = ref.mean()
+            std = ref.std()
+            if not torch.isfinite(std) or std.item() < 1e-8:
+                std = torch.ones_like(std)
+            wav = (wav - mean) / std
             wav_batch = wav.unsqueeze(0).to("cuda")
 
             with torch.no_grad():
-                sources = apply_model(model, wav_batch, device="cuda", split=True, overlap=0.25)[0]
+                sources = apply_model(
+                    model,
+                    wav_batch,
+                    device="cuda",
+                    shifts=1,
+                    split=True,
+                    overlap=0.25,
+                )[0]
 
-            sources = sources.cpu()
+            # Restore original input scale before combining accompaniment stems.
+            sources = (sources * std + mean).cpu()
             source_names = list(getattr(model, "sources", ["drums", "bass", "other", "vocals"]))
             vocals_idx = source_names.index("vocals") if "vocals" in source_names else len(source_names) - 1
             vocals_tensor = sources[vocals_idx]
