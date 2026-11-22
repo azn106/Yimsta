@@ -3,10 +3,17 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from demucs_runner import _build_demucs_cli, _expected_demucs_outputs
+from demucs_runner import (
+    INSTRUMENTAL_AUDIO_FILTER,
+    _build_demucs_cli,
+    _expected_demucs_outputs,
+)
 
 
 class DemucsTwoStemPipelineTests(unittest.TestCase):
+    def test_instrumental_uses_gentle_low_shelf_reduction(self) -> None:
+        self.assertEqual(INSTRUMENTAL_AUDIO_FILTER, "lowshelf=f=150:g=-2")
+
     def test_cli_matches_yimly_two_stem_settings(self) -> None:
         cli = _build_demucs_cli(
             "/input/SZA - Saturn.mp3",
