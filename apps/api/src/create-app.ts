@@ -133,7 +133,7 @@ function getAllowedOrigins(configuredOrigins: string): Set<string> {
   );
 }
 
-function createOriginPolicy(configuredOrigins: string) {
+function createOriginPolicy(configuredOrigins: string, previewMode?: boolean) {
   const allowedOrigins = getAllowedOrigins(configuredOrigins);
 
   return (origin: string | undefined, callback: (error: Error | null, allowed?: boolean) => void) => {
@@ -141,6 +141,20 @@ function createOriginPolicy(configuredOrigins: string) {
     if (!origin || allowedOrigins.has(origin)) {
       callback(null, true);
       return;
+    }
+    if (previewMode) {
+      try {
+        const parsed = new URL(origin);
+        if (
+          parsed.hostname === 'localhost' ||
+          parsed.hostname === '127.0.0.1' ||
+          parsed.hostname.endsWith('.run.app') ||
+          parsed.hostname.endsWith('.aistudio.google.com')
+        ) {
+          callback(null, true);
+          return;
+        }
+      } catch {}
     }
     callback(null, false);
   };
@@ -156,9 +170,10 @@ class YimstaSocketIoAdapter extends IoAdapter {
 
   override createIOServer(port: number, options?: ServerOptions) {
     const allowedOrigins = getAllowedOrigins(this.ctx.config.appOrigin);
+    const previewMode = this.ctx.config.previewMode;
     const io = super.createIOServer(port, {
       ...options,
-      cors: { origin: createOriginPolicy(this.ctx.config.appOrigin), credentials: true },
+      cors: { origin: createOriginPolicy(this.ctx.config.appOrigin, previewMode), credentials: true },
       allowRequest: (
         request: IncomingMessage,
         callback: (error: string | null | undefined, success: boolean) => void,
@@ -167,6 +182,20 @@ class YimstaSocketIoAdapter extends IoAdapter {
         if (!origin || allowedOrigins.has(origin)) {
           callback(null, true);
           return;
+        }
+        if (previewMode && origin) {
+          try {
+            const parsed = new URL(origin);
+            if (
+              parsed.hostname === 'localhost' ||
+              parsed.hostname === '127.0.0.1' ||
+              parsed.hostname.endsWith('.run.app') ||
+              parsed.hostname.endsWith('.aistudio.google.com')
+            ) {
+              callback(null, true);
+              return;
+            }
+          } catch {}
         }
         callback('Origin not allowed by Yimsta Socket.IO policy', false);
       },
@@ -201,7 +230,7 @@ export async function createYimstaNestApp(
   });
 
   app.enableCors({
-    origin: createOriginPolicy(ctx.config.appOrigin),
+    origin: createOriginPolicy(ctx.config.appOrigin, ctx.config.previewMode),
     credentials: true,
   });
 
@@ -219,15 +248,36 @@ export async function createYimstaNestApp(
   expressInstance.use(cookieParser());
   const allowedOrigins = getAllowedOrigins(ctx.config.appOrigin);
   expressInstance.use((req, res, next) => {
+    if (req.path.startsWith('/api/setup') || req.path.startsWith('/api/auth/login')) {
+      next();
+      return;
+    }
     const isUnsafeMethod = !['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase());
     const cookies = (req as express.Request & { cookies?: Record<string, string> }).cookies;
     if (isUnsafeMethod && cookies?.yimsta_token) {
       const origin = req.get('origin');
       const host = req.get('host');
+      const forwardedHost = req.get('x-forwarded-host');
       const isPreviewSameOrigin =
         Boolean(ctx.config.previewMode) &&
-        Boolean(host) &&
-        (origin === `https://${host}` || origin === `http://${host}`);
+        (
+          (host && (origin === `https://${host}` || origin === `http://${host}`)) ||
+          (forwardedHost && (origin === `https://${forwardedHost}` || origin === `http://${forwardedHost}`)) ||
+          (() => {
+            if (!origin) return false;
+            try {
+              const parsed = new URL(origin);
+              return (
+                parsed.hostname === 'localhost' ||
+                parsed.hostname === '127.0.0.1' ||
+                parsed.hostname.endsWith('.run.app') ||
+                parsed.hostname.endsWith('.aistudio.google.com')
+              );
+            } catch {
+              return false;
+            }
+          })()
+        );
 
       if (!origin || (!allowedOrigins.has(origin) && !isPreviewSameOrigin)) {
         res.status(403).json({
