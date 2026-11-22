@@ -1641,6 +1641,15 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
     return (res.rowCount ?? 0) > 0;
   }
 
+  async clearTerminalDownloadHistory(): Promise<number> {
+    // Active jobs are deliberately preserved. The FK cascade removes their
+    // track-history rows only for terminal parent jobs.
+    const res = await this.db.query(
+      `DELETE FROM download_jobs WHERE status IN ('ready', 'failed', 'cancelled') RETURNING id`,
+    );
+    return res.rowCount ?? res.rows.length;
+  }
+
   async updateDownloadTrackStatusWithOutbox(params: {
     trackJobId: string;
     status: DownloadTrackJobRecord['status'];

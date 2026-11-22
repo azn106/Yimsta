@@ -254,7 +254,12 @@ export class CatalogService {
       favoritesForUserId: filter.favoritesOnly ? userId : undefined,
     });
 
-    let dtos = await Promise.all(rows.map((s) => this.toSongDto(s)));
+    // Keep metadata-only tombstones out of the active library while retaining their
+    // database identity for download history and future re-download matching.
+    const availableRows = rows.filter((song) =>
+      Boolean(song.mainAudioPath || song.instrumentalAudioPath),
+    );
+    let dtos = await Promise.all(availableRows.map((s) => this.toSongDto(s)));
 
     if (filter.audioMode === 'instrumental') {
       dtos = dtos.filter((d) => d.hasInstrumental);
@@ -288,10 +293,17 @@ export class CatalogService {
     return { items, total };
   }
 
-  async scanLibrary(libraryId: number): Promise<{ scannedFiles: number; importedSongs: number }> {
+  async scanLibrary(libraryId: number): Promise<{
+    scannedFiles: number;
+    importedSongs: number;
+    reconciledSongs: number;
+    unavailableSongs: number;
+  }> {
     const lib = await this.repo.findLibraryById(libraryId);
     if (!lib) throw new Error(`Library ${libraryId} not found`);
-    if (!fsSync.existsSync(lib.path)) return { scannedFiles: 0, importedSongs: 0 };
+    if (!fsSync.existsSync(lib.path)) {
+      throw new Error(`Library path is unavailable: ${lib.path}`);
+    }
 
     const audioFiles: string[] = [];
     const walk = async (dir: string): Promise<void> => {
@@ -317,8 +329,41 @@ export class CatalogService {
       importedSongs++;
     }
 
+    // Reconcile persisted paths against disk after imports. A song can have an
+    // original and an instrumental independently; only clear the missing variant.
+    // Keep the song row as a metadata tombstone when both files are gone so
+    // download history and a future re-download can still reference it.
+    let reconciledSongs = 0;
+    let unavailableSongs = 0;
+    const knownSongs = await this.repo.findSongsByLibrary(libraryId);
+    for (const song of knownSongs) {
+      const hasOriginal = Boolean(
+        song.mainAudioPath && fsSync.existsSync(song.mainAudioPath),
+      );
+      const hasInstrumental = Boolean(
+        song.instrumentalAudioPath && fsSync.existsSync(song.instrumentalAudioPath),
+      );
+
+      const patch: Partial<SongRecord> = {};
+      if (song.mainAudioPath && !hasOriginal) patch.mainAudioPath = null;
+      if (song.instrumentalAudioPath && !hasInstrumental) {
+        patch.instrumentalAudioPath = null;
+      }
+
+      if (Object.keys(patch).length > 0) {
+        await this.repo.updateSongPathsAndVersion(song.id, patch);
+        reconciledSongs++;
+      }
+      if (!hasOriginal && !hasInstrumental) unavailableSongs++;
+    }
+
     await this.repo.updateLibraryScanTimestamp(libraryId, new Date());
-    return { scannedFiles: audioFiles.length, importedSongs };
+    return {
+      scannedFiles: audioFiles.length,
+      importedSongs,
+      reconciledSongs,
+      unavailableSongs,
+    };
   }
 
   async importAudioFile(

@@ -345,7 +345,7 @@ describe('Phase 3: Download & Instrumental Metadata, Artwork & Lyrics Parity', (
     const dto = await catalogService.toSongDto(song);
     expect(dto).toMatchObject({
       title: 'Snooze',
-      artist: 'SZA, Justin Bieber',
+      artist: 'SZA · Justin Bieber',
       album: 'SOS',
       albumArtist: 'SZA',
       year: 2022,

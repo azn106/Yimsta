@@ -101,6 +101,13 @@ export class PipelineController {
     return result;
   }
 
+  @Delete('downloader/jobs/history')
+  async clearDownloadHistory(@Req() req: Request) {
+    await requireUser(this.ctx, req);
+    const deletedJobs = await this.ctx.pipelineRepo.clearTerminalDownloadHistory();
+    return { ok: true, deletedJobs };
+  }
+
   @Delete('downloader/jobs/:id')
   async cancelJob(@Req() req: Request, @Param('id') id: string) {
     await requireUser(this.ctx, req);
