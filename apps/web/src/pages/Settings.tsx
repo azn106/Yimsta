@@ -290,110 +290,129 @@ export default function Settings() {
         </div>
       </section>
 
-      <section className="p-5 rounded-3xl bg-[#12131D] border border-white/10 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-black">TV Stage Lyrics Appearance</h2>
-          <label className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold flex items-center gap-1.5 cursor-pointer">
-            <Upload className="w-3.5 h-3.5 text-[#F472B6]" />
-            <span>Upload Font (.ttf/.woff2)</span>
-            <input
-              type="file"
-              accept=".ttf,.otf,.woff,.woff2"
-              className="hidden"
-              onChange={(e) => handleFontUpload(e.target.files?.[0])}
-            />
-          </label>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+      <section className="p-5 rounded-3xl bg-[#12131D] border border-white/10 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <label className="block text-xs text-zinc-400 mb-1">Highlight Size ({lyricsSettings?.highlighted?.size ?? 32}px)</label>
-            <input
-              type="range"
-              min={24}
-              max={84}
-              value={lyricsSettings?.highlighted?.size ?? 32}
-              onChange={(e) =>
-                setLyricsSettings((c) => ({
-                  ...c,
-                  highlighted: { ...(c?.highlighted ?? {}), size: parseInt(e.target.value, 10) },
-                }))
-              }
-              className="w-full accent-[#F472B6]"
-            />
+            <h2 className="text-sm font-black">TV Stage Lyrics Appearance</h2>
+            <p className="text-[11px] text-zinc-500 mt-1">Full lyrics styling, timing and layout controls. Changes preview live; save with the button above.</p>
           </div>
-          <div>
-            <label className="block text-xs text-zinc-400 mb-1">Highlight Color</label>
-            <input
-              type="color"
-              value={lyricsSettings?.highlighted?.color ?? '#F472B6'}
-              onChange={(e) =>
-                setLyricsSettings((c) => ({
-                  ...c,
-                  highlighted: { ...(c?.highlighted ?? {}), color: e.target.value },
-                }))
-              }
-              className="w-full h-9 rounded-lg bg-[#08090E] border border-white/15"
-            />
-          </div>
-          <div>
-            <label className="block text-xs text-zinc-400 mb-1">Visible Lines</label>
-            <select
-              value={lyricsSettings?.visibleLines ?? 2}
-              onChange={(e) => {
-                const count = parseInt(e.target.value, 10);
-                setLyricsSettings((c) => ({
-                  ...c,
-                  visibleLines: count,
-                  lrcVisibleLines: count,
-                  elrcVisibleLines: count,
-                }));
-              }}
-              className="w-full bg-[#08090E] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
-            >
-              {[1, 2, 3, 4].map((n) => (
-                <option key={n} value={n}>
-                  {n} Section{n > 1 ? 's' : ''}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs text-zinc-400 mb-1">Font Family</label>
-            <select
-              value={lyricsSettings?.customFontName || lyricsSettings?.highlighted?.font || 'ltkaraoke'}
-              onChange={(e) => {
-                const val = e.target.value;
-                const isCustom = (fontsQuery.data?.fonts ?? []).some((f) => f.family === val);
-                setLyricsSettings((c) => ({
-                  ...c,
-                  customFontName: isCustom ? val : null,
-                  highlighted: { ...(c?.highlighted ?? {}), font: isCustom ? 'custom' : val },
-                }));
-              }}
-              className="w-full bg-[#08090E] border border-white/15 rounded-xl px-3 py-2 text-xs text-white"
-            >
-              {LYRICS_FONT_OPTIONS.filter((opt) => opt.value !== 'custom').map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-              {(fontsQuery.data?.fonts ?? []).map((f) => (
-                <option key={f.filename} value={f.family}>
-                  Custom: {f.family}
-                </option>
-              ))}
-            </select>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => setLyricsSettings(DEFAULT_LYRICS_SETTINGS)} className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold">Reset defaults</button>
+            <label className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold flex items-center gap-1.5 cursor-pointer">
+              <Upload className="w-3.5 h-3.5 text-[#F472B6]" />
+              <span>Upload Font</span>
+              <input type="file" accept=".ttf,.otf,.woff,.woff2" className="hidden" onChange={(e) => handleFontUpload(e.target.files?.[0])} />
+            </label>
           </div>
         </div>
 
-        <div className="h-44 rounded-2xl bg-[#08090E] border border-white/10 p-3 flex items-center justify-center overflow-hidden">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {(['highlighted', 'unhighlighted'] as const).map((target) => {
+            const style = lyricsSettings[target];
+            const label = target === 'highlighted' ? 'Highlighted words' : 'Unhighlighted words';
+            const update = (patch: Partial<typeof style>) =>
+              setLyricsSettings((current) => ({ ...current, [target]: { ...current[target], ...patch } }));
+            return (
+              <div key={target} className="rounded-2xl border border-white/10 bg-[#08090E]/60 p-4 space-y-3">
+                <h3 className="text-xs font-black text-white">{label}</h3>
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="text-[11px] text-zinc-400 space-y-1">
+                    <span>Font family</span>
+                    <select value={style.font === 'custom' ? (lyricsSettings.customFontName || 'custom') : style.font}
+                      onChange={(e) => {
+                        const selected = e.target.value;
+                        const custom = (fontsQuery.data?.fonts ?? []).find((font) => font.family === selected);
+                        setLyricsSettings((current) => ({
+                          ...current,
+                          customFontName: custom ? custom.family : selected === 'custom' ? current.customFontName : null,
+                          [target]: { ...current[target], font: custom || selected === 'custom' ? 'custom' : selected },
+                        }));
+                      }}
+                      className="w-full bg-[#12131D] border border-white/15 rounded-lg px-2 py-2 text-xs text-white">
+                      {LYRICS_FONT_OPTIONS.filter((option) => option.value !== 'custom').map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                      {(fontsQuery.data?.fonts ?? []).map((font) => <option key={font.filename} value={font.family}>Custom: {font.family}</option>)}
+                    </select>
+                  </label>
+                  <label className="text-[11px] text-zinc-400 space-y-1">
+                    <span>Font weight</span>
+                    <select value={style.weight} onChange={(e) => update({ weight: e.target.value })} className="w-full bg-[#12131D] border border-white/15 rounded-lg px-2 py-2 text-xs text-white">
+                      {['300','400','500','600','700','800','900'].map((weight) => <option key={weight} value={weight}>{weight}</option>)}
+                    </select>
+                  </label>
+                  <label className="text-[11px] text-zinc-400 space-y-1">
+                    <span>Font size: {style.size}px</span>
+                    <input type="range" min="16" max="96" value={style.size} onChange={(e) => update({ size: Number(e.target.value) })} className="w-full accent-[#F472B6]" />
+                  </label>
+                  <label className="text-[11px] text-zinc-400 space-y-1">
+                    <span>Opacity: {Math.round((style.opacity ?? 1) * 100)}%</span>
+                    <input type="range" min="10" max="100" value={Math.round((style.opacity ?? 1) * 100)} onChange={(e) => update({ opacity: Number(e.target.value) / 100 })} className="w-full accent-[#F472B6]" />
+                  </label>
+                  <label className="text-[11px] text-zinc-400 space-y-1">
+                    <span>Letter spacing: {style.letterSpacing}px</span>
+                    <input type="range" min="-4" max="12" step="0.5" value={style.letterSpacing} onChange={(e) => update({ letterSpacing: Number(e.target.value) })} className="w-full accent-[#F472B6]" />
+                  </label>
+                  <label className="text-[11px] text-zinc-400 space-y-1">
+                    <span>Line spacing: {style.lineSpacing.toFixed(2)}</span>
+                    <input type="range" min="0.8" max="2" step="0.05" value={style.lineSpacing} onChange={(e) => update({ lineSpacing: Number(e.target.value) })} className="w-full accent-[#F472B6]" />
+                  </label>
+                  <label className="text-[11px] text-zinc-400 space-y-1">
+                    <span>Text case</span>
+                    <select value={style.textCase} onChange={(e) => update({ textCase: e.target.value as typeof style.textCase })} className="w-full bg-[#12131D] border border-white/15 rounded-lg px-2 py-2 text-xs text-white">
+                      <option value="original">Original</option><option value="lowercase">lowercase</option><option value="uppercase">UPPERCASE</option><option value="titlecase">Title Case</option>
+                    </select>
+                  </label>
+                  <label className="text-[11px] text-zinc-400 space-y-1">
+                    <span>Text colour</span>
+                    <input type="color" value={style.color ?? (target === 'highlighted' ? '#F472B6' : '#d4d4d8')} onChange={(e) => update({ color: e.target.value })} className="w-full h-9 rounded-lg bg-[#12131D] border border-white/15" />
+                  </label>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="rounded-2xl border border-white/10 bg-[#08090E]/60 p-4 space-y-3">
+          <h3 className="text-xs font-black text-white">Layout & timing</h3>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            <label className="text-[11px] text-zinc-400 space-y-1"><span>Horizontal alignment</span>
+              <select value={lyricsSettings.alignment} onChange={(e) => setLyricsSettings((c) => ({ ...c, alignment: e.target.value as LyricsAppearanceSettings['alignment'] }))} className="w-full bg-[#12131D] border border-white/15 rounded-lg px-2 py-2 text-xs text-white">
+                <option value="left">Left</option><option value="center">Centre</option><option value="right">Right</option>
+              </select>
+            </label>
+            <label className="text-[11px] text-zinc-400 space-y-1"><span>Vertical position</span>
+              <select value={lyricsSettings.verticalAlignment} onChange={(e) => setLyricsSettings((c) => ({ ...c, verticalAlignment: e.target.value as LyricsAppearanceSettings['verticalAlignment'] }))} className="w-full bg-[#12131D] border border-white/15 rounded-lg px-2 py-2 text-xs text-white">
+                <option value="top">Top</option><option value="center">Centre</option><option value="bottom">Bottom</option>
+              </select>
+            </label>
+            <label className="text-[11px] text-zinc-400 space-y-1"><span>LRC visible sections</span>
+              <select value={lyricsSettings.lrcVisibleLines} onChange={(e) => setLyricsSettings((c) => ({ ...c, lrcVisibleLines: Number(e.target.value), visibleLines: Number(e.target.value) }))} className="w-full bg-[#12131D] border border-white/15 rounded-lg px-2 py-2 text-xs text-white">
+                {[1,2,3,4,5].map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </label>
+            <label className="text-[11px] text-zinc-400 space-y-1"><span>eLRC visible sections</span>
+              <select value={lyricsSettings.elrcVisibleLines} onChange={(e) => setLyricsSettings((c) => ({ ...c, elrcVisibleLines: Number(e.target.value), visibleLines: Number(e.target.value) }))} className="w-full bg-[#12131D] border border-white/15 rounded-lg px-2 py-2 text-xs text-white">
+                {[1,2,3,4,5].map((n) => <option key={n} value={n}>{n}</option>)}
+              </select>
+            </label>
+            <label className="text-[11px] text-zinc-400 space-y-1"><span>eLRC lead-in: {lyricsSettings.elrcDisplayLeadInMs ?? 1500} ms</span>
+              <input type="range" min="1500" max="5000" step="100" value={lyricsSettings.elrcDisplayLeadInMs ?? 1500} onChange={(e) => setLyricsSettings((c) => ({ ...c, elrcDisplayLeadInMs: Number(e.target.value) }))} className="w-full accent-[#F472B6]" />
+            </label>
+            <label className="text-[11px] text-zinc-400 space-y-1"><span>eLRC fade duration: {lyricsSettings.elrcFadeDurationMs ?? 1500} ms</span>
+              <input type="range" min="300" max="5000" step="100" value={lyricsSettings.elrcFadeDurationMs ?? 1500} onChange={(e) => setLyricsSettings((c) => ({ ...c, elrcFadeDurationMs: Number(e.target.value) }))} className="w-full accent-[#F472B6]" />
+            </label>
+            <label className="text-[11px] text-zinc-400 space-y-1"><span>eLRC fade overlap: {lyricsSettings.elrcFadeOverlapMs ?? 300} ms</span>
+              <input type="range" min="0" max="3000" step="50" value={lyricsSettings.elrcFadeOverlapMs ?? 300} onChange={(e) => setLyricsSettings((c) => ({ ...c, elrcFadeOverlapMs: Number(e.target.value) }))} className="w-full accent-[#F472B6]" />
+            </label>
+          </div>
+        </div>
+
+        <div className="h-48 rounded-2xl bg-[#08090E] border border-white/10 p-3 flex items-center justify-center overflow-hidden">
           <AutoResponsiveLyrics
             lyrics={parseLrc(PREVIEW_LRC, 'lrc')}
             focusIndex={0}
             lyricsSettings={lyricsSettings}
             isHighlighted
-            sectionsCount={lyricsSettings.visibleLines}
+            sectionsCount={lyricsSettings.lrcVisibleLines}
             applyTextCase={(t, c) => applyTextCase(t, c ?? 'original')}
             getFontFamilyStyle={(f, c) => getFontFamilyStyle(f ?? 'ltkaraoke', c)}
             getAlignmentClass={(a) => getAlignmentClass((a as 'left' | 'center' | 'right') ?? 'center')}
