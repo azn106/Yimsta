@@ -113,8 +113,11 @@ class WarmDemucsRunner:
 
             # Match Demucs' official CLI preparation exactly: resample to the
             # model's sample rate and convert to the model's expected channel count.
-            wav, sr = torchaudio.load(str(input_audio_path))
-            wav = convert_audio(wav, sr, model.samplerate, model.audio_channels)
+            wav, source_sample_rate = torchaudio.load(str(input_audio_path))
+            wav = convert_audio(wav, source_sample_rate, model.samplerate, model.audio_channels)
+            # The converted waveform must be written using the model sample rate,
+            # not the source file's original rate.
+            sr = model.samplerate
 
             # Demucs normalises around the mono reference signal before inference.
             # Keep the scale values and restore them to every predicted stem after
