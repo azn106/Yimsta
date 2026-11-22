@@ -68,9 +68,11 @@ describe('external media deletion reconciliation', () => {
   });
 
   it('does not reconcile a library when its root path is unavailable', async () => {
+    tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'yimsta-missing-library-'));
+    const missingLibraryPath = path.join(tempRoot, 'not-mounted');
     const catalog = new CatalogService({
-      findLibraryById: async () => ({ id: 1, name: 'Missing', path: path.join(os.tmpdir(), 'missing-yimsta-library') }),
-    } as any, os.tmpdir());
+      findLibraryById: async () => ({ id: 1, name: 'Missing', path: missingLibraryPath }),
+    } as any, tempRoot);
 
     await expect(catalog.scanLibrary(1)).rejects.toThrow('Library path is unavailable');
   });
