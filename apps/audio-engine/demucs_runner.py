@@ -10,6 +10,9 @@ from typing import Optional
 from transcoder import Mp3VerificationResult, transcode_to_320k_mp3
 
 
+INSTRUMENTAL_AUDIO_FILTER = "lowshelf=f=150:g=-2"
+
+
 class CudaUnavailableError(RuntimeError):
     pass
 
@@ -165,6 +168,7 @@ class DemucsRunner:
                     isrc=isrc,
                     artwork_path=artwork_path,
                     bitrate=bitrate or "320k",
+                    audio_filter=INSTRUMENTAL_AUDIO_FILTER,
                 )
 
                 vocal_mp3_str: Optional[str] = None
