@@ -99,6 +99,20 @@ export default function StageView({
 
   const activeSongId = state.playback.songId;
   const currentQueueItem = state.queue.find((q) => q.id === state.playback.queueItemId) ?? null;
+
+  // The StageAudioEngine is the playback authority. Sample its clock every
+  // animation frame so word fills are smooth without adding socket traffic.
+  useEffect(() => {
+    if (!state.playback.playing || !activeSongId) return;
+    let frameId = 0;
+    const sampleAudioClock = () => {
+      const engine = engineRef.current;
+      if (engine) setLocalTime(engine.getCurrentTime());
+      frameId = requestAnimationFrame(sampleAudioClock);
+    };
+    frameId = requestAnimationFrame(sampleAudioClock);
+    return () => cancelAnimationFrame(frameId);
+  }, [state.playback.playing, activeSongId]);
   const formattedCode =
     state.session.roomCode.length === 6
       ? `${state.session.roomCode.slice(0, 3)} ${state.session.roomCode.slice(3)}`
