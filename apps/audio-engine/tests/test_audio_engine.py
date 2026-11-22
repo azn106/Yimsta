@@ -76,7 +76,7 @@ class AudioEngineTests(unittest.TestCase):
 
     def test_separate_fails_closed_when_cuda_unavailable(self) -> None:
         class NoCudaRunner(WarmDemucsRunner):
-            def _ensure_loaded(self):
+            def _ensure_cuda(self):
                 raise CudaUnavailableError("CUDA unavailable in CI sandbox")
 
         runner = NoCudaRunner()

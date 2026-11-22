@@ -94,6 +94,9 @@ class DemucsRunner:
                 "CUDA GPU is required for Demucs stem separation; CPU fallback is disabled."
             )
 
+    def _ensure_loaded(self) -> None:
+        self._ensure_cuda()
+
     def separate_to_instrumental_mp3(
         self,
         input_audio_path: str | Path,
@@ -192,3 +195,5 @@ class DemucsRunner:
 RUNNER_SINGLETON = DemucsRunner(
     model_name=os.environ.get("DEMUCS_MODEL", "htdemucs")
 )
+
+WarmDemucsRunner = DemucsRunner
