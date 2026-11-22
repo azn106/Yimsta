@@ -106,6 +106,7 @@ def transcode_to_320k_mp3(
     isrc: Optional[str] = None,
     artwork_path: Optional[str | Path] = None,
     bitrate: str = "320k",
+    audio_filter: Optional[str] = None,
 ) -> Mp3VerificationResult:
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
@@ -139,6 +140,9 @@ def transcode_to_320k_mp3(
         ])
     else:
         cmd.extend(["-map", "0:a:0"])
+
+    if audio_filter:
+        cmd.extend(["-af", audio_filter])
 
     cmd.extend([
         "-c:a",
