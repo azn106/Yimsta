@@ -174,9 +174,14 @@ export const AutoResponsiveLyrics: React.FC<AutoResponsiveLyricsProps> = ({
       ? calculateWordProgress(line.words, wordIntervals, adjustedTime, isLineActive, isLinePast, isPreview)
       : [];
 
-    const fadeStartTime = getLyricStartTime(lyrics[lineIndex + 1]);
+    const nextLineStartTime = getLyricStartTime(lyrics[lineIndex + 1]);
     const replacementStartTime = getLyricStartTime(lyrics[lineIndex + sectionCount]);
+    const fadeDurationSec = Math.max(0.3, (lyricsSettings.elrcFadeDurationMs ?? 1500) / 1000);
+    const fadeOverlapSec = Math.max(0, (lyricsSettings.elrcFadeOverlapMs ?? 300) / 1000);
     const fadeEndTime = Math.max(lineSingingEnd, replacementStartTime - displayLeadInSec);
+    // Keep the configured fade duration while allowing the incoming line to
+    // overlap the outgoing line by the requested amount.
+    const fadeStartTime = Math.max(nextLineStartTime - fadeOverlapSec, fadeEndTime - fadeDurationSec);
     const fadeProgress = Number.isFinite(fadeEndTime)
       ? Math.max(0, Math.min(1, (adjustedTime - fadeStartTime) / Math.max(0.001, fadeEndTime - fadeStartTime)))
       : 0;
