@@ -3,10 +3,13 @@ import { AnimatePresence, motion } from 'motion/react';
 import { Bug, Tv } from 'lucide-react';
 import {
   calculateWordProgress,
+  computeLineFadeMetrics,
   computeWordIntervals,
+  getLyricDisplayStartTime,
   type LyricLine,
   type LyricsAppearanceSettings,
 } from '@yimsta/shared';
+import { useCustomLyricsFont } from '../lib/custom-font.js';
 
 interface AutoResponsiveLyricsProps {
   lyrics: LyricLine[];
@@ -41,9 +44,32 @@ export const AutoResponsiveLyrics: React.FC<AutoResponsiveLyricsProps> = ({
   const stageRef = useRef<HTMLDivElement>(null);
   const groupRef = useRef<HTMLDivElement>(null);
   const scaleRef = useRef<number>(1);
+  const layoutRafRef = useRef<number | null>(null);
   const [scale, setScale] = useState<number>(1);
+  const { customFontReady } = useCustomLyricsFont(lyricsSettings);
   const [effectiveGap, setEffectiveGap] = useState<number>(12);
-  const [showDebug, setShowDebug] = useState<boolean>(() => Boolean(showDebugHUD));
+  const [showDebug, setShowDebug] = useState<boolean>(() => {
+    if (showDebugHUD) return true;
+    if (typeof window === 'undefined') return false;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.has('debug') || params.has('tvdebug');
+    } catch {
+      return false;
+    }
+  });
+  const isDebugEnabled = Boolean(
+    showDebugHUD ||
+      (typeof window !== 'undefined' &&
+        (() => {
+          try {
+            const params = new URLSearchParams(window.location.search);
+            return params.has('debug') || params.has('tvdebug');
+          } catch {
+            return false;
+          }
+        })()),
+  );
   const [diag, setDiag] = useState({ width: 0, height: 0, scale: 1 });
 
   const sectionCount = Math.max(1, Math.min(5, Math.round(sectionsCount || 2)));
@@ -53,12 +79,8 @@ export const AutoResponsiveLyrics: React.FC<AutoResponsiveLyricsProps> = ({
     lyricsFormat === 'elrc' ? Math.max(0, (lyricsSettings.elrcDisplayLeadInMs ?? 1500) / 1000) : 1.5;
   const entranceFadeSec = Math.max(0.1, displayLeadInSec - 0.5);
 
-  const getLyricStartTime = (lyric?: LyricLine) => {
-    if (!lyric) return Infinity;
-    return lyricsFormat === 'elrc' && lyric.words?.length && typeof lyric.words[0].start === 'number'
-      ? lyric.words[0].start
-      : lyric.time;
-  };
+  const getLyricStartTime = (lyric?: LyricLine) =>
+    getLyricDisplayStartTime(lyric, lyricsFormat);
 
   const displayFocusIndex = !isPreview
     ? lyrics.reduce(
@@ -79,9 +101,15 @@ export const AutoResponsiveLyrics: React.FC<AutoResponsiveLyricsProps> = ({
 
   const recalculateLayout = useCallback(() => {
     if (!stageRef.current || !groupRef.current) return;
-    requestAnimationFrame(() => {
+    if (layoutRafRef.current !== null) {
+      cancelAnimationFrame(layoutRafRef.current);
+    }
+    layoutRafRef.current = requestAnimationFrame(() => {
+      layoutRafRef.current = null;
       if (!stageRef.current || !groupRef.current) return;
-      const stageRect = stageRef.current.getBoundingClientRect();
+      const stageEl = stageRef.current;
+      const groupEl = groupRef.current;
+      const stageRect = stageEl.getBoundingClientRect();
       const stageWidth = stageRect.width;
       const stageHeight = stageRect.height;
       if (stageWidth <= 0 || stageHeight <= 0) return;
@@ -93,11 +121,15 @@ export const AutoResponsiveLyrics: React.FC<AutoResponsiveLyricsProps> = ({
       const safeWidth = Math.max(100, stageWidth - paddingX * 2);
       const appliedScale = scaleRef.current > 0 ? scaleRef.current : 1;
 
-      const rows = Array.from(groupRef.current.querySelectorAll('.lyric-line-row')) as HTMLElement[];
+      const rows = Array.from(groupEl.querySelectorAll('.lyric-line-row')) as HTMLElement[];
       let maxWidth = 0;
       for (const node of rows) {
         const rect = node.getBoundingClientRect();
         maxWidth = Math.max(maxWidth, Math.max(node.offsetWidth, rect.width / appliedScale));
+      }
+      if (!rows.length) {
+        const rect = groupEl.getBoundingClientRect();
+        maxWidth = Math.max(groupEl.offsetWidth, rect.width / appliedScale);
       }
 
       const baseFontSize = lyricsSettings.highlighted.size || 48;
@@ -125,19 +157,67 @@ export const AutoResponsiveLyrics: React.FC<AutoResponsiveLyricsProps> = ({
 
   useLayoutEffect(() => {
     recalculateLayout();
-  }, [recalculateLayout]);
+  }, [recalculateLayout, customFontReady]);
 
   useEffect(() => {
-    const onResize = () => recalculateLayout();
-    window.addEventListener('resize', onResize);
-    window.addEventListener('orientationchange', onResize);
+    const handleFontLoad = () => recalculateLayout();
+    if (typeof document !== 'undefined' && document.fonts) {
+      document.fonts.ready.then(handleFontLoad).catch(() => {});
+      try {
+        document.fonts.addEventListener('loadingdone', handleFontLoad);
+      } catch {}
+    }
+
+    const stageEl = stageRef.current;
+    const groupEl = groupRef.current;
+    const handleResize = () => recalculateLayout();
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      try {
+        observer = new ResizeObserver(handleResize);
+        if (stageEl) observer.observe(stageEl);
+        if (groupEl) observer.observe(groupEl);
+      } catch {
+        observer = null;
+      }
+    }
+
+    window.addEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', handleResize);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('fullscreenchange', handleResize);
+      document.addEventListener('webkitfullscreenchange', handleResize);
+    }
+    handleResize();
+
     return () => {
-      window.removeEventListener('resize', onResize);
-      window.removeEventListener('orientationchange', onResize);
+      if (layoutRafRef.current !== null) {
+        cancelAnimationFrame(layoutRafRef.current);
+        layoutRafRef.current = null;
+      }
+      observer?.disconnect();
+      if (typeof document !== 'undefined') {
+        try {
+          document.fonts?.removeEventListener('loadingdone', handleFontLoad);
+        } catch {}
+        document.removeEventListener('fullscreenchange', handleResize);
+        document.removeEventListener('webkitfullscreenchange', handleResize);
+      }
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
     };
   }, [recalculateLayout]);
 
-  const renderLine = (line: LyricLine, lineIndex: number, sectionIndex: number) => {
+  const renderLine = (line: LyricLine | undefined, lineIndex: number, sectionIndex: number) => {
+    if (!line) {
+      return (
+        <div
+          className="lyric-line-row flex items-center justify-center shrink-0 w-full min-h-[1.2em]"
+          key={`row-${sectionIndex}`}
+        />
+      );
+    }
+
     const textAlignment = lyricsSettings.alignment || 'center';
     const rowJustify =
       textAlignment === 'left'
@@ -174,18 +254,16 @@ export const AutoResponsiveLyrics: React.FC<AutoResponsiveLyricsProps> = ({
       ? calculateWordProgress(line.words, wordIntervals, adjustedTime, isLineActive, isLinePast, isPreview)
       : [];
 
-    const nextLineStartTime = getLyricStartTime(lyrics[lineIndex + 1]);
-    const replacementStartTime = getLyricStartTime(lyrics[lineIndex + sectionCount]);
-    const fadeDurationSec = Math.max(0.3, (lyricsSettings.elrcFadeDurationMs ?? 1500) / 1000);
-    const fadeOverlapSec = Math.max(0, (lyricsSettings.elrcFadeOverlapMs ?? 300) / 1000);
-    const fadeEndTime = Math.max(lineSingingEnd, replacementStartTime - displayLeadInSec);
-    // Keep the configured fade duration while allowing the incoming line to
-    // overlap the outgoing line by the requested amount.
-    const fadeStartTime = Math.max(nextLineStartTime - fadeOverlapSec, fadeEndTime - fadeDurationSec);
-    const fadeProgress = Number.isFinite(fadeEndTime)
-      ? Math.max(0, Math.min(1, (adjustedTime - fadeStartTime) / Math.max(0.001, fadeEndTime - fadeStartTime)))
-      : 0;
-    const lineOpacity = highOpacity * (1 - fadeProgress);
+    const { fadeStartTime, lineOpacity } = computeLineFadeMetrics({
+      lyrics,
+      lineIndex,
+      sectionCount,
+      adjustedTime,
+      displayLeadInSec,
+      lyricsFormat,
+      highOpacity,
+      lineSingingEndTime: lineSingingEnd,
+    });
     const activeCase = lyricsSettings.highlighted.textCase || lyricsSettings.unhighlighted.textCase;
 
     const wordNodes =
@@ -234,14 +312,27 @@ export const AutoResponsiveLyrics: React.FC<AutoResponsiveLyricsProps> = ({
         <AnimatePresence mode="popLayout">
           <motion.p
             key={`section-${sectionIndex}-${lineIndex}-${line.time}-${line.text}`}
-            initial={{ opacity: 0 }}
+            initial={{ clipPath: 'none', opacity: 0 }}
             animate={{
+              clipPath: 'none',
               opacity: lineOpacity,
               transition: { duration: adjustedTime >= fadeStartTime ? 0 : entranceFadeSec, ease: 'linear' },
             }}
-            exit={{ opacity: 0, transition: { duration: 0 } }}
+            variants={{
+              exit: {
+                clipPath: 'none',
+                opacity: 0,
+                transition: { opacity: { duration: 0 } },
+              },
+            }}
+            exit="exit"
             style={{
-              fontFamily: getFontFamilyStyle(displayStyle.font, lyricsSettings.customFontName),
+              fontFamily: getFontFamilyStyle(
+                displayStyle.font === 'custom' && !customFontReady ? 'ltkaraoke' : displayStyle.font,
+                displayStyle.font === 'custom' && !customFontReady
+                  ? null
+                  : lyricsSettings.customFontName,
+              ),
               fontSize: `${displayStyle.size}px`,
               fontWeight: displayStyle.weight,
               color: wordNodes ? highColor : standardColor,
@@ -254,7 +345,10 @@ export const AutoResponsiveLyrics: React.FC<AutoResponsiveLyricsProps> = ({
             className={`w-full whitespace-normal break-words leading-tight ${getAlignmentClass(textAlignment)}`}
           >
             {wordNodes ? (
-              <span className={`flex flex-wrap items-center ${rowJustify} gap-x-[0.3em] gap-y-1 w-full`}>
+              <span
+                className={`flex flex-wrap items-center ${rowJustify} gap-x-[0.3em] gap-y-1 w-full`}
+                style={{ textAlign: textAlignment }}
+              >
                 {wordNodes}
               </span>
             ) : (
@@ -273,7 +367,7 @@ export const AutoResponsiveLyrics: React.FC<AutoResponsiveLyricsProps> = ({
       ref={stageRef}
       className="w-full flex-1 h-full min-h-0 flex flex-col justify-center items-center overflow-hidden relative select-none"
     >
-      {showDebugHUD && (
+      {isDebugEnabled && (
         <>
           <button
             type="button"
@@ -303,6 +397,7 @@ export const AutoResponsiveLyrics: React.FC<AutoResponsiveLyricsProps> = ({
           gap: `${effectiveGap}px`,
           transform: scale < 1 ? `scale(${scale})` : 'none',
           transformOrigin: 'center center',
+          width: '100%',
           height: projectedHeight > 0 ? `${projectedHeight}px` : 'auto',
         }}
       >
@@ -336,6 +431,7 @@ export const AutoResponsiveLyrics: React.FC<AutoResponsiveLyricsProps> = ({
               key={`lyric-section-${sectionIndex}`}
               data-lyrics-section={sectionIndex}
               className="lyric-section-slot w-full flex flex-col items-center justify-center overflow-hidden flex-1 relative min-h-0"
+              data-lyrics-slot="current"
             >
               {line ? renderLine(line, currIndex, sectionIndex) : null}
             </div>

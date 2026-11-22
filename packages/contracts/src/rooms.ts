@@ -92,6 +92,8 @@ export const PlaybackSyncPulseSchema = z.object({
   elrcOffsetMs: z.number().int(),
   fenceToken: z.number().int().nonnegative(),
   sentAtMs: z.number().int(),
+  seekEpoch: z.number().int().nonnegative().optional(),
+  playbackEpoch: z.number().int().nonnegative().optional(),
 });
 export type PlaybackSyncPulse = z.infer<typeof PlaybackSyncPulseSchema>;
 

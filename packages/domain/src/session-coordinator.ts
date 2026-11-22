@@ -111,6 +111,21 @@ export class SessionCoordinatorService {
       lastPersistedPositionSeconds: number;
     }
   >();
+  private readonly seekEpochs = new Map<string, number>();
+  private readonly playbackEpochs = new Map<string, number>();
+  private readonly explicitlyPaused = new Set<string>();
+
+  private bumpSeekEpoch(sessionId: string): number {
+    const next = (this.seekEpochs.get(sessionId) ?? 0) + 1;
+    this.seekEpochs.set(sessionId, next);
+    return next;
+  }
+
+  private bumpPlaybackEpoch(sessionId: string): number {
+    const next = (this.playbackEpochs.get(sessionId) ?? 0) + 1;
+    this.playbackEpochs.set(sessionId, next);
+    return next;
+  }
 
   constructor(
     private readonly repo: SessionRepositoryPort,
@@ -247,6 +262,9 @@ export class SessionCoordinatorService {
         { expectedFenceToken: ctx.fenceToken },
       );
       this.playbackSyncCache.delete(sessionId);
+      this.seekEpochs.delete(sessionId);
+      this.playbackEpochs.delete(sessionId);
+      this.explicitlyPaused.delete(sessionId);
       return closed!;
     });
     return coordinated.result;
@@ -296,8 +314,23 @@ export class SessionCoordinatorService {
     if (pulse.fenceToken < session.fenceToken) {
       throw new SessionDomainError(409, 'STALE_FENCE_TOKEN', 'Playback sync pulse rejected due to stale fenceToken');
     }
+    const currentPlaybackEpoch = this.playbackEpochs.get(pulse.sessionId) ?? 0;
+    if (pulse.playbackEpoch !== undefined && pulse.playbackEpoch < currentPlaybackEpoch) {
+      throw new SessionDomainError(409, 'STALE_PLAYBACK_EPOCH', 'Playback sync pulse rejected due to stale playbackEpoch');
+    }
 
     const prev = this.playbackSyncCache.get(pulse.sessionId);
+    if (
+      pulse.playbackEpoch === undefined &&
+      pulse.playing &&
+      (this.explicitlyPaused.has(pulse.sessionId) || (prev && !prev.lastPersistedPlaying))
+    ) {
+      throw new SessionDomainError(
+        409,
+        'STALE_PLAYBACK_STATE',
+        'Un-epoched playing pulse rejected while session is paused',
+      );
+    }
     const stateChanged =
       !prev ||
       prev.lastPersistedPlaying !== pulse.playing ||
@@ -370,13 +403,17 @@ export class SessionCoordinatorService {
       cachedSync &&
       cachedSync.pulse.songId === activeSongId &&
       cachedSync.pulse.fenceToken >= session.fenceToken;
+    const dbPositionSeconds =
+      state?.positionMs && state.positionMs > 0
+        ? state.positionMs / 1000
+        : (state?.positionSeconds ?? 0);
 
     const playback: PlaybackSyncPulse = {
       sessionId: session.id,
       queueItemId: currentItem?.id ?? state?.currentQueueItemId ?? null,
       songId: activeSongId,
-      playing: Boolean((useCachedPos ? cachedSync!.pulse.playing : state?.playing) && activeSongId),
-      positionSeconds: useCachedPos ? cachedSync!.pulse.positionSeconds : (state?.positionSeconds ?? 0),
+      playing: Boolean(state?.playing && activeSongId),
+      positionSeconds: useCachedPos ? cachedSync!.pulse.positionSeconds : dbPositionSeconds,
       durationSeconds: useCachedPos ? cachedSync!.pulse.durationSeconds : (state?.durationSeconds ?? 0),
       variant: state?.variant ?? this.defaults.audioMode,
       lyricsFormat: state?.lyricsFormat ?? this.defaults.lyricsMode,
@@ -384,6 +421,8 @@ export class SessionCoordinatorService {
       elrcOffsetMs: state?.elrcOffsetMs ?? 0,
       fenceToken: session.fenceToken,
       sentAtMs: Date.now(),
+      seekEpoch: this.seekEpochs.get(sessionId) ?? 0,
+      playbackEpoch: this.playbackEpochs.get(sessionId) ?? 0,
     };
 
     return {
@@ -453,6 +492,10 @@ export class SessionCoordinatorService {
           },
           { expectedFenceToken: ctx.fenceToken },
         );
+        this.playbackSyncCache.delete(params.sessionId);
+        this.bumpSeekEpoch(params.sessionId);
+        this.bumpPlaybackEpoch(params.sessionId);
+        this.explicitlyPaused.delete(params.sessionId);
       }
       return created;
     });
@@ -561,25 +604,40 @@ export class SessionCoordinatorService {
       const queue = await this.repo.listQueue(params.sessionId);
       const current = queue.find((q) => q.status === 'playing' && q.songId !== null) ?? null;
 
+      const cached = this.playbackSyncCache.get(params.sessionId);
+
       switch (params.command.command) {
         case 'PLAY':
           if (!current) {
             await this.promoteNextReadyInRoom(params.sessionId, ctx.fenceToken);
           } else {
+            const nextEpoch = this.bumpPlaybackEpoch(params.sessionId);
+            this.explicitlyPaused.delete(params.sessionId);
             await this.repo.updateRoomState(
               params.sessionId,
               { playing: true },
               { expectedFenceToken: ctx.fenceToken },
             );
+            if (cached) {
+              cached.pulse = { ...cached.pulse, playing: true, playbackEpoch: nextEpoch };
+              cached.lastPersistedPlaying = true;
+            }
           }
           break;
-        case 'PAUSE':
+        case 'PAUSE': {
+          const nextEpoch = this.bumpPlaybackEpoch(params.sessionId);
+          this.explicitlyPaused.add(params.sessionId);
           await this.repo.updateRoomState(
             params.sessionId,
             { playing: false },
             { expectedFenceToken: ctx.fenceToken },
           );
+          if (cached) {
+            cached.pulse = { ...cached.pulse, playing: false, playbackEpoch: nextEpoch };
+            cached.lastPersistedPlaying = false;
+          }
           break;
+        }
         case 'SEEK':
           await this.repo.updateRoomState(
             params.sessionId,
@@ -590,8 +648,11 @@ export class SessionCoordinatorService {
             { expectedFenceToken: ctx.fenceToken },
           );
           this.playbackSyncCache.delete(params.sessionId);
+          this.bumpSeekEpoch(params.sessionId);
+          this.bumpPlaybackEpoch(params.sessionId);
           break;
         case 'RESTART':
+          this.explicitlyPaused.delete(params.sessionId);
           await this.repo.updateRoomState(
             params.sessionId,
             {
@@ -602,22 +663,48 @@ export class SessionCoordinatorService {
             { expectedFenceToken: ctx.fenceToken },
           );
           this.playbackSyncCache.delete(params.sessionId);
+          this.bumpSeekEpoch(params.sessionId);
+          this.bumpPlaybackEpoch(params.sessionId);
           break;
-        case 'SET_VARIANT':
+        case 'SET_VARIANT': {
+          const nextEpoch = this.bumpPlaybackEpoch(params.sessionId);
+          const nextPos =
+            params.command.positionSeconds !== undefined
+              ? Math.max(0, params.command.positionSeconds)
+              : cached?.pulse.positionSeconds ??
+                (state?.positionMs && state.positionMs > 0
+                  ? state.positionMs / 1000
+                  : state?.positionSeconds ?? 0);
+          const nextPlaying = params.command.playing ?? state?.playing ?? false;
+          if (nextPlaying) {
+            this.explicitlyPaused.delete(params.sessionId);
+          } else {
+            this.explicitlyPaused.add(params.sessionId);
+          }
           await this.repo.updateRoomState(
             params.sessionId,
             {
               variant: params.command.variant,
-              positionSeconds:
-                params.command.positionSeconds !== undefined
-                  ? Math.round(params.command.positionSeconds)
-                  : state?.positionSeconds ?? 0,
-              playing: params.command.playing ?? state?.playing ?? false,
+              positionSeconds: Math.round(nextPos),
+              positionMs: Math.round(nextPos * 1000),
+              playing: nextPlaying,
             },
             { expectedFenceToken: ctx.fenceToken },
           );
+          if (cached) {
+            cached.pulse = {
+              ...cached.pulse,
+              variant: params.command.variant,
+              positionSeconds: nextPos,
+              playing: nextPlaying,
+              playbackEpoch: nextEpoch,
+            };
+            cached.lastPersistedPlaying = nextPlaying;
+          }
           break;
-        case 'SET_LYRICS_FORMAT':
+        }
+        case 'SET_LYRICS_FORMAT': {
+          const nextEpoch = this.bumpPlaybackEpoch(params.sessionId);
           await this.repo.updateRoomState(
             params.sessionId,
             {
@@ -625,8 +712,13 @@ export class SessionCoordinatorService {
             },
             { expectedFenceToken: ctx.fenceToken },
           );
+          if (cached) {
+            cached.pulse = { ...cached.pulse, lyricsFormat: params.command.format, playbackEpoch: nextEpoch };
+          }
           break;
-        case 'SET_OFFSET':
+        }
+        case 'SET_OFFSET': {
+          const nextEpoch = this.bumpPlaybackEpoch(params.sessionId);
           await this.repo.updateRoomState(
             params.sessionId,
             {
@@ -637,7 +729,20 @@ export class SessionCoordinatorService {
             },
             { expectedFenceToken: ctx.fenceToken },
           );
+          if (cached) {
+            cached.pulse = {
+              ...cached.pulse,
+              lrcOffsetMs:
+                params.command.format === 'lrc' ? params.command.offsetMs : cached.pulse.lrcOffsetMs,
+              elrcOffsetMs:
+                params.command.format === 'elrc'
+                  ? params.command.offsetMs
+                  : cached.pulse.elrcOffsetMs,
+              playbackEpoch: nextEpoch,
+            };
+          }
           break;
+        }
         case 'SKIP':
         case 'SONG_FINISHED':
           if (current) {
@@ -735,6 +840,8 @@ export class SessionCoordinatorService {
         expectedFenceToken !== undefined ? { expectedFenceToken } : undefined,
       );
       this.playbackSyncCache.delete(sessionId);
+      this.bumpSeekEpoch(sessionId);
+      this.bumpPlaybackEpoch(sessionId);
       return;
     }
 
@@ -755,6 +862,9 @@ export class SessionCoordinatorService {
       expectedFenceToken !== undefined ? { expectedFenceToken } : undefined,
     );
     this.playbackSyncCache.delete(sessionId);
+    this.bumpSeekEpoch(sessionId);
+    this.bumpPlaybackEpoch(sessionId);
+    this.explicitlyPaused.delete(sessionId);
   }
 
   private toQueueDto(item: QueueItemRecord): QueueItemDto {

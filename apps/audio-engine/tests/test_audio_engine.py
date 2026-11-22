@@ -12,7 +12,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from demucs_runner import CudaUnavailableError, WarmDemucsRunner
+from demucs_runner import CudaUnavailableError, DemucsRunner
 from server import app, handle_health, handle_separate, handle_transcode
 from transcoder import transcode_to_320k_mp3, verify_valid_mp3
 
@@ -75,7 +75,7 @@ class AudioEngineTests(unittest.TestCase):
             self.assertGreater(result.duration_seconds, 0.3)
 
     def test_separate_fails_closed_when_cuda_unavailable(self) -> None:
-        class NoCudaRunner(WarmDemucsRunner):
+        class NoCudaRunner(DemucsRunner):
             def _ensure_cuda(self):
                 raise CudaUnavailableError("CUDA unavailable in CI sandbox")
 

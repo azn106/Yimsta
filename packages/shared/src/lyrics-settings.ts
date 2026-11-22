@@ -18,8 +18,6 @@ export interface LyricsAppearanceSettings {
   lrcVisibleLines: number;
   elrcVisibleLines: number;
   elrcDisplayLeadInMs?: number;
-  elrcFadeDurationMs?: number;
-  elrcFadeOverlapMs?: number;
   customFontName?: string | null;
   customFontFileName?: string | null;
   customFontId?: string | null;
@@ -55,8 +53,6 @@ export const DEFAULT_LYRICS_SETTINGS: LyricsAppearanceSettings = {
   lrcVisibleLines: 2,
   elrcVisibleLines: 2,
   elrcDisplayLeadInMs: 1500,
-  elrcFadeDurationMs: 1500,
-  elrcFadeOverlapMs: 300,
   customFontName: null,
   customFontFileName: null,
   customFontId: null,
@@ -195,38 +191,41 @@ export function resolveLyricsSettings(raw?: unknown): LyricsAppearanceSettings {
       typeof parsed.elrcDisplayLeadInMs === 'number' && Number.isFinite(parsed.elrcDisplayLeadInMs)
         ? Math.max(1500, Math.min(5000, Math.round(parsed.elrcDisplayLeadInMs)))
         : 1500,
-    elrcFadeDurationMs:
-      typeof parsed.elrcFadeDurationMs === 'number' && Number.isFinite(parsed.elrcFadeDurationMs)
-        ? Math.max(300, Math.min(5000, Math.round(parsed.elrcFadeDurationMs)))
-        : 1500,
-    elrcFadeOverlapMs:
-      typeof parsed.elrcFadeOverlapMs === 'number' && Number.isFinite(parsed.elrcFadeOverlapMs)
-        ? Math.max(0, Math.min(3000, Math.round(parsed.elrcFadeOverlapMs)))
-        : 300,
-    customFontName:
-      typeof parsed.customFontName === 'string' && parsed.customFontName.trim()
-        ? parsed.customFontName.trim()
-        : null,
-    customFontFileName:
-      typeof parsed.customFontFileName === 'string' && parsed.customFontFileName.trim()
-        ? parsed.customFontFileName.trim()
-        : null,
-    customFontId:
-      typeof parsed.customFontId === 'string' && parsed.customFontId.trim()
-        ? parsed.customFontId.trim()
-        : null,
-    customFontUrl:
-      typeof parsed.customFontUrl === 'string' && parsed.customFontUrl.trim()
-        ? parsed.customFontUrl.trim()
-        : null,
-    customFontMime:
-      typeof parsed.customFontMime === 'string' && parsed.customFontMime.trim()
-        ? parsed.customFontMime.trim()
-        : null,
-    customFontUpdatedAt:
-      typeof parsed.customFontUpdatedAt === 'number' && !Number.isNaN(parsed.customFontUpdatedAt)
-        ? parsed.customFontUpdatedAt
-        : null,
+    ...(() => {
+      const customFontName =
+        typeof parsed.customFontName === 'string' && parsed.customFontName.trim()
+          ? parsed.customFontName.trim()
+          : null;
+      const customFontFileName =
+        typeof parsed.customFontFileName === 'string' && parsed.customFontFileName.trim()
+          ? parsed.customFontFileName.trim()
+          : null;
+      const explicitUrl =
+        typeof parsed.customFontUrl === 'string' && parsed.customFontUrl.trim()
+          ? parsed.customFontUrl.trim()
+          : null;
+      const customFontUrl =
+        explicitUrl ??
+        (customFontFileName ? `/api/fonts/${encodeURIComponent(customFontFileName)}` : null);
+
+      return {
+        customFontName,
+        customFontFileName,
+        customFontId:
+          typeof parsed.customFontId === 'string' && parsed.customFontId.trim()
+            ? parsed.customFontId.trim()
+            : null,
+        customFontUrl,
+        customFontMime:
+          typeof parsed.customFontMime === 'string' && parsed.customFontMime.trim()
+            ? parsed.customFontMime.trim()
+            : null,
+        customFontUpdatedAt:
+          typeof parsed.customFontUpdatedAt === 'number' && !Number.isNaN(parsed.customFontUpdatedAt)
+            ? parsed.customFontUpdatedAt
+            : null,
+      };
+    })(),
   };
 }
 

@@ -13,6 +13,15 @@ export class StageAudioEngine {
   private currentSrc = '';
   private loadedKey = '';
   private trackLoadSeq = 0;
+  private isLoadingTrack = false;
+  private loadingTargetSeconds = 0;
+  private lastAppliedSeekEpoch = -1;
+  private lastAppliedPlaybackEpoch = -1;
+  private pendingLocalSeeks: Array<{
+    targetSeconds: number;
+    songId: number;
+    createdAtMs: number;
+  }> = [];
   private bgmLoadedKey = '';
   private bgmLoadSeq = 0;
   private syncTimer: ReturnType<typeof setInterval> | null = null;
@@ -26,6 +35,8 @@ export class StageAudioEngine {
     lrcOffsetMs: number;
     elrcOffsetMs: number;
     fenceToken: number;
+    seekEpoch?: number;
+    playbackEpoch?: number;
   } | null = null;
   private onEndedCallback?: (queueItemId: number | null) => void;
   private onLocalTimeCallback?: (timeSec: number, durationSec: number) => void;
@@ -76,7 +87,41 @@ export class StageAudioEngine {
     }, 500);
   }
 
+  private prunePendingLocalSeeks(now = Date.now()): void {
+    this.pendingLocalSeeks = this.pendingLocalSeeks.filter(
+      (entry) => now - entry.createdAtMs < 10_000,
+    );
+  }
+
   syncWithServerState(pulse: PlaybackSyncPulse): void {
+    this.prunePendingLocalSeeks();
+
+    if (this.latestMeta && pulse.sessionId !== this.latestMeta.sessionId) {
+      this.lastAppliedSeekEpoch = -1;
+      this.lastAppliedPlaybackEpoch = -1;
+      this.pendingLocalSeeks = [];
+    }
+
+    if (
+      pulse.playbackEpoch !== undefined &&
+      this.lastAppliedPlaybackEpoch >= 0 &&
+      pulse.playbackEpoch < this.lastAppliedPlaybackEpoch
+    ) {
+      return;
+    }
+
+    if (
+      pulse.seekEpoch !== undefined &&
+      this.lastAppliedSeekEpoch >= 0 &&
+      pulse.seekEpoch < this.lastAppliedSeekEpoch
+    ) {
+      return;
+    }
+
+    if (pulse.playbackEpoch !== undefined && pulse.playbackEpoch > this.lastAppliedPlaybackEpoch) {
+      this.lastAppliedPlaybackEpoch = pulse.playbackEpoch;
+    }
+
     const nextMeta = {
       sessionId: pulse.sessionId,
       queueItemId: pulse.queueItemId,
@@ -86,6 +131,8 @@ export class StageAudioEngine {
       lrcOffsetMs: pulse.lrcOffsetMs,
       elrcOffsetMs: pulse.elrcOffsetMs,
       fenceToken: pulse.fenceToken,
+      seekEpoch: pulse.seekEpoch,
+      playbackEpoch: pulse.playbackEpoch,
     };
 
     this.latestMeta = nextMeta;
@@ -94,68 +141,139 @@ export class StageAudioEngine {
     if (!pulse.songId) {
       this.trackLoadSeq++;
       this.loadedKey = '';
+      this.isLoadingTrack = false;
+      this.loadingTargetSeconds = 0;
+      this.lastAppliedSeekEpoch = -1;
+      this.pendingLocalSeeks = [];
       this.primaryAudio.pause();
       if (this.currentSrc) {
-        this.primaryAudio.src = '';
+        this.primaryAudio.removeAttribute('src');
+        this.primaryAudio.load();
         this.currentSrc = '';
       }
+      this.onLocalTimeCallback?.(0, 0);
       return;
     }
 
     const nextKey = `${pulse.songId}:${pulse.variant}`;
     if (nextKey !== this.loadedKey || !this.currentSrc) {
-      const seq = ++this.trackLoadSeq;
-      this.loadedKey = nextKey;
-      this.primaryAudio.pause();
+      if (nextKey !== this.loadedKey) {
+        this.pendingLocalSeeks = [];
+        this.isLoadingTrack = true;
+        this.loadingTargetSeconds = Math.max(0, pulse.positionSeconds || 0);
+        this.lastAppliedSeekEpoch = pulse.seekEpoch ?? -1;
+        this.onLocalTimeCallback?.(this.loadingTargetSeconds, pulse.durationSeconds || 0);
 
-      void apiRequest<{ ticket: string }>(`/api/songs/${pulse.songId}/stream-ticket`, {
-        method: 'POST',
-        sessionId: pulse.sessionId,
-      })
-        .then(({ ticket }) => {
-          const activePulse = this.latestPulse;
-          if (
-            seq !== this.trackLoadSeq ||
-            !activePulse ||
-            `${activePulse.songId}:${activePulse.variant}` !== nextKey
-          ) {
-            return;
-          }
-          const desiredSrc = `/api/songs/${activePulse.songId}/audio?variant=${activePulse.variant}&ticket=${encodeURIComponent(ticket)}`;
-          this.currentSrc = desiredSrc;
-          this.primaryAudio.src = desiredSrc;
+        const seq = ++this.trackLoadSeq;
+        this.loadedKey = nextKey;
+        this.currentSrc = '';
+        this.primaryAudio.pause();
 
-          const applyLatestState = () => {
-            const latest = this.latestPulse;
-            if (!latest || `${latest.songId}:${latest.variant}` !== nextKey) return;
-            if (latest.positionSeconds > 0) {
-              this.primaryAudio.currentTime = latest.positionSeconds;
-            }
-            if (latest.playing) {
-              this.primaryAudio.play().catch(() => {});
-            } else {
-              this.primaryAudio.pause();
-            }
-          };
-
-          if (this.primaryAudio.readyState >= 1) {
-            applyLatestState();
-          } else {
-            this.primaryAudio.addEventListener('loadedmetadata', applyLatestState, { once: true });
-          }
+        void apiRequest<{ ticket: string }>(`/api/songs/${pulse.songId}/stream-ticket`, {
+          method: 'POST',
+          sessionId: pulse.sessionId,
         })
-        .catch(() => {
-          if (this.loadedKey === nextKey) {
-            this.loadedKey = '';
+          .then(({ ticket }) => {
+            const activePulse = this.latestPulse;
+            if (
+              seq !== this.trackLoadSeq ||
+              !activePulse ||
+              `${activePulse.songId}:${activePulse.variant}` !== nextKey
+            ) {
+              return;
+            }
+            const desiredSrc = `/api/songs/${activePulse.songId}/audio?variant=${activePulse.variant}&ticket=${encodeURIComponent(ticket)}`;
+            this.currentSrc = desiredSrc;
+            this.primaryAudio.src = desiredSrc;
+
+            const applyLatestState = () => {
+              const latest = this.latestPulse;
+              if (!latest || seq !== this.trackLoadSeq || `${latest.songId}:${latest.variant}` !== nextKey) return;
+              const hasLocalPending = this.pendingLocalSeeks.some((s) => s.songId === latest.songId);
+              const targetTime = hasLocalPending
+                ? Math.max(0, this.loadingTargetSeconds)
+                : Math.max(0, latest.positionSeconds || 0);
+              this.primaryAudio.currentTime = targetTime;
+              this.isLoadingTrack = false;
+              this.lastAppliedSeekEpoch = Math.max(
+                this.lastAppliedSeekEpoch,
+                latest.seekEpoch ?? -1,
+              );
+              this.onLocalTimeCallback?.(
+                this.primaryAudio.currentTime || targetTime,
+                Number.isFinite(this.primaryAudio.duration)
+                  ? this.primaryAudio.duration
+                  : latest.durationSeconds || 0,
+              );
+              if (latest.playing) {
+                this.primaryAudio.play().catch(() => {});
+              } else {
+                this.primaryAudio.pause();
+              }
+            };
+
+            if (this.primaryAudio.readyState >= 1) {
+              applyLatestState();
+            } else {
+              this.primaryAudio.addEventListener('loadedmetadata', applyLatestState, { once: true });
+            }
+          })
+          .catch(() => {
+            if (seq === this.trackLoadSeq && this.loadedKey === nextKey) {
+              this.loadedKey = '';
+              this.isLoadingTrack = false;
+            }
+          });
+      } else if (this.isLoadingTrack) {
+        const nextTarget = Math.max(0, pulse.positionSeconds || 0);
+        if (pulse.seekEpoch !== undefined && pulse.seekEpoch > this.lastAppliedSeekEpoch) {
+          this.lastAppliedSeekEpoch = pulse.seekEpoch;
+          const matchedIdx = this.pendingLocalSeeks.findIndex(
+            (entry) => entry.songId === pulse.songId && Math.abs(entry.targetSeconds - nextTarget) <= 0.6,
+          );
+          if (matchedIdx >= 0) {
+            this.pendingLocalSeeks.splice(0, matchedIdx + 1);
+          } else {
+            this.pendingLocalSeeks = [];
+            this.loadingTargetSeconds = nextTarget;
+            this.onLocalTimeCallback?.(nextTarget, pulse.durationSeconds || 0);
           }
-        });
+        }
+      }
       return;
     }
 
-    // Apply server seek only if drift exceeds 1.5s
-    const drift = Math.abs((this.primaryAudio.currentTime || 0) - pulse.positionSeconds);
-    if (drift > 1.5) {
-      this.primaryAudio.currentTime = pulse.positionSeconds;
+    const seekEpochIncreased =
+      pulse.seekEpoch !== undefined && pulse.seekEpoch > this.lastAppliedSeekEpoch;
+    if (seekEpochIncreased) {
+      this.lastAppliedSeekEpoch = pulse.seekEpoch!;
+    }
+
+    const targetPos = Math.max(0, pulse.positionSeconds || 0);
+    let isLocalSeekEcho = false;
+    if (seekEpochIncreased && pulse.songId !== null) {
+      const matchedIdx = this.pendingLocalSeeks.findIndex(
+        (entry) => entry.songId === pulse.songId && Math.abs(entry.targetSeconds - targetPos) <= 0.6,
+      );
+      if (matchedIdx >= 0) {
+        isLocalSeekEcho = true;
+        this.pendingLocalSeeks.splice(0, matchedIdx + 1);
+      } else {
+        this.pendingLocalSeeks = [];
+      }
+    }
+
+    const hasUnresolvedLocalSeek = this.pendingLocalSeeks.some(
+      (entry) => entry.songId === pulse.songId,
+    );
+    const drift = Math.abs((this.primaryAudio.currentTime || 0) - targetPos);
+    const shouldApplyTime = seekEpochIncreased
+      ? !isLocalSeekEcho
+      : !hasUnresolvedLocalSeek && (drift > 1.5 || (!pulse.playing && drift > 0.1));
+
+    if (shouldApplyTime) {
+      this.primaryAudio.currentTime = targetPos;
+      this.onLocalTimeCallback?.(targetPos, this.getDuration());
     }
 
     if (pulse.playing && this.primaryAudio.paused) {
@@ -203,12 +321,28 @@ export class StageAudioEngine {
   }
 
   seek(seconds: number): void {
-    this.primaryAudio.currentTime = Math.max(0, seconds);
+    const clamped = Math.max(0, seconds);
+    if (this.latestMeta?.songId) {
+      const now = Date.now();
+      this.prunePendingLocalSeeks(now);
+      this.pendingLocalSeeks.push({
+        targetSeconds: clamped,
+        songId: this.latestMeta.songId,
+        createdAtMs: now,
+      });
+    }
+    if (this.isLoadingTrack) {
+      this.loadingTargetSeconds = clamped;
+      this.onLocalTimeCallback?.(clamped, this.latestPulse?.durationSeconds ?? 0);
+      return;
+    }
+    this.primaryAudio.currentTime = clamped;
+    this.onLocalTimeCallback?.(clamped, this.getDuration());
     this.emitSyncPulse(!this.primaryAudio.paused);
   }
 
   getCurrentTime(): number {
-    return this.primaryAudio.currentTime || 0;
+    return this.isLoadingTrack ? this.loadingTargetSeconds : (this.primaryAudio.currentTime || 0);
   }
 
   getDuration(): number {
@@ -230,6 +364,10 @@ export class StageAudioEngine {
       elrcOffsetMs: this.latestMeta.elrcOffsetMs,
       fenceToken: this.latestMeta.fenceToken,
       sentAtMs: Date.now(),
+      ...(this.latestMeta.seekEpoch !== undefined ? { seekEpoch: this.latestMeta.seekEpoch } : {}),
+      ...(this.latestMeta.playbackEpoch !== undefined
+        ? { playbackEpoch: this.latestMeta.playbackEpoch }
+        : {}),
     };
     this.socket.emit('playback:sync', pulse);
   }
@@ -237,6 +375,7 @@ export class StageAudioEngine {
   destroy(): void {
     this.trackLoadSeq++;
     this.bgmLoadSeq++;
+    this.pendingLocalSeeks = [];
     if (this.syncTimer) clearInterval(this.syncTimer);
     this.primaryAudio.pause();
     this.primaryAudio.src = '';

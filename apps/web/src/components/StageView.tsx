@@ -28,6 +28,7 @@ import type {
 } from '@yimsta/contracts';
 import {
   applyTextCase,
+  computeActiveFocusIndex,
   DEFAULT_LYRICS_SETTINGS,
   getAlignmentClass,
   getFontFamilyStyle,
@@ -57,7 +58,6 @@ interface StageViewProps {
 export default function StageView({
   sessionId,
   state,
-  latestPulse,
   socket,
   isConnected,
   onCommand,
@@ -149,13 +149,22 @@ export default function StageView({
   }, [socket]);
 
   useEffect(() => {
-    const effectivePulse = latestPulse
-      ? {
-          ...latestPulse,
-          fenceToken: Math.max(latestPulse.fenceToken, state.playback.fenceToken),
-        }
-      : state.playback;
-    engineRef.current?.syncWithServerState(effectivePulse);
+    if (!activeSongId) {
+      setLocalTime(0);
+      setLocalDuration(0);
+      return;
+    }
+    setLocalTime(Math.max(0, state.playback.positionSeconds || 0));
+  }, [activeSongId]);
+
+  useEffect(() => {
+    if (!state.playback.playing && activeSongId) {
+      setLocalTime(Math.max(0, state.playback.positionSeconds || 0));
+    }
+  }, [state.playback.playing, state.playback.positionSeconds, state.playback.seekEpoch, activeSongId]);
+
+  useEffect(() => {
+    engineRef.current?.syncWithServerState(state.playback);
   }, [
     state.playback.songId,
     state.playback.playing,
@@ -164,7 +173,8 @@ export default function StageView({
     state.playback.fenceToken,
     state.playback.lyricsFormat,
     state.playback.positionSeconds,
-    latestPulse,
+    state.playback.seekEpoch,
+    state.playback.playbackEpoch,
   ]);
 
   useEffect(() => {
@@ -214,6 +224,7 @@ export default function StageView({
       setLyricsData(null);
       return;
     }
+    let cancelled = false;
     apiRequest<{
       songId: number;
       lrc: string | null;
@@ -221,8 +232,15 @@ export default function StageView({
       lrcOffsetMs: number;
       elrcOffsetMs: number;
     }>(`/api/songs/${activeSongId}/lyrics`)
-      .then(setLyricsData)
-      .catch(() => setLyricsData(null));
+      .then((res) => {
+        if (!cancelled) setLyricsData(res);
+      })
+      .catch(() => {
+        if (!cancelled) setLyricsData(null);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [activeSongId]);
 
   useEffect(() => {
@@ -249,11 +267,7 @@ export default function StageView({
   const activeFormat: 'lrc' | 'elrc' =
     state.playback.lyricsFormat === 'elrc' && lyricsData?.elrc
       ? 'elrc'
-      : lyricsData?.lrc
-        ? 'lrc'
-        : lyricsData?.elrc
-          ? 'elrc'
-          : state.playback.lyricsFormat;
+      : 'lrc';
 
   const parsedLyrics: LyricLine[] = useMemo(() => {
     const raw = activeFormat === 'elrc' ? lyricsData?.elrc || lyricsData?.lrc : lyricsData?.lrc || lyricsData?.elrc;
@@ -338,9 +352,11 @@ export default function StageView({
 
   const durationDisplay = localDuration || state.playback.durationSeconds || 0;
   const upcomingQueue = state.queue.filter((q) => q.status === 'queued');
-  const focusIndex = parsedLyrics.reduce(
-    (acc, l, idx) => (localTime + currentOffsetMs / 1000 >= l.time ? idx : acc),
-    0,
+  const { focusIndex, isHighlighted } = computeActiveFocusIndex(
+    parsedLyrics,
+    localTime + currentOffsetMs / 1000,
+    activeFormat,
+    state.playback.playing || localTime > 0.05,
   );
   const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
@@ -521,7 +537,7 @@ export default function StageView({
               lyrics={parsedLyrics}
               focusIndex={focusIndex}
               lyricsSettings={lyricsSettings}
-              isHighlighted
+              isHighlighted={isHighlighted}
               sectionsCount={
                 activeFormat === 'elrc' ? lyricsSettings.elrcVisibleLines : lyricsSettings.lrcVisibleLines
               }
@@ -672,7 +688,10 @@ export default function StageView({
           <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3">
             <button
               type="button"
-              onClick={() => safeCommand({ command: 'RESTART' })}
+              onClick={() => {
+                engineRef.current?.seek(0);
+                safeCommand({ command: 'RESTART' });
+              }}
               disabled={!activeSongId}
               className="p-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-zinc-200 disabled:opacity-40"
               title="Restart song"

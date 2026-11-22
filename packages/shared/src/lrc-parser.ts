@@ -50,28 +50,37 @@ export function parseLrc(lrc: string, format: 'lrc' | 'elrc' = 'elrc'): ParsedLy
 
     const content = trimmed.replace(timeTagRegex, '').trim();
     const words: LyricWord[] = [];
-    wordRegex.lastIndex = 0;
-    let wMatch: RegExpExecArray | null;
-    while ((wMatch = wordRegex.exec(content)) !== null) {
-      const wordText = wMatch[4].trim();
-      if (!wordText) continue;
-      words.push({
-        text: wordText,
-        start: parseTimestamp(wMatch[1], wMatch[2], wMatch[3]),
-      });
+    if (format === 'elrc') {
+      wordRegex.lastIndex = 0;
+      let wMatch: RegExpExecArray | null;
+      while ((wMatch = wordRegex.exec(content)) !== null) {
+        const wordText = wMatch[4].replace(timeTagRegex, '').trim();
+        if (!wordText) continue;
+        words.push({
+          text: wordText,
+          start: parseTimestamp(wMatch[1], wMatch[2], wMatch[3]),
+        });
+      }
     }
 
-    const plainText =
-      words.length > 0
-        ? words.map((w) => w.text).join(' ')
-        : content.replace(/<\d{1,3}:\d{2}(?:\.\d{1,3})?>/g, '').trim();
+    const cleanText = content
+      .replace(/<\d{1,3}:\d{2}(?:\.\d{1,3})?>/g, '')
+      .replace(timeTagRegex, '')
+      .trim();
 
-    for (const time of lineTimes) {
+    if (format === 'elrc' && words.length > 0) {
       result.push({
-        time,
-        text: plainText,
-        words: format === 'elrc' && words.length > 0 ? words : undefined,
+        time: lineTimes[0],
+        text: words.map((w) => w.text).join(' '),
+        words,
       });
+    } else if (cleanText) {
+      for (const time of lineTimes) {
+        result.push({
+          time,
+          text: cleanText,
+        });
+      }
     }
   }
 

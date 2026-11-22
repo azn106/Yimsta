@@ -11,11 +11,15 @@ import type {
 } from '@yimsta/contracts';
 import {
   applyTextCase,
+  computeActiveFocusIndex,
+  computeExtrapolatedPlaybackTime,
   DEFAULT_LYRICS_SETTINGS,
   getAlignmentClass,
   getFontFamilyStyle,
   parseLrc,
+  reconcileDisplayPulse,
   resolveLyricsSettings,
+  shouldAcceptPlaybackSyncPulse,
   type LyricsAppearanceSettings,
 } from '@yimsta/shared';
 import { apiRequest, ApiRequestError } from '../lib/api.js';
@@ -43,6 +47,8 @@ export default function RoomSession() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const socketRef = useRef<Socket | null>(null);
   const fenceTokenRef = useRef<number>(1);
+  const sessionStateRef = useRef<SessionStateDto | null>(null);
+  sessionStateRef.current = sessionState;
 
   const guestMeta = useMemo(() => {
     try {
@@ -64,21 +70,27 @@ export default function RoomSession() {
     };
   }, [sessionId]);
 
+  const applySessionState = useCallback((next: SessionStateDto) => {
+    sessionStateRef.current = next;
+    setSessionState(next);
+    setLatestPulse(null);
+    fenceTokenRef.current = next.session.fenceToken;
+    if (next.session.status === 'closed') {
+      setIsClosed(true);
+    }
+  }, []);
+
   const fetchState = useCallback(async () => {
     if (!sessionId) return;
     try {
       const res = await apiRequest<{ state: SessionStateDto }>(`/api/karaoke/sessions/${sessionId}/state`, {
         sessionId,
       });
-      setSessionState(res.state);
-      fenceTokenRef.current = res.state.session.fenceToken;
-      if (res.state.session.status === 'closed') {
-        setIsClosed(true);
-      }
+      applySessionState(res.state);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load room state');
     }
-  }, [sessionId]);
+  }, [sessionId, applySessionState]);
 
   useEffect(() => {
     fetchState();
@@ -102,8 +114,10 @@ export default function RoomSession() {
         { sessionId, role, controllerId: guestMeta.controllerId },
         (ack: SocketJoinRoomAck) => {
           if (ack?.ok && ack.state) {
-            setSessionState(ack.state);
-            fenceTokenRef.current = ack.fenceToken ?? ack.state.session.fenceToken;
+            applySessionState(ack.state);
+            if (typeof ack.fenceToken === 'number') {
+              fenceTokenRef.current = ack.fenceToken;
+            }
           } else if (ack?.error) {
             setErrorMsg(ack.error);
           }
@@ -119,15 +133,13 @@ export default function RoomSession() {
     socket.on('disconnect', () => setIsConnected(false));
 
     socket.on('room:state', (next: SessionStateDto) => {
-      setSessionState(next);
-      fenceTokenRef.current = next.session.fenceToken;
-      if (next.session.status === 'closed') {
-        setIsClosed(true);
-      }
+      applySessionState(next);
     });
 
     socket.on('playback:sync', (pulse: PlaybackSyncPulse) => {
-      setLatestPulse(pulse);
+      if (shouldAcceptPlaybackSyncPulse(pulse, sessionStateRef.current)) {
+        setLatestPulse(pulse);
+      }
     });
 
     socket.on('room:closed', () => {
@@ -144,11 +156,13 @@ export default function RoomSession() {
       }
       setSessionState((prev) => {
         if (!prev || prev.session.fenceToken >= nextToken) return prev;
-        return {
+        const updated = {
           ...prev,
           session: { ...prev.session, fenceToken: nextToken },
           playback: { ...prev.playback, fenceToken: nextToken },
         };
+        sessionStateRef.current = updated;
+        return updated;
       });
     };
 
@@ -192,7 +206,7 @@ export default function RoomSession() {
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [sessionId, role, guestMeta.controllerId, navigate, fetchState]);
+  }, [sessionId, role, guestMeta.controllerId, navigate, fetchState, applySessionState]);
 
   const sendCommand = useCallback(
     async (cmd: PlaybackCommand) => {
@@ -207,25 +221,22 @@ export default function RoomSession() {
 
       try {
         const res = await execute(fenceTokenRef.current);
-        setSessionState(res.state);
-        fenceTokenRef.current = res.state.session.fenceToken;
+        applySessionState(res.state);
       } catch (err) {
         if (err instanceof ApiRequestError && err.code === 'STALE_FENCE_TOKEN') {
           const latest = await apiRequest<{ state: SessionStateDto }>(
             `/api/karaoke/sessions/${sessionId}/state`,
             { sessionId },
           );
-          setSessionState(latest.state);
-          fenceTokenRef.current = latest.state.session.fenceToken;
+          applySessionState(latest.state);
           const retryRes = await execute(latest.state.session.fenceToken);
-          setSessionState(retryRes.state);
-          fenceTokenRef.current = retryRes.state.session.fenceToken;
+          applySessionState(retryRes.state);
           return;
         }
         throw err;
       }
     },
-    [sessionId, role],
+    [sessionId, role, applySessionState],
   );
 
   const handleCloseRoom = useCallback(async () => {
@@ -277,12 +288,14 @@ export default function RoomSession() {
     );
   }
 
+  const reconciledPulse = reconcileDisplayPulse(sessionState, latestPulse);
+
   if (role === 'display') {
     return (
       <ReadOnlyDisplayView
         sessionId={sessionId}
         state={sessionState}
-        pulse={latestPulse ?? sessionState.playback}
+        pulse={reconciledPulse}
         isClosed={isClosed || sessionState.session.status === 'closed'}
       />
     );
@@ -293,7 +306,7 @@ export default function RoomSession() {
       <HostRemoteView
         sessionId={sessionId}
         state={sessionState}
-        latestPulse={latestPulse}
+        latestPulse={reconciledPulse}
         isConnected={isConnected}
         onCommand={sendCommand}
         onRefreshState={fetchState}
@@ -319,7 +332,7 @@ export default function RoomSession() {
   );
 }
 
-function ReadOnlyDisplayView({
+export function ReadOnlyDisplayView({
   sessionId,
   state,
   pulse,
@@ -349,18 +362,38 @@ function ReadOnlyDisplayView({
       playing: pulse.playing,
       durationSeconds: pulse.durationSeconds,
     };
-    setDisplayTime(pulse.positionSeconds);
-  }, [pulse.positionSeconds, pulse.playing, pulse.songId, pulse.sentAtMs, pulse.fenceToken]);
+    setDisplayTime(
+      computeExtrapolatedPlaybackTime({
+        positionSeconds: pulse.positionSeconds,
+        playing: false,
+        durationSeconds: pulse.durationSeconds,
+        elapsedMs: 0,
+      }),
+    );
+  }, [
+    pulse.positionSeconds,
+    pulse.playing,
+    pulse.songId,
+    pulse.durationSeconds,
+    pulse.sentAtMs,
+    pulse.fenceToken,
+    pulse.seekEpoch,
+    pulse.playbackEpoch,
+  ]);
 
   useEffect(() => {
     if (!pulse.playing || isClosed) return;
     let frameId = 0;
     const interpolate = () => {
       const anchor = pulseAnchorRef.current;
-      const elapsed = Math.max(0, (performance.now() - anchor.receivedAt) / 1000);
-      const nextTime = anchor.positionSeconds + (anchor.playing ? elapsed : 0);
+      const elapsedMs = performance.now() - anchor.receivedAt;
       setDisplayTime(
-        anchor.durationSeconds > 0 ? Math.min(anchor.durationSeconds, nextTime) : nextTime,
+        computeExtrapolatedPlaybackTime({
+          positionSeconds: anchor.positionSeconds,
+          playing: anchor.playing,
+          durationSeconds: anchor.durationSeconds,
+          elapsedMs,
+        }),
       );
       frameId = requestAnimationFrame(interpolate);
     };
@@ -379,10 +412,22 @@ function ReadOnlyDisplayView({
       setLyricsRaw({ lrc: null, elrc: null });
       return;
     }
+    let cancelled = false;
     apiRequest<{ lrc: string | null; elrc: string | null }>(`/api/songs/${pulse.songId}/lyrics`, { sessionId })
-      .then((res) => setLyricsRaw({ lrc: res.lrc, elrc: res.elrc }))
-      .catch(() => {});
+      .then((res) => {
+        if (!cancelled) setLyricsRaw({ lrc: res.lrc, elrc: res.elrc });
+      })
+      .catch(() => {
+        if (!cancelled) setLyricsRaw({ lrc: null, elrc: null });
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [pulse.songId, sessionId]);
+
+  const fmt = pulse.lyricsFormat === 'elrc' && lyricsRaw.elrc ? 'elrc' : 'lrc';
+  const raw = fmt === 'elrc' ? lyricsRaw.elrc || lyricsRaw.lrc : lyricsRaw.lrc || lyricsRaw.elrc;
+  const parsed = useMemo(() => (raw ? parseLrc(raw, fmt) : []), [raw, fmt]);
 
   if (isClosed) {
     return (
@@ -395,14 +440,17 @@ function ReadOnlyDisplayView({
     );
   }
 
-  const fmt = pulse.lyricsFormat === 'elrc' && lyricsRaw.elrc ? 'elrc' : 'lrc';
-  const raw = fmt === 'elrc' ? lyricsRaw.elrc || lyricsRaw.lrc : lyricsRaw.lrc || lyricsRaw.elrc;
-  const parsed = raw ? parseLrc(raw, fmt) : [];
-  const focusIdx = parsed.reduce((acc, l, idx) => (displayTime >= l.time ? idx : acc), 0);
+  const lyricOffset = fmt === 'elrc' ? pulse.elrcOffsetMs : pulse.lrcOffsetMs;
+  const { focusIndex: focusIdx, isHighlighted } = computeActiveFocusIndex(
+    parsed,
+    displayTime + lyricOffset / 1000,
+    fmt,
+    pulse.playing || displayTime > 0.05,
+  );
 
   return (
-    <div className="fixed inset-0 bg-[#08090E] text-white flex flex-col">
-      <header className="px-5 py-3 border-b border-white/10 flex items-center justify-between text-xs">
+    <div className="fixed inset-0 bg-[#08090E] text-white flex flex-col overflow-hidden select-none">
+      <header className="shrink-0 px-5 py-3 border-b border-white/10 flex items-center justify-between text-xs">
         <div className="flex items-center gap-2">
           <Monitor className="w-4 h-4 text-[#F472B6]" />
           <span className="font-bold">{state.session.name}</span>
@@ -410,21 +458,23 @@ function ReadOnlyDisplayView({
         </div>
         <span className="font-mono font-black text-[#F472B6]">{state.session.roomCode}</span>
       </header>
-      <main className="flex-1 flex items-center justify-center p-6">
+      <main className="flex-1 min-h-0 min-w-0 flex items-center justify-center p-6 overflow-hidden">
         {parsed.length > 0 ? (
-          <AutoResponsiveLyrics
-            lyrics={parsed}
-            focusIndex={focusIdx}
-            lyricsSettings={settings}
-            isHighlighted
-            sectionsCount={fmt === 'elrc' ? settings.elrcVisibleLines : settings.lrcVisibleLines}
-            applyTextCase={(t, c) => applyTextCase(t, c ?? 'original')}
-            getFontFamilyStyle={(f, c) => getFontFamilyStyle(f ?? 'ltkaraoke', c)}
-            getAlignmentClass={(a) => getAlignmentClass((a as 'left' | 'center' | 'right') ?? 'center')}
-            currentTime={displayTime}
-            lyricOffset={fmt === 'elrc' ? pulse.elrcOffsetMs : pulse.lrcOffsetMs}
-            lyricsFormat={fmt}
-          />
+          <div className="w-full h-full min-h-0 flex items-center justify-center">
+            <AutoResponsiveLyrics
+              lyrics={parsed}
+              focusIndex={focusIdx}
+              lyricsSettings={settings}
+              isHighlighted={isHighlighted}
+              sectionsCount={fmt === 'elrc' ? settings.elrcVisibleLines : settings.lrcVisibleLines}
+              applyTextCase={(t, c) => applyTextCase(t, c ?? 'original')}
+              getFontFamilyStyle={(f, c) => getFontFamilyStyle(f ?? 'ltkaraoke', c)}
+              getAlignmentClass={(a) => getAlignmentClass((a as 'left' | 'center' | 'right') ?? 'center')}
+              currentTime={displayTime}
+              lyricOffset={lyricOffset}
+              lyricsFormat={fmt}
+            />
+          </div>
         ) : (
           <div className="text-center space-y-2">
             <Music className="w-10 h-10 text-[#F472B6] mx-auto" />

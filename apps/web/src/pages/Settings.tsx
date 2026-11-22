@@ -15,8 +15,8 @@ import type { LyricProviderId } from '@yimsta/contracts';
 import { AutoResponsiveLyrics } from '../components/AutoResponsiveLyrics.js';
 import { apiRequest } from '../lib/api.js';
 
-const PREVIEW_LRC = `[00:00.00] Feel the rhythm taking over tonight
-[00:04.00] Every note is shining brighter in the neon light`;
+const PREVIEW_ELRC = `[00:00.00] <00:00.00>Feel <00:00.50>the <00:01.00>rhythm <00:01.50>taking <00:02.00>over <00:02.50>tonight
+[00:04.00] <00:04.00>Every <00:04.50>note <00:05.00>is <00:05.50>shining <00:06.00>brighter`;
 
 export default function Settings() {
   const qc = useQueryClient();
@@ -88,6 +88,30 @@ export default function Settings() {
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    const usesCustom =
+      lyricsSettings.highlighted.font === 'custom' || lyricsSettings.unhighlighted.font === 'custom';
+    if (!usesCustom || !lyricsSettings.customFontName || lyricsSettings.customFontUrl) {
+      return;
+    }
+    const match = (fontsQuery.data?.fonts ?? []).find(
+      (font) => font.family === lyricsSettings.customFontName,
+    );
+    if (match) {
+      setLyricsSettings((cur) => ({
+        ...cur,
+        customFontFileName: cur.customFontFileName ?? match.filename,
+        customFontUrl: match.url,
+      }));
+    }
+  }, [
+    lyricsSettings.highlighted.font,
+    lyricsSettings.unhighlighted.font,
+    lyricsSettings.customFontName,
+    lyricsSettings.customFontUrl,
+    fontsQuery.data,
+  ]);
 
   const handleAddLibrary = async (e: FormEvent) => {
     e.preventDefault();
@@ -161,11 +185,20 @@ export default function Settings() {
     if (!file) return;
     const fd = new FormData();
     fd.append('font', file);
-    const res = await apiRequest<{ font: { family: string } }>('/api/fonts', {
+    const res = await apiRequest<{ font: { filename: string; family: string; url: string } }>('/api/fonts', {
       method: 'POST',
       body: fd,
     });
-    setLyricsSettings((cur) => ({ ...cur, customFontName: res.font.family }));
+    const now = Date.now();
+    setLyricsSettings((cur) => ({
+      ...cur,
+      customFontName: res.font.family,
+      customFontFileName: res.font.filename,
+      customFontUrl: res.font.url,
+      customFontUpdatedAt: now,
+      highlighted: { ...cur.highlighted, font: 'custom' },
+      unhighlighted: { ...cur.unhighlighted, font: 'custom' },
+    }));
     setFeedback(`Uploaded custom font ${res.font.family}`);
     await qc.invalidateQueries({ queryKey: ['fonts'] });
   };
@@ -349,6 +382,9 @@ export default function Settings() {
                         setLyricsSettings((current) => ({
                           ...current,
                           customFontName: custom ? custom.family : selected === 'custom' ? current.customFontName : null,
+                          customFontFileName: custom ? custom.filename : selected === 'custom' ? current.customFontFileName : null,
+                          customFontUrl: custom ? custom.url : selected === 'custom' ? current.customFontUrl : null,
+                          customFontUpdatedAt: custom ? Date.now() : selected === 'custom' ? current.customFontUpdatedAt : null,
                         }));
                         updateLyricsStyle(target, { font: custom || selected === 'custom' ? 'custom' : selected });
                       }}
@@ -421,22 +457,17 @@ export default function Settings() {
             <label className="text-[11px] text-zinc-400 space-y-1"><span>eLRC lead-in: {lyricsSettings.elrcDisplayLeadInMs ?? 1500} ms</span>
               <input type="range" min="1500" max="5000" step="100" value={lyricsSettings.elrcDisplayLeadInMs ?? 1500} onChange={(e) => setLyricsSettings((c) => ({ ...c, elrcDisplayLeadInMs: Number(e.target.value) }))} className="w-full accent-[#F472B6]" />
             </label>
-            <label className="text-[11px] text-zinc-400 space-y-1"><span>eLRC fade duration: {lyricsSettings.elrcFadeDurationMs ?? 1500} ms</span>
-              <input type="range" min="300" max="5000" step="100" value={lyricsSettings.elrcFadeDurationMs ?? 1500} onChange={(e) => setLyricsSettings((c) => ({ ...c, elrcFadeDurationMs: Number(e.target.value) }))} className="w-full accent-[#F472B6]" />
-            </label>
-            <label className="text-[11px] text-zinc-400 space-y-1"><span>eLRC fade overlap: {lyricsSettings.elrcFadeOverlapMs ?? 300} ms</span>
-              <input type="range" min="0" max="3000" step="50" value={lyricsSettings.elrcFadeOverlapMs ?? 300} onChange={(e) => setLyricsSettings((c) => ({ ...c, elrcFadeOverlapMs: Number(e.target.value) }))} className="w-full accent-[#F472B6]" />
-            </label>
           </div>
         </div>
 
         <div className="h-48 rounded-2xl bg-[#08090E] border border-white/10 p-3 flex items-center justify-center overflow-hidden">
           <AutoResponsiveLyrics
-            lyrics={parseLrc(PREVIEW_LRC, 'lrc')}
+            lyrics={parseLrc(PREVIEW_ELRC, 'elrc')}
             focusIndex={0}
             lyricsSettings={lyricsSettings}
             isHighlighted
-            sectionsCount={lyricsSettings.lrcVisibleLines}
+            sectionsCount={lyricsSettings.elrcVisibleLines ?? lyricsSettings.lrcVisibleLines}
+            lyricsFormat="elrc"
             applyTextCase={(t, c) => applyTextCase(t, c ?? 'original')}
             getFontFamilyStyle={(f, c) => getFontFamilyStyle(f ?? 'ltkaraoke', c)}
             getAlignmentClass={(a) => getAlignmentClass((a as 'left' | 'center' | 'right') ?? 'center')}
