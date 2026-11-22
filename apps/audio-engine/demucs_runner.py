@@ -13,6 +13,21 @@ class CudaUnavailableError(RuntimeError):
     pass
 
 
+def _normalise_demucs_input(wav: Any, torch: Any) -> tuple[Any, Any, Any]:
+    """Apply the reference-signal normalisation used by Demucs' CLI."""
+    ref = wav.mean(0)
+    mean = ref.mean()
+    std = ref.std()
+    if not torch.isfinite(std) or std.item() < 1e-8:
+        std = torch.ones_like(std)
+    return (wav - mean) / std, mean, std
+
+
+def _restore_demucs_output_scale(sources: Any, mean: Any, std: Any) -> Any:
+    """Restore the original signal scale to each predicted stem."""
+    return sources * std + mean
+
+
 @dataclass
 class SeparationResult:
     instrumental_mp3_path: str
@@ -104,12 +119,7 @@ class WarmDemucsRunner:
             # Demucs normalises around the mono reference signal before inference.
             # Keep the scale values and restore them to every predicted stem after
             # inference; omitting this step changes the output level and dynamics.
-            ref = wav.mean(0)
-            mean = ref.mean()
-            std = ref.std()
-            if not torch.isfinite(std) or std.item() < 1e-8:
-                std = torch.ones_like(std)
-            wav = (wav - mean) / std
+            wav, mean, std = _normalise_demucs_input(wav, torch)
             wav_batch = wav.unsqueeze(0).to("cuda")
 
             with torch.no_grad():
@@ -123,7 +133,7 @@ class WarmDemucsRunner:
                 )[0]
 
             # Restore original input scale before combining accompaniment stems.
-            sources = (sources * std + mean).cpu()
+            sources = _restore_demucs_output_scale(sources, mean, std).cpu()
             source_names = list(getattr(model, "sources", ["drums", "bass", "other", "vocals"]))
             vocals_idx = source_names.index("vocals") if "vocals" in source_names else len(source_names) - 1
             vocals_tensor = sources[vocals_idx]
