@@ -79,6 +79,10 @@ export const songs = pgTable(
     discNumber: integer('disc_number'),
     genre: text('genre'),
     year: integer('year'),
+    albumArtist: text('album_artist'),
+    releaseDate: text('release_date'),
+    isrc: text('isrc'),
+    metadataProvenance: text('metadata_provenance'),
     variant: text('variant').notNull().default('original'), // 'original' | 'instrumental' | 'vocal'
     fileSize: bigint('file_size', { mode: 'number' }).notNull().default(0),
     format: text('format').notNull().default('mp3'),
@@ -298,6 +302,7 @@ export const downloadTrackJobs = pgTable(
     spotifyUrl: text('spotify_url'),
     youtubeUrl: text('youtube_url'),
     artworkUrl: text('artwork_url'),
+    metadata: jsonb('metadata'),
     status: text('status').notNull().default('queued'),
     songId: integer('song_id').references(() => songs.id, { onDelete: 'set null' }),
     sessionId: text('session_id'),

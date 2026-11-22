@@ -13,6 +13,7 @@ export interface CanonicalSongMetadata {
   artist: string;
   artists?: string[];
   album?: string;
+  albumArtist?: string;
   artworkUrl?: string;
   duration?: number;
   trackNumber?: number;
@@ -20,6 +21,7 @@ export interface CanonicalSongMetadata {
   discNumber?: number;
   releaseYear?: number;
   releaseDate?: string;
+  genre?: string;
   spotifyId?: string;
   isrc?: string;
   inputUrl?: string;
@@ -224,11 +226,17 @@ export function normalizeCanonicalMetadata(
       ? Math.floor(raw.releaseYear)
       : undefined;
 
+  const artistsList =
+    Array.isArray(raw.artists) && raw.artists.length > 0
+      ? Array.from(new Set(raw.artists.map((a) => String(a).trim()).filter(Boolean)))
+      : intent.allArtists;
+
   return {
     title,
     artist,
-    artists: intent.allArtists,
+    artists: artistsList,
     album,
+    albumArtist: raw.albumArtist?.trim() || artistsList[0] || intent.mainArtist,
     artworkUrl,
     duration,
     trackNumber,
@@ -236,6 +244,7 @@ export function normalizeCanonicalMetadata(
     discNumber,
     releaseYear,
     releaseDate: raw.releaseDate,
+    genre: raw.genre?.trim() || undefined,
     spotifyId: raw.spotifyId,
     isrc: raw.isrc,
     inputUrl: raw.inputUrl,
@@ -292,14 +301,21 @@ export function normalizeTopicTrackMetadata(rawTitle: string, rawUploader: strin
 export interface SpotifyResolvedTrack {
   title: string;
   artist: string;
+  artists?: string[];
+  albumArtist?: string;
   album: string;
   trackNumber?: number;
+  totalTracks?: number;
   discNumber?: number;
   releaseYear?: number;
+  releaseDate?: string;
+  genre?: string;
+  isrc?: string;
   duration?: number;
   artworkUrl?: string;
   spotifyId?: string;
   sourceUrl?: string;
+  provenance?: string;
 }
 
 export interface SpotifyResolvedEntity {
@@ -515,9 +531,9 @@ function parsePathfinderItems(
 
     const spotifyId = t.uri ? String(t.uri).replace('spotify:track:', '') : undefined;
     const title = t.name || 'Unknown Title';
-    const artist =
-      t.artists?.items?.map((a: any) => a.profile?.name).filter(Boolean).join(', ') ||
-      'Unknown Artist';
+    const artistsList: string[] =
+      t.artists?.items?.map((a: any) => a.profile?.name).filter(Boolean) || [];
+    const artist = artistsList.join(', ') || 'Unknown Artist';
 
     // CRITICAL: NEVER assign playlist name or playlist artwork as track album/artwork!
     const album = t.albumOfTrack?.name || 'Single';
@@ -527,9 +543,11 @@ function parsePathfinderItems(
       .sort((a, b) => (Number(b.width) || 0) - (Number(a.width) || 0))[0];
     const artworkUrl = bestSource?.url;
 
+    const releaseDateRaw =
+      typeof t.albumOfTrack?.date?.isoString === 'string' ? t.albumOfTrack.date.isoString : undefined;
     let releaseYear: number | undefined;
-    if (t.albumOfTrack?.date?.isoString) {
-      releaseYear = new Date(t.albumOfTrack.date.isoString).getFullYear();
+    if (releaseDateRaw) {
+      releaseYear = new Date(releaseDateRaw).getFullYear();
     }
 
     let duration: number | undefined;
@@ -540,13 +558,21 @@ function parsePathfinderItems(
     result.push({
       title,
       artist,
+      artists: artistsList.length > 0 ? artistsList : [artist],
+      albumArtist: artistsList[0] || artist,
       album,
       duration,
       artworkUrl,
       releaseYear,
-      trackNumber: allTracks.length + result.length + 1,
+      releaseDate: releaseDateRaw ? releaseDateRaw.slice(0, 10) : undefined,
+      trackNumber: typeof t.trackNumber === 'number' ? t.trackNumber : allTracks.length + result.length + 1,
+      totalTracks:
+        typeof t.albumOfTrack?.tracks?.totalCount === 'number'
+          ? t.albumOfTrack.tracks.totalCount
+          : undefined,
       discNumber: t.discNumber || 1,
       spotifyId,
+      provenance: 'spotify',
     });
   }
 
@@ -573,10 +599,17 @@ export async function resolveSpotifyTrack(
 
   let title = 'Unknown Title';
   let artist = 'Unknown Artist';
+  let artistsList: string[] = [];
+  let albumArtist: string | undefined;
   let album = 'Single';
   let duration = 0;
   let artworkUrl = '';
   let releaseYear: number | undefined;
+  let releaseDate: string | undefined;
+  let trackNumber = 1;
+  let totalTracks: number | undefined;
+  let discNumber = 1;
+  let genre: string | undefined;
 
   try {
     const embedUrl = `https://open.spotify.com/embed/track/${id}`;
@@ -595,8 +628,11 @@ export async function resolveSpotifyTrack(
         const entity = data.props?.pageProps?.state?.data?.entity;
         if (entity) {
           title = entity.name || entity.title || title;
-          artist =
-            entity.artists?.map((a: any) => a.name).join(', ') || entity.subtitle || artist;
+          artistsList = Array.isArray(entity.artists)
+            ? entity.artists.map((a: any) => a.name).filter(Boolean)
+            : [];
+          artist = artistsList.join(', ') || entity.subtitle || artist;
+          albumArtist = artistsList[0] || undefined;
           album = entity.album?.name || entity.albumTitle || album;
           if (entity.duration) {
             duration = Math.round(entity.duration / 1000);
@@ -605,8 +641,16 @@ export async function resolveSpotifyTrack(
           if (extractedArt) {
             artworkUrl = extractedArt;
           }
-          if (entity.releaseDate) {
-            releaseYear = new Date(entity.releaseDate).getFullYear();
+          if (entity.releaseDate?.isoString || typeof entity.releaseDate === 'string') {
+            const rawDate =
+              typeof entity.releaseDate === 'string'
+                ? entity.releaseDate
+                : entity.releaseDate.isoString;
+            if (rawDate) {
+              releaseDate = String(rawDate).slice(0, 10);
+              const parsedYear = new Date(rawDate).getFullYear();
+              if (!isNaN(parsedYear)) releaseYear = parsedYear;
+            }
           }
         }
       }
@@ -617,7 +661,7 @@ export async function resolveSpotifyTrack(
 
   if (
     title !== 'Unknown Title' &&
-    (album === 'Single' || !artworkUrl || !releaseYear)
+    (album === 'Single' || !artworkUrl || !releaseYear || !genre)
   ) {
     try {
       const itunesRes = await fetchFn(
@@ -635,14 +679,30 @@ export async function resolveSpotifyTrack(
 
         if (match) {
           album = album === 'Single' && match.collectionName ? match.collectionName : album;
+          if (!albumArtist && match.collectionArtistName) {
+            albumArtist = String(match.collectionArtistName).trim() || undefined;
+          }
           if (!artworkUrl && match.artworkUrl100 && isValidArtworkUrl(match.artworkUrl100)) {
             artworkUrl = match.artworkUrl100.replace('100x100bb', '600x600bb');
           }
-          if (!releaseYear && match.releaseDate) {
-            releaseYear = new Date(match.releaseDate).getFullYear();
+          if (match.releaseDate) {
+            if (!releaseDate) releaseDate = String(match.releaseDate).slice(0, 10);
+            if (!releaseYear) releaseYear = new Date(match.releaseDate).getFullYear();
           }
           if (!duration && match.trackTimeMillis) {
             duration = Math.round(match.trackTimeMillis / 1000);
+          }
+          if (typeof match.trackNumber === 'number' && match.trackNumber > 0) {
+            trackNumber = match.trackNumber;
+          }
+          if (typeof match.trackCount === 'number' && match.trackCount > 0) {
+            totalTracks = match.trackCount;
+          }
+          if (typeof match.discNumber === 'number' && match.discNumber > 0) {
+            discNumber = match.discNumber;
+          }
+          if (!genre && typeof match.primaryGenreName === 'string' && match.primaryGenreName.trim()) {
+            genre = match.primaryGenreName.trim();
           }
         }
       }
@@ -651,16 +711,25 @@ export async function resolveSpotifyTrack(
     }
   }
 
+  const normalizedTrackArtists =
+    artistsList.length > 0 ? artistsList : detectTrackIntent(title, artist).allArtists;
+
   const track: SpotifyResolvedTrack = {
     title,
     artist,
+    artists: normalizedTrackArtists,
+    albumArtist: albumArtist || normalizedTrackArtists[0] || artist,
     album,
     duration,
     artworkUrl: artworkUrl || undefined,
     releaseYear,
-    trackNumber: 1,
-    discNumber: 1,
+    releaseDate,
+    trackNumber,
+    totalTracks,
+    discNumber,
+    genre,
     spotifyId: id,
+    provenance: 'spotify',
   };
 
   if (title !== 'Unknown Title') {
@@ -687,6 +756,7 @@ export async function resolveSpotifyAlbum(
   let albumArtist = 'Unknown Artist';
   let artworkUrl = '';
   let releaseYear: number | undefined;
+  let releaseDate: string | undefined;
   const tracks: SpotifyResolvedTrack[] = [];
 
   try {
@@ -727,19 +797,35 @@ export async function resolveSpotifyAlbum(
           const art = extractEmbedArtworkFromEntity(entity);
           if (art) artworkUrl = art;
           if (entity.releaseDate) {
-            releaseYear = new Date(entity.releaseDate).getFullYear();
+            const rawDate =
+              typeof entity.releaseDate === 'string'
+                ? entity.releaseDate
+                : entity.releaseDate.isoString;
+            if (rawDate) {
+              releaseDate = String(rawDate).slice(0, 10);
+              const parsedY = new Date(rawDate).getFullYear();
+              if (!isNaN(parsedY)) releaseYear = parsedY;
+            }
           }
           if (Array.isArray(entity.trackList) && entity.trackList.length > 0) {
+            const total = entity.trackList.length;
             entity.trackList.forEach((t: any, idx: number) => {
+              const trackArtist = t.subtitle || albumArtist;
               tracks.push({
                 title: t.title || t.name || `Track ${idx + 1}`,
-                artist: t.subtitle || albumArtist,
+                artist: trackArtist,
+                artists: detectTrackIntent(t.title || '', trackArtist).allArtists,
+                albumArtist,
                 album: albumTitle,
                 trackNumber: t.trackNumber || idx + 1,
+                totalTracks: total,
+                discNumber: t.discNumber || 1,
                 duration: t.duration ? Math.round(t.duration / 1000) : undefined,
                 artworkUrl: artworkUrl || undefined,
                 releaseYear,
+                releaseDate,
                 spotifyId: t.uri ? String(t.uri).replace('spotify:track:', '') : undefined,
+                provenance: 'spotify',
               });
             });
           }
@@ -764,20 +850,27 @@ export async function resolveSpotifyAlbum(
             artworkUrl = itunesData.results[0].artworkUrl100.replace('100x100bb', '600x600bb');
           }
           itunesData.results.forEach((item: any, idx: number) => {
+            const itemArtist = item.artistName || albumArtist;
             tracks.push({
               title: item.trackName || `Track ${idx + 1}`,
-              artist: item.artistName || albumArtist,
+              artist: itemArtist,
+              artists: detectTrackIntent(item.trackName || '', itemArtist).allArtists,
+              albumArtist: item.collectionArtistName || albumArtist,
               album: item.collectionName || albumTitle,
               trackNumber: item.trackNumber || idx + 1,
+              totalTracks: item.trackCount || itunesData.results.length,
               discNumber: item.discNumber || 1,
               releaseYear: item.releaseDate
                 ? new Date(item.releaseDate).getFullYear()
                 : releaseYear,
+              releaseDate: item.releaseDate ? String(item.releaseDate).slice(0, 10) : releaseDate,
+              genre: item.primaryGenreName || undefined,
               duration: Math.round((item.trackTimeMillis || 0) / 1000),
               artworkUrl:
                 item.artworkUrl100 && isValidArtworkUrl(item.artworkUrl100)
                   ? item.artworkUrl100.replace('100x100bb', '600x600bb')
                   : artworkUrl || undefined,
+              provenance: 'itunes',
             });
           });
         }
@@ -997,10 +1090,19 @@ export async function resolveSpotifyPlaylist(
                 ...t,
                 title: tr.title !== 'Unknown Title' ? tr.title : t.title,
                 artist: tr.artist !== 'Unknown Artist' ? tr.artist : t.artist,
+                artists: tr.artists ?? t.artists,
+                albumArtist: tr.albumArtist ?? t.albumArtist,
                 album: tr.album && tr.album !== 'Single' ? tr.album : t.album || 'Single',
                 artworkUrl: tr.artworkUrl || t.artworkUrl,
+                trackNumber: tr.trackNumber ?? t.trackNumber,
+                totalTracks: tr.totalTracks ?? t.totalTracks,
+                discNumber: tr.discNumber ?? t.discNumber,
                 releaseYear: tr.releaseYear || t.releaseYear,
+                releaseDate: tr.releaseDate || t.releaseDate,
+                genre: tr.genre || t.genre,
+                isrc: tr.isrc || t.isrc,
                 duration: tr.duration || t.duration,
+                provenance: tr.provenance || t.provenance,
               };
             }
           } catch {
@@ -1775,11 +1877,20 @@ export class DefaultExternalResolver implements ExternalResolverPort {
           const canon = normalizeCanonicalMetadata({
             title: tr.title,
             artist: tr.artist,
+            artists: tr.artists,
+            albumArtist: tr.albumArtist,
             album: tr.album,
             duration: tr.duration,
             artworkUrl: tr.artworkUrl,
+            trackNumber: tr.trackNumber,
+            totalTracks: tr.totalTracks,
+            discNumber: tr.discNumber,
             releaseYear: tr.releaseYear,
+            releaseDate: tr.releaseDate,
+            genre: tr.genre,
+            isrc: tr.isrc,
             spotifyId: tr.spotifyId,
+            provenance: tr.provenance || 'spotify',
             sourceType: 'spotify',
           });
           return {
@@ -1787,7 +1898,17 @@ export class DefaultExternalResolver implements ExternalResolverPort {
             title: canon.title,
             artist: canon.artist,
             artists: canon.artists ?? [canon.artist],
+            albumArtist: canon.albumArtist ?? null,
             album: canon.album ?? null,
+            trackNumber: canon.trackNumber ?? null,
+            totalTracks: canon.totalTracks ?? null,
+            discNumber: canon.discNumber ?? null,
+            releaseYear: canon.releaseYear ?? null,
+            releaseDate: canon.releaseDate ?? null,
+            genre: canon.genre ?? null,
+            isrc: canon.isrc ?? null,
+            spotifyId: canon.spotifyId ?? null,
+            provenance: canon.provenance ?? 'spotify',
             duration: canon.duration ?? 0,
             source: 'spotify',
             spotifyUrl: tr.spotifyId
@@ -1831,15 +1952,28 @@ export class DefaultExternalResolver implements ExternalResolverPort {
       if (itunesRes.ok) {
         const itunesData = (await itunesRes.json()) as any;
         for (const item of itunesData.results ?? []) {
+          const releaseDate =
+            typeof item.releaseDate === 'string' && item.releaseDate.trim()
+              ? item.releaseDate.slice(0, 10)
+              : undefined;
+          const releaseYear = releaseDate ? new Date(releaseDate).getFullYear() : undefined;
           const canon = normalizeCanonicalMetadata({
             title: item.trackName,
             artist: item.artistName,
             album: item.collectionName,
+            albumArtist: item.collectionArtistName,
+            trackNumber: item.trackNumber,
+            totalTracks: item.trackCount,
+            discNumber: item.discNumber,
+            releaseYear,
+            releaseDate,
+            genre: item.primaryGenreName,
             duration: item.trackTimeMillis,
             artworkUrl:
               typeof item.artworkUrl100 === 'string'
                 ? item.artworkUrl100.replace('100x100bb', '600x600bb')
                 : undefined,
+            provenance: 'itunes',
             sourceType: 'search',
           });
           const dedupKey = `${cleanString(canon.artist)}::${cleanString(canon.title)}`;
@@ -1850,7 +1984,15 @@ export class DefaultExternalResolver implements ExternalResolverPort {
             title: canon.title,
             artist: canon.artist,
             artists: canon.artists ?? [canon.artist],
+            albumArtist: canon.albumArtist ?? null,
             album: canon.album ?? null,
+            trackNumber: canon.trackNumber ?? null,
+            totalTracks: canon.totalTracks ?? null,
+            discNumber: canon.discNumber ?? null,
+            releaseYear: canon.releaseYear ?? null,
+            releaseDate: canon.releaseDate ?? null,
+            genre: canon.genre ?? null,
+            provenance: 'itunes',
             duration: canon.duration ?? 0,
             source: 'youtube',
             artworkUrl: canon.artworkUrl ?? null,
@@ -1869,9 +2011,11 @@ export class DefaultExternalResolver implements ExternalResolverPort {
           const canon = normalizeCanonicalMetadata({
             title: normalized.title,
             artist: normalized.artist,
+            artists: normalized.artists,
             album: cand.album,
             duration: cand.duration,
             artworkUrl: cand.thumbnailUrl,
+            provenance: 'youtube',
             sourceType: 'youtube',
           });
           const dedupKey = `${cleanString(canon.artist)}::${cleanString(canon.title)}`;
@@ -1882,7 +2026,9 @@ export class DefaultExternalResolver implements ExternalResolverPort {
             title: canon.title,
             artist: canon.artist,
             artists: canon.artists ?? [canon.artist],
+            albumArtist: canon.albumArtist ?? null,
             album: canon.album ?? null,
+            provenance: 'youtube',
             duration: canon.duration ?? 0,
             source: 'youtube',
             youtubeUrl: cand.url,

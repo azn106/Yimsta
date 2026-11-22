@@ -112,11 +112,81 @@ class AudioEngineTests(unittest.TestCase):
             mp3_out = tmp_path / "out.mp3"
             write_sine_wav(wav_in)
             status, body = handle_transcode(
-                {"input_path": str(wav_in), "output_path": str(mp3_out), "title": "API Tone"}
+                {
+                    "input_path": str(wav_in),
+                    "output_path": str(mp3_out),
+                    "title": "API Tone",
+                    "artist": "SZA, Justin Bieber",
+                    "album": "SOS",
+                    "album_artist": "SZA",
+                    "track": "3/23",
+                    "disc": "1",
+                    "date": "2022-12-09",
+                    "genre": "R&B",
+                    "isrc": "USRC12204001",
+                }
             )
             self.assertEqual(status, 200)
             self.assertTrue(body["ok"])
 
+    def test_transcode_embeds_canonical_tags_and_webp_cover(self) -> None:
+        import json
+        import shutil
+        import subprocess
+
+        ffmpeg = shutil.which("ffmpeg")
+        ffprobe = shutil.which("ffprobe")
+        if not ffmpeg or not ffprobe:
+            self.skipTest("ffmpeg/ffprobe unavailable")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            wav_in = tmp_path / "tone.wav"
+            webp_art = tmp_path / "cover.webp"
+            mp3_out = tmp_path / "tagged.mp3"
+            write_sine_wav(wav_in)
+
+            subprocess.run(
+                [ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=magenta:s=64x64:d=0.1", "-frames:v", "1", str(webp_art)],
+                check=True,
+            )
+
+            res = transcode_to_320k_mp3(
+                wav_in,
+                mp3_out,
+                title="Snooze (Instrumental)",
+                artist="SZA, Justin Bieber",
+                album="SOS",
+                album_artist="SZA",
+                track="3/23",
+                disc="1",
+                date="2022-12-09",
+                genre="R&B",
+                isrc="USRC12204001",
+                artwork_path=webp_art,
+            )
+            self.assertTrue(res.valid)
+
+            probe = subprocess.run(
+                [ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(mp3_out)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            data = json.loads(probe.stdout)
+            tags = {k.lower(): v for k, v in data["format"].get("tags", {}).items()}
+            self.assertEqual(tags.get("title"), "Snooze (Instrumental)")
+            self.assertEqual(tags.get("artist"), "SZA, Justin Bieber")
+            self.assertEqual(tags.get("album"), "SOS")
+            self.assertEqual(tags.get("album_artist"), "SZA")
+            self.assertEqual(tags.get("track"), "3/23")
+            self.assertEqual(tags.get("genre"), "R&B")
+            self.assertEqual(tags.get("tsrc"), "USRC12204001")
+            video_streams = [s for s in data.get("streams", []) if s.get("codec_type") == "video"]
+            self.assertEqual(len(video_streams), 1)
+            self.assertEqual(video_streams[0].get("codec_name"), "mjpeg")
+
 
 if __name__ == "__main__":
     unittest.main()
+

@@ -1,6 +1,7 @@
 import fsSync from 'node:fs';
 import path from 'node:path';
 import * as mm from 'music-metadata';
+import { sanitizeSafeFilename } from './library-paths.js';
 
 /**
  * Validates that a downloaded or staged original recording file exists,
@@ -108,8 +109,5 @@ export function resolveReplacementDownloadFormat(
 }
 
 export function sanitizeMediaFilename(name: string): string {
-  return (name || 'unknown')
-    .replace(/[\\/:*?"<>|]/g, '_')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return sanitizeSafeFilename(name);
 }

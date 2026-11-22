@@ -233,7 +233,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     const song = songs[0];
     expect(song.mainAudioPath && fsSync.existsSync(song.mainAudioPath)).toBe(true);
     expect(song.instrumentalAudioPath && fsSync.existsSync(song.instrumentalAudioPath)).toBe(true);
-    expect(fsSync.existsSync(path.join(h.libDir, 'SZA - Snooze.lrc'))).toBe(true);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'SZA - Snooze.lrc'))).toBe(true);
     expect(h.mediaStorage.resolveActivePath(song.id, 'original')).toBeTruthy();
     expect(h.mediaStorage.resolveActivePath(song.id, 'instrumental')).toBeTruthy();
 
@@ -277,7 +277,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(songs).toHaveLength(1);
     const song = songs[0];
     expect(song.mainAudioPath && fsSync.existsSync(song.mainAudioPath)).toBe(true);
-    expect(fsSync.existsSync(path.join(h.libDir, 'SZA - Snooze.lrc'))).toBe(true);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'SZA - Snooze.lrc'))).toBe(true);
     expect(song.instrumentalAudioPath).toBeNull();
     expect(h.mediaStorage.resolveActivePath(song.id, 'original')).toBeTruthy();
     expect(h.mediaStorage.resolveActivePath(song.id, 'instrumental')).toBeNull();
@@ -322,7 +322,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     const song = (await h.catalogRepo.listSongs())[0];
     expect(song.instrumentalAudioPath).toBeNull();
     expect(h.mediaStorage.resolveActivePath(song.id, 'instrumental')).toBeNull();
-    expect(fsSync.existsSync(path.join(h.libDir, 'SZA - Snooze (Instrumental).mp3'))).toBe(false);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'SZA - Snooze (Instrumental).mp3'))).toBe(false);
     expect(await fs.readdir(h.downloadsDir)).toHaveLength(0);
   });
 
@@ -368,7 +368,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
       (a) => a.variant === 'instrumental',
     );
     expect(instAssets.every((a) => a.state === 'failed')).toBe(true);
-    expect(fsSync.existsSync(path.join(h.libDir, 'SZA - Snooze (Instrumental).mp3'))).toBe(false);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'SZA - Snooze (Instrumental).mp3'))).toBe(false);
     expect(await fs.readdir(h.stagingRoot)).toHaveLength(0);
     expect(await fs.readdir(h.downloadsDir)).toHaveLength(0);
   });
@@ -505,7 +505,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     const song = (await h.catalogRepo.listSongs())[0];
     expect(song.instrumentalAudioPath).toBeNull();
     expect(h.mediaStorage.resolveActivePath(song.id, 'instrumental')).toBeNull();
-    expect(fsSync.existsSync(path.join(h.libDir, 'SZA - Snooze (Instrumental).mp3'))).toBe(false);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'SZA - Snooze (Instrumental).mp3'))).toBe(false);
     expect(await fs.readdir(h.downloadsDir)).toHaveLength(0);
   });
 
@@ -538,7 +538,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     // No temp or partial instrumental files remain
     expect(await fs.readdir(h.downloadsDir)).toHaveLength(0);
     expect(await fs.readdir(h.stagingRoot)).toHaveLength(0);
-    expect(fsSync.existsSync(path.join(h.libDir, 'SZA - Snooze (Instrumental).mp3'))).toBe(false);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'SZA - Snooze (Instrumental).mp3'))).toBe(false);
 
     const song = (await h.catalogRepo.listSongs())[0];
     expect(h.mediaStorage.resolveActivePath(song.id, 'instrumental')).toBeNull();
@@ -591,7 +591,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(fsSync.existsSync(path.join(h.mediaRoot, instAssets[0].relativePath))).toBe(false);
 
     // Library must not retain an unreferenced instrumental file from the failed attempt
-    expect(fsSync.existsSync(path.join(h.libDir, 'SZA - Snooze (Instrumental).mp3'))).toBe(false);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'SZA - Snooze (Instrumental).mp3'))).toBe(false);
     expect(await fs.readdir(h.downloadsDir)).toHaveLength(0);
     expect(await fs.readdir(h.stagingRoot)).toHaveLength(0);
 
@@ -658,7 +658,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     );
     expect(instAssetsAfterV1).toHaveLength(1);
     expect(instAssetsAfterV1[0].state).toBe('active');
-    const instDest = path.join(h.libDir, 'SZA - Snooze (Instrumental).mp3');
+    const instDest = path.join(h.libDir, 'SZA', 'SZA - Snooze (Instrumental).mp3');
     expect(songAfterV1.instrumentalAudioPath).toBe(instDest);
 
     // Second download activates instrumental v2 then fails in catalogue update
@@ -776,7 +776,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     const song = (await h.catalogRepo.listSongs())[0];
     expect(song.mainAudioPath && fsSync.existsSync(song.mainAudioPath)).toBe(true);
     expect(song.instrumentalAudioPath && fsSync.existsSync(song.instrumentalAudioPath)).toBe(true);
-    expect(fsSync.existsSync(path.join(h.libDir, 'SZA - Snooze.lrc'))).toBe(false);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'SZA - Snooze.lrc'))).toBe(false);
   });
 
   it('17. Lyrics and instrumental failures preserve the original recording and fail the track', async () => {
@@ -803,7 +803,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     const song = (await h.catalogRepo.listSongs())[0];
     expect(song.mainAudioPath && fsSync.existsSync(song.mainAudioPath)).toBe(true);
     expect(song.instrumentalAudioPath).toBeNull();
-    expect(fsSync.existsSync(path.join(h.libDir, 'SZA - Snooze.lrc'))).toBe(false);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'SZA - Snooze.lrc'))).toBe(false);
     expect(h.mediaStorage.resolveActivePath(song.id, 'original')).toBeTruthy();
   });
 });

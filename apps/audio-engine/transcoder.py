@@ -68,6 +68,29 @@ def verify_valid_mp3(mp3_path: str | Path) -> Mp3VerificationResult:
     return Mp3VerificationResult(True, 0.0, size, "Verified MP3 header bytes")
 
 
+def _is_id3_native_cover(art_path: Path) -> bool:
+    ext = art_path.suffix.lower()
+    if ext in {".jpg", ".jpeg", ".png"}:
+        try:
+            head = art_path.read_bytes()[:12]
+            if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+                return False
+            return True
+        except Exception:
+            return ext != ".webp"
+    if ext == ".webp":
+        return False
+    try:
+        head = art_path.read_bytes()[:12]
+        if len(head) >= 3 and head[:3] == b"\xff\xd8\xff":
+            return True
+        if len(head) >= 4 and head[:4] == b"\x89PNG":
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def transcode_to_320k_mp3(
     input_path: str | Path,
     output_path: str | Path,
@@ -75,6 +98,12 @@ def transcode_to_320k_mp3(
     title: Optional[str] = None,
     artist: Optional[str] = None,
     album: Optional[str] = None,
+    album_artist: Optional[str] = None,
+    track: Optional[str] = None,
+    disc: Optional[str] = None,
+    date: Optional[str] = None,
+    genre: Optional[str] = None,
+    isrc: Optional[str] = None,
     artwork_path: Optional[str | Path] = None,
     bitrate: str = "320k",
 ) -> Mp3VerificationResult:
@@ -88,19 +117,54 @@ def transcode_to_320k_mp3(
     tmp_dst = dst.with_suffix(".tmp.mp3")
 
     cmd: list[str] = [ffmpeg, "-y", "-v", "error", "-i", str(src)]
-    has_art = artwork_path is not None and Path(artwork_path).exists()
-    if has_art:
-        cmd.extend(["-i", str(artwork_path), "-map", "0:a:0", "-map", "1:v:0", "-disposition:v:0", "attached_pic"])
+    art_obj = Path(artwork_path) if artwork_path is not None else None
+    has_art = art_obj is not None and art_obj.exists() and art_obj.is_file() and art_obj.stat().st_size > 0
+    if has_art and art_obj is not None:
+        v_codec = "copy" if _is_id3_native_cover(art_obj) else "mjpeg"
+        cmd.extend([
+            "-i",
+            str(art_obj),
+            "-map",
+            "0:a:0",
+            "-map",
+            "1:v:0",
+            "-c:v",
+            v_codec,
+            "-disposition:v:0",
+            "attached_pic",
+            "-metadata:s:v",
+            "title=Album cover",
+            "-metadata:s:v",
+            "comment=Cover (front)",
+        ])
     else:
         cmd.extend(["-map", "0:a:0"])
 
-    cmd.extend(["-c:a", "libmp3lame", "-b:a", bitrate, "-id3v2_version", "3"])
-    if title:
-        cmd.extend(["-metadata", f"title={title}"])
-    if artist:
-        cmd.extend(["-metadata", f"artist={artist}"])
-    if album:
-        cmd.extend(["-metadata", f"album={album}"])
+    cmd.extend([
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        bitrate,
+        "-map_metadata",
+        "-1",
+        "-write_id3v2",
+        "1",
+        "-id3v2_version",
+        "3",
+    ])
+    for key, val in (
+        ("title", title),
+        ("artist", artist),
+        ("album", album),
+        ("album_artist", album_artist),
+        ("track", track),
+        ("disc", disc),
+        ("date", date),
+        ("genre", genre),
+        ("TSRC", isrc),
+    ):
+        if val is not None and str(val).strip() != "":
+            cmd.extend(["-metadata", f"{key}={str(val).strip()}"])
     cmd.append(str(tmp_dst))
 
     try:
@@ -117,3 +181,4 @@ def transcode_to_320k_mp3(
     finally:
         if tmp_dst.exists():
             tmp_dst.unlink(missing_ok=True)
+

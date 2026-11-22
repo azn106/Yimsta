@@ -842,6 +842,13 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
     fileSize: number;
     format: string;
     year?: number | null;
+    trackNumber?: number | null;
+    discNumber?: number | null;
+    genre?: string | null;
+    albumArtist?: string | null;
+    releaseDate?: string | null;
+    isrc?: string | null;
+    metadataProvenance?: string | null;
     artworkPath?: string | null;
   }): Promise<SongRecord> {
     const existing = this.store.data.songs.find(
@@ -865,10 +872,14 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
         mainAudioPath: params.isInstrumental ? null : params.audioPath,
         instrumentalAudioPath: params.isInstrumental ? params.audioPath : null,
         duration: params.duration,
-        trackNumber: null,
-        discNumber: null,
-        genre: null,
+        trackNumber: params.trackNumber ?? null,
+        discNumber: params.discNumber ?? null,
+        genre: params.genre ?? null,
         year: params.year ?? null,
+        albumArtist: params.albumArtist ?? null,
+        releaseDate: params.releaseDate ?? null,
+        isrc: params.isrc ?? null,
+        metadataProvenance: params.metadataProvenance ?? null,
         variant: params.isInstrumental ? 'instrumental' : 'original',
         fileSize: params.fileSize,
         format: params.format,
@@ -889,6 +900,16 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
         song.variant = 'original';
       }
       if (!song.duration && params.duration) song.duration = params.duration;
+      if (!song.trackNumber && params.trackNumber) song.trackNumber = params.trackNumber;
+      if (!song.discNumber && params.discNumber) song.discNumber = params.discNumber;
+      if (!song.genre && params.genre) song.genre = params.genre;
+      if (!song.year && params.year) song.year = params.year;
+      if (!song.albumArtist && params.albumArtist) song.albumArtist = params.albumArtist;
+      if (!song.releaseDate && params.releaseDate) song.releaseDate = params.releaseDate;
+      if (!song.isrc && params.isrc) song.isrc = params.isrc;
+      if (!song.metadataProvenance && params.metadataProvenance) {
+        song.metadataProvenance = params.metadataProvenance;
+      }
       if (!song.artworkPath && params.artworkPath) song.artworkPath = params.artworkPath;
       if (!song.albumId && params.albumId) song.albumId = params.albumId;
       song.updatedAt = now;

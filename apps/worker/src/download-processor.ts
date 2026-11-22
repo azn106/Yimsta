@@ -22,13 +22,22 @@ import {
   CatalogService,
   LyricsService,
   MediaAssetStorage,
+  type Mp3TagPayload,
   PipelineRepositoryPort,
   StaleReplacementError,
+  extractPlainLyricsText,
+  formatArtistsForTag,
   matchSpotifyTrackToYouTube,
+  normalizeArtistList,
+  normalizeSongTitle,
+  resolvePrimaryArtistName,
   resolveReplacementDownloadFormat,
+  resolveReplacementTargetDir,
+  resolveTrackLibraryPaths,
   sanitizeMediaFilename,
   validateOriginalRecordingFile,
   verifyValidMp3File,
+  writeMp3Tags,
 } from '@yimsta/domain';
 import {
   isValidArtworkUrl,
@@ -420,6 +429,14 @@ export class TrackPipelineProcessor {
     title: string;
     artist: string;
     album?: string;
+    albumArtist?: string;
+    track?: string;
+    disc?: string;
+    date?: string;
+    genre?: string;
+    isrc?: string;
+    artworkPath?: string;
+    bitrate?: string;
     signal?: AbortSignal;
   }): Promise<string | null> {
     if (params.signal?.aborted) {
@@ -458,6 +475,14 @@ export class TrackPipelineProcessor {
         title: params.title,
         artist: params.artist,
         album: params.album,
+        albumArtist: params.albumArtist,
+        track: params.track,
+        disc: params.disc,
+        date: params.date,
+        genre: params.genre,
+        isrc: params.isrc,
+        artworkPath: params.artworkPath,
+        bitrate: params.bitrate,
       }),
     );
 
@@ -700,10 +725,39 @@ export class TrackPipelineProcessor {
     const libraryRoot = lib?.path ?? this.deps.downloadsDir;
     let nextVersion = track.aggregateVersion + 1;
 
-    const safeTitle = sanitizeMediaFilename(`${track.artist} - ${track.title}`);
+    const targetNormTitle = normalizeSongTitle(track.title);
+    const targetPrimaryArtist = resolvePrimaryArtistName(
+      track.artist,
+      track.metadata?.artists,
+      track.metadata?.albumArtist,
+    );
+    const titleMatches = (await this.deps.catalogRepo.findSongsByLibrary(libraryId)).filter(
+      (s) => s.normalizedTitle === targetNormTitle,
+    );
+    let existingSong = null;
+    for (const cand of titleMatches) {
+      const candArtists = await this.deps.catalogRepo.getSongArtists(cand.id);
+      const candPrimary = candArtists[0]?.name?.trim().toLocaleLowerCase();
+      if (candPrimary === targetPrimaryArtist.toLocaleLowerCase()) {
+        existingSong = cand;
+        break;
+      }
+    }
+
+    const resolvedPaths = await resolveTrackLibraryPaths({
+      libraryRoot,
+      title: track.title,
+      artist: track.artist,
+      artists: track.metadata?.artists,
+      albumArtist: track.metadata?.albumArtist,
+      existingSong,
+      extension: 'mp3',
+    });
+
+    const safeTitle = resolvedPaths.trackStem;
     const rawDownloadPath = path.join(this.deps.downloadsDir, `${track.id}-${safeTitle}.mp3`);
-    const finalOriginalPath = path.join(libraryRoot, `${safeTitle}.mp3`);
-    const instOut = path.join(libraryRoot, `${safeTitle} (Instrumental).mp3`);
+    const finalOriginalPath = resolvedPaths.originalPath;
+    const instOut = resolvedPaths.instrumentalPath;
     const stagedInstPath = path.join(
       this.deps.downloadsDir,
       `tmp_inst_${track.id}_${safeTitle} (Instrumental).mp3`,
@@ -720,6 +774,7 @@ export class TrackPipelineProcessor {
     }, 500);
 
     let cleanupSeparatedPath: string | null = null;
+    let tempArtworkFile: string | null = null;
     let instrumentalInstalled = false;
     let terminalEventEmitted = false;
 
@@ -819,17 +874,80 @@ export class TrackPipelineProcessor {
 
       await this.assertNotCancelled(track.id, abortController.signal);
 
+      const artworkData = await this.fetchValidArtworkBuffer(track.artworkUrl);
+      if (artworkData?.buffer) {
+        const isPng = artworkData.buffer.length >= 4 && artworkData.buffer[0] === 0x89 && artworkData.buffer[1] === 0x50;
+        const isWebp =
+          artworkData.buffer.length >= 12 &&
+          artworkData.buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+          artworkData.buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+        const artExt = isPng ? 'png' : isWebp ? 'webp' : 'jpg';
+        tempArtworkFile = path.join(this.deps.downloadsDir, `tmp_art_${track.id}.${artExt}`);
+        await fs.mkdir(this.deps.downloadsDir, { recursive: true });
+        await fs.writeFile(tempArtworkFile, artworkData.buffer);
+      }
+
+      const artistsList = normalizeArtistList(track.artist, track.metadata?.artists);
+      const displayArtists = formatArtistsForTag(track.artist, artistsList);
+      const trackYear =
+        track.metadata?.releaseYear ??
+        (track.metadata?.releaseDate
+          ? Number.parseInt(track.metadata.releaseDate.slice(0, 4), 10) || undefined
+          : undefined);
+
+      const baseTagPayload: Omit<Mp3TagPayload, 'variant' | 'lyricsText'> = {
+        title: track.title,
+        artist: displayArtists,
+        artists: artistsList,
+        album: track.album ?? undefined,
+        albumArtist: track.metadata?.albumArtist ?? artistsList[0],
+        trackNumber: track.metadata?.trackNumber ?? undefined,
+        totalTracks: track.metadata?.totalTracks ?? undefined,
+        discNumber: track.metadata?.discNumber ?? undefined,
+        year: trackYear,
+        releaseDate: track.metadata?.releaseDate ?? undefined,
+        genre: track.metadata?.genre ?? undefined,
+        isrc: track.metadata?.isrc ?? undefined,
+        spotifyId: track.metadata?.spotifyId ?? undefined,
+        provenance: track.metadata?.provenance ?? undefined,
+        sourceUrl: effectiveYoutubeUrl ?? track.spotifyUrl ?? undefined,
+      };
+
+      const lyricsResult = lyricsPromise ? await lyricsPromise : null;
+      await this.assertNotCancelled(track.id, abortController.signal);
+      const plainLyrics = lyricsResult?.success
+        ? extractPlainLyricsText(
+            lyricsResult.lrcContent ?? lyricsResult.elrcContent ?? lyricsResult.content,
+          )
+        : null;
+
       if (!reuseExistingOriginal) {
+        if (path.extname(rawDownloadPath).toLowerCase() === '.mp3') {
+          await writeMp3Tags(rawDownloadPath, {
+            ...baseTagPayload,
+            variant: 'original',
+            artworkBuffer: artworkData?.buffer,
+            artworkMime: artworkData?.mime,
+            lyricsText: plainLyrics,
+          });
+        }
         await atomicInstallFile(rawDownloadPath, finalOriginalPath);
       }
 
-      const artworkData = await this.fetchValidArtworkBuffer(track.artworkUrl);
-
       const song = await this.deps.catalogService.importAudioFile(libraryId, finalOriginalPath, {
         title: track.title,
-        artist: track.artist,
+        artist: displayArtists,
+        artists: artistsList,
         album: track.album ?? undefined,
+        albumArtist: baseTagPayload.albumArtist,
         duration: track.duration,
+        trackNumber: baseTagPayload.trackNumber,
+        discNumber: baseTagPayload.discNumber,
+        genre: baseTagPayload.genre,
+        year: trackYear,
+        releaseDate: baseTagPayload.releaseDate,
+        isrc: baseTagPayload.isrc,
+        provenance: baseTagPayload.provenance,
         artworkBuffer: artworkData?.buffer,
         artworkMime: artworkData?.mime,
       });
@@ -858,19 +976,15 @@ export class TrackPipelineProcessor {
       await this.assertNotCancelled(track.id, abortController.signal);
 
       // Persist lyrics after the original is installed and catalogued, before instrumental work.
-      if (lyricsPromise) {
-        const lyricsResult = await lyricsPromise;
-        await this.assertNotCancelled(track.id, abortController.signal);
-        if (lyricsResult) {
-          try {
-            await this.saveDualLyrics({
-              songId: song.id,
-              audioFilePath: finalOriginalPath,
-              result: lyricsResult,
-            });
-          } catch (lrcErr) {
-            this.deps.logger.warn({ trackJobId, err: lrcErr }, 'Lyrics save failed cleanly');
-          }
+      if (lyricsResult) {
+        try {
+          await this.saveDualLyrics({
+            songId: song.id,
+            audioFilePath: finalOriginalPath,
+            result: lyricsResult,
+          });
+        } catch (lrcErr) {
+          this.deps.logger.warn({ trackJobId, err: lrcErr }, 'Lyrics save failed cleanly');
         }
       }
 
@@ -929,12 +1043,30 @@ export class TrackPipelineProcessor {
             throw instErr;
           }
         } else {
+          const trackStr =
+            baseTagPayload.trackNumber && baseTagPayload.trackNumber > 0
+              ? baseTagPayload.totalTracks && baseTagPayload.totalTracks >= baseTagPayload.trackNumber
+                ? `${baseTagPayload.trackNumber}/${baseTagPayload.totalTracks}`
+                : String(baseTagPayload.trackNumber)
+              : undefined;
+          const dateStr =
+            baseTagPayload.releaseDate?.trim() ||
+            (trackYear ? String(trackYear) : undefined);
+
           const separatedPath = await this.runInstrumentalSeparation({
             inputPath: activatedOrig.activePath,
             outputInstrumentalPath: stagedInstPath,
             title: track.title,
-            artist: track.artist,
+            artist: displayArtists,
             album: track.album ?? undefined,
+            albumArtist: baseTagPayload.albumArtist ?? undefined,
+            track: trackStr,
+            disc: baseTagPayload.discNumber ? String(baseTagPayload.discNumber) : undefined,
+            date: dateStr,
+            genre: baseTagPayload.genre ?? undefined,
+            isrc: baseTagPayload.isrc ?? undefined,
+            artworkPath: tempArtworkFile ?? undefined,
+            bitrate: `${runtimeSettings.downloader.audioBitrateKbps || 320}k`,
             signal: abortController.signal,
           });
           if (separatedPath) {
@@ -946,6 +1078,14 @@ export class TrackPipelineProcessor {
           if (!separatedPath) {
             throw new Error('Audio engine did not produce an instrumental output file');
           }
+
+          await writeMp3Tags(separatedPath, {
+            ...baseTagPayload,
+            variant: 'instrumental',
+            artworkBuffer: artworkData?.buffer,
+            artworkMime: artworkData?.mime,
+            lyricsText: null,
+          });
           await verifyValidMp3File(separatedPath);
 
           await this.assertNotCancelled(track.id, abortController.signal);
@@ -1049,6 +1189,9 @@ export class TrackPipelineProcessor {
       clearInterval(cancelWatch);
       await fs.rm(rawDownloadPath, { force: true }).catch(() => {});
       await fs.rm(stagedInstPath, { force: true }).catch(() => {});
+      if (tempArtworkFile) {
+        await fs.rm(tempArtworkFile, { force: true }).catch(() => {});
+      }
       if (!instrumentalInstalled && cleanupSeparatedPath && cleanupSeparatedPath !== instOut) {
         await fs.rm(cleanupSeparatedPath, { force: true }).catch(() => {});
       }
@@ -1175,9 +1318,12 @@ export class TrackPipelineProcessor {
       await this.assertReplacementNotCancelled(job.id, abortController.signal);
       const audioMeta = await validateOriginalRecordingFile(stagedMainPath);
 
-      const targetDir = song.mainAudioPath
-        ? path.dirname(song.mainAudioPath)
-        : lib?.path ?? this.deps.downloadsDir;
+      const targetDir = await resolveReplacementTargetDir({
+        libraryRoot: lib?.path ?? this.deps.downloadsDir,
+        primaryArtist,
+        existingMainPath: song.mainAudioPath,
+        existingInstrumentalPath: song.instrumentalAudioPath,
+      });
       const finalMainPath = path.join(targetDir, `${baseFilename}.${formatExt}`);
       const finalInstrumentalPath = path.join(targetDir, `${baseFilename} (Instrumental).mp3`);
 
@@ -1587,11 +1733,17 @@ export class TrackPipelineProcessor {
       const artists = await this.deps.catalogRepo.getSongArtists(song.id);
       const primaryArtist = artists[0]?.name || 'Unknown Artist';
       const album = song.albumId ? await this.deps.catalogRepo.getAlbumById(song.albumId) : null;
+      const lib = await this.deps.catalogRepo.findLibraryById(song.libraryId);
 
       const safeArtist = sanitizeMediaFilename(primaryArtist);
       const safeTitle = sanitizeMediaFilename(song.title || 'Unknown Title');
       const baseFilename = `${safeArtist} - ${safeTitle}`;
-      const targetDir = path.dirname(sourceOriginalPath);
+      const targetDir = await resolveReplacementTargetDir({
+        libraryRoot: lib?.path ?? this.deps.downloadsDir,
+        primaryArtist,
+        existingMainPath: song.mainAudioPath,
+        existingInstrumentalPath: song.instrumentalAudioPath,
+      });
       const finalInstrumentalPath = path.join(targetDir, `${baseFilename} (Instrumental).mp3`);
       const stagedInstrumentalPath = path.join(stagingDir, `${baseFilename} (Instrumental).mp3`);
 

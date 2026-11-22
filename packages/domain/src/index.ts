@@ -7,6 +7,8 @@ export * from './lyrics-service.js';
 export * from './lyrics-providers.js';
 export * from './pipeline-service.js';
 export * from './audio-validation.js';
+export * from './library-paths.js';
+export * from './mp3-tagging.js';
 export * from './resolver.js';
 export * from './in-memory-repositories.js';
 export * from './pg-repositories.js';

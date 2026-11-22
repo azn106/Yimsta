@@ -81,7 +81,14 @@ class WarmDemucsRunner:
         title: Optional[str] = None,
         artist: Optional[str] = None,
         album: Optional[str] = None,
+        album_artist: Optional[str] = None,
+        track: Optional[str] = None,
+        disc: Optional[str] = None,
+        date: Optional[str] = None,
+        genre: Optional[str] = None,
+        isrc: Optional[str] = None,
         artwork_path: Optional[str | Path] = None,
+        bitrate: str = "320k",
     ) -> SeparationResult:
         with self._lock:
             model, torch = self._ensure_loaded()
@@ -112,15 +119,30 @@ class WarmDemucsRunner:
             out_inst_path = Path(output_instrumental_path)
             tmp_wav = out_inst_path.with_suffix(".inst.wav")
             tmp_wav.parent.mkdir(parents=True, exist_ok=True)
+            tagged_title: Optional[str] = None
+            if title:
+                cleaned_title = title.strip()
+                tagged_title = (
+                    cleaned_title
+                    if cleaned_title.lower().endswith("(instrumental)")
+                    else f"{cleaned_title} (Instrumental)"
+                )
             try:
                 torchaudio.save(str(tmp_wav), instrumental_tensor, sr)
                 verification = transcode_to_320k_mp3(
                     tmp_wav,
                     out_inst_path,
-                    title=f"{title} (Instrumental)" if title else None,
+                    title=tagged_title,
                     artist=artist,
                     album=album,
+                    album_artist=album_artist,
+                    track=track,
+                    disc=disc,
+                    date=date,
+                    genre=genre,
+                    isrc=isrc,
                     artwork_path=artwork_path,
+                    bitrate=bitrate or "320k",
                 )
             finally:
                 tmp_wav.unlink(missing_ok=True)

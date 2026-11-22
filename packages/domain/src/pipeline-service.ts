@@ -204,8 +204,19 @@ export class PipelineService {
           incomingTracks.push({
             title: r.title,
             artist: r.artist,
+            artists: r.artists,
             album: r.album ?? undefined,
+            albumArtist: r.albumArtist ?? undefined,
             duration: r.duration,
+            trackNumber: r.trackNumber ?? undefined,
+            totalTracks: r.totalTracks ?? undefined,
+            discNumber: r.discNumber ?? undefined,
+            releaseYear: r.releaseYear ?? undefined,
+            releaseDate: r.releaseDate ?? undefined,
+            genre: r.genre ?? undefined,
+            isrc: r.isrc ?? undefined,
+            spotifyId: r.spotifyId ?? undefined,
+            provenance: r.provenance ?? undefined,
             spotifyUrl: r.spotifyUrl,
             youtubeUrl: r.youtubeUrl,
             artworkUrl: r.artworkUrl ?? undefined,
@@ -244,6 +255,33 @@ export class PipelineService {
       }
 
       const trackId = `dlt_${crypto.randomUUID()}`;
+      const trackMetadata =
+        t.artists?.length ||
+        t.albumArtist ||
+        t.trackNumber ||
+        t.totalTracks ||
+        t.discNumber ||
+        t.releaseYear ||
+        t.releaseDate ||
+        t.genre ||
+        t.isrc ||
+        t.spotifyId ||
+        t.provenance
+          ? {
+              artists: t.artists?.length ? t.artists : undefined,
+              albumArtist: t.albumArtist ?? null,
+              trackNumber: t.trackNumber ?? null,
+              totalTracks: t.totalTracks ?? null,
+              discNumber: t.discNumber ?? null,
+              releaseYear: t.releaseYear ?? null,
+              releaseDate: t.releaseDate ?? null,
+              genre: t.genre ?? null,
+              isrc: t.isrc ?? null,
+              spotifyId: t.spotifyId ?? null,
+              provenance: t.provenance ?? null,
+            }
+          : null;
+
       tracks.push({
         id: trackId,
         downloadJobId: jobId,
@@ -254,6 +292,7 @@ export class PipelineService {
         spotifyUrl: t.spotifyUrl ?? null,
         youtubeUrl: t.youtubeUrl ?? null,
         artworkUrl: t.artworkUrl ?? null,
+        metadata: trackMetadata,
         status: 'queued',
         songId: null,
         sessionId: t.sessionId ?? null,

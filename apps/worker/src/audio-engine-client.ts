@@ -87,7 +87,14 @@ export class AudioEngineClient {
     title?: string;
     artist?: string;
     album?: string;
+    albumArtist?: string;
+    track?: string;
+    disc?: string;
+    date?: string;
+    genre?: string;
+    isrc?: string;
     artworkPath?: string;
+    bitrate?: string;
   }): Promise<TranscodeAudioResponse> {
     const res = await this.fetchFn(`${this.baseUrl}/transcode`, {
       method: 'POST',
@@ -98,8 +105,14 @@ export class AudioEngineClient {
         title: params.title,
         artist: params.artist,
         album: params.album,
+        album_artist: params.albumArtist,
+        track: params.track,
+        disc: params.disc,
+        date: params.date,
+        genre: params.genre,
+        isrc: params.isrc,
         artwork_path: params.artworkPath,
-        bitrate: '320k',
+        bitrate: params.bitrate ?? '320k',
       }),
       signal: AbortSignal.timeout(this.timeoutMs),
     });
@@ -113,7 +126,14 @@ export class AudioEngineClient {
     title?: string;
     artist?: string;
     album?: string;
+    albumArtist?: string;
+    track?: string;
+    disc?: string;
+    date?: string;
+    genre?: string;
+    isrc?: string;
     artworkPath?: string;
+    bitrate?: string;
   }): Promise<SeparateAudioResponse> {
     const res = await this.fetchFn(`${this.baseUrl}/separate`, {
       method: 'POST',
@@ -125,7 +145,14 @@ export class AudioEngineClient {
         title: params.title,
         artist: params.artist,
         album: params.album,
+        album_artist: params.albumArtist,
+        track: params.track,
+        disc: params.disc,
+        date: params.date,
+        genre: params.genre,
+        isrc: params.isrc,
         artwork_path: params.artworkPath,
+        bitrate: params.bitrate ?? '320k',
       }),
       signal: AbortSignal.timeout(this.timeoutMs),
     });

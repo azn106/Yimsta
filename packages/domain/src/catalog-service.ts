@@ -9,6 +9,7 @@ import {
   parseArtists,
   isLrcContentValid,
 } from '@yimsta/shared';
+import { matchesSidecarLyricStem } from './library-paths.js';
 import type {
   SongDto,
   SongFilterQuery,
@@ -118,6 +119,13 @@ export interface CatalogRepositoryPort {
     fileSize: number;
     format: string;
     year?: number | null;
+    trackNumber?: number | null;
+    discNumber?: number | null;
+    genre?: string | null;
+    albumArtist?: string | null;
+    releaseDate?: string | null;
+    isrc?: string | null;
+    metadataProvenance?: string | null;
     artworkPath?: string | null;
   }): Promise<SongRecord>;
   updateSongPathsAndVersion(
@@ -153,8 +161,15 @@ export interface CanonicalImportMetadata {
   artist?: string;
   artists?: string[];
   album?: string;
+  albumArtist?: string | null;
   duration?: number;
-  year?: number;
+  trackNumber?: number | null;
+  discNumber?: number | null;
+  genre?: string | null;
+  year?: number | null;
+  releaseDate?: string | null;
+  isrc?: string | null;
+  provenance?: string | null;
   artworkBuffer?: Buffer;
   artworkMime?: string;
 }
@@ -218,6 +233,14 @@ export class CatalogService {
       lrcOffsetMs: song.lrcOffsetMs,
       elrcOffsetMs: song.elrcOffsetMs,
       artworkUrl: song.artworkPath ? `/api/songs/${song.id}/artwork` : null,
+      artistArtworkUrl: artistRows[0]?.artworkPath ? `/api/artists/${artistRows[0].id}/artwork` : null,
+      albumArtworkUrl: album?.artworkPath ? `/api/albums/${album.id}/artwork` : null,
+      year: song.year ?? null,
+      trackNumber: song.trackNumber ?? null,
+      discNumber: song.discNumber ?? null,
+      genre: song.genre ?? null,
+      isrc: song.isrc ?? null,
+      albumArtist: song.albumArtist ?? null,
       activeAssetVersion: song.activeAssetVersion,
       createdAt: song.createdAt.toISOString(),
     };
@@ -310,6 +333,13 @@ export class CatalogService {
     let albumTitle = 'Unknown Album';
     let duration = 0;
     let year: number | null = null;
+    let trackNumber: number | null = null;
+    let discNumber: number | null = null;
+    let genre: string | null = null;
+    let albumArtist: string | null = null;
+    let releaseDate: string | null = null;
+    let isrc: string | null = null;
+    let metadataProvenance: string | null = null;
     let artworkPath: string | null = null;
 
     try {
@@ -324,9 +354,21 @@ export class CatalogService {
         parsedArtists = parseArtists(parsed.common.albumartist);
       }
       if (parsed.common.album) albumTitle = parsed.common.album.trim();
+      if (parsed.common.albumartist) albumArtist = parsed.common.albumartist.trim();
+      if (parsed.common.track?.no) trackNumber = parsed.common.track.no;
+      if (parsed.common.disk?.no) discNumber = parsed.common.disk.no;
+      if (parsed.common.genre?.[0]) genre = parsed.common.genre[0].trim();
       if (parsed.common.year) year = parsed.common.year;
+      if (typeof parsed.common.date === 'string' && parsed.common.date.trim()) {
+        releaseDate = parsed.common.date.trim();
+      }
+      if (Array.isArray(parsed.common.isrc) && parsed.common.isrc[0]) {
+        isrc = parsed.common.isrc[0].trim();
+      }
       if (parsed.common.picture?.length) {
-        const pic = parsed.common.picture[0];
+        const pic =
+          parsed.common.picture.find((p) => (p.type || '').toLowerCase() === 'cover (front)') ??
+          parsed.common.picture[0];
         artworkPath = await this.saveArtworkBuffer(Buffer.from(pic.data), pic.format);
       }
     } catch {
@@ -347,8 +389,15 @@ export class CatalogService {
       if (canonical.artists?.length) parsedArtists = parseArtists(undefined, canonical.artists);
       else if (canonical.artist) parsedArtists = parseArtists(canonical.artist);
       if (canonical.album) albumTitle = canonical.album;
+      if (canonical.albumArtist) albumArtist = canonical.albumArtist;
       if (canonical.duration && canonical.duration > 0) duration = canonical.duration;
+      if (canonical.trackNumber) trackNumber = canonical.trackNumber;
+      if (canonical.discNumber) discNumber = canonical.discNumber;
+      if (canonical.genre) genre = canonical.genre;
       if (canonical.year) year = canonical.year;
+      if (canonical.releaseDate) releaseDate = canonical.releaseDate;
+      if (canonical.isrc) isrc = canonical.isrc;
+      if (canonical.provenance) metadataProvenance = canonical.provenance;
       if (!artworkPath && canonical.artworkBuffer) {
         artworkPath = await this.saveArtworkBuffer(canonical.artworkBuffer, canonical.artworkMime);
       }
@@ -383,6 +432,13 @@ export class CatalogService {
       fileSize: stat.size,
       format: path.extname(audioFullPath).replace(/^\./, '') || 'mp3',
       year,
+      trackNumber,
+      discNumber,
+      genre,
+      albumArtist: albumArtist ?? parsedArtists[0],
+      releaseDate,
+      isrc,
+      metadataProvenance,
       artworkPath,
     });
 
@@ -398,10 +454,7 @@ export class CatalogService {
       const sideBase = lower.endsWith('.elrc.lrc')
         ? entry.name.slice(0, -9)
         : entry.name.slice(0, -4);
-      if (
-        sideBase.toLowerCase() === baseName.toLowerCase() ||
-        normalizeSongTitle(sideBase) === normalizedTitle
-      ) {
+      if (matchesSidecarLyricStem(sideBase, baseName, normalizedTitle)) {
         const candidate = path.join(dir, entry.name);
         try {
           const content = await fs.readFile(candidate, 'utf8');

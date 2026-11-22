@@ -1169,6 +1169,13 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
     fileSize: number;
     format: string;
     year?: number | null;
+    trackNumber?: number | null;
+    discNumber?: number | null;
+    genre?: string | null;
+    albumArtist?: string | null;
+    releaseDate?: string | null;
+    isrc?: string | null;
+    metadataProvenance?: string | null;
     artworkPath?: string | null;
   }): Promise<SongRecord> {
     return this.db.withTransaction(async (_tx, client) => {
@@ -1183,8 +1190,8 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
       if (!existing.rows[0]) {
         const ins = await client.query(
           `INSERT INTO songs
-            (library_id, artist_id, album_id, title, normalized_title, main_audio_path, instrumental_audio_path, duration, variant, file_size, format, year, artwork_path)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+            (library_id, artist_id, album_id, title, normalized_title, main_audio_path, instrumental_audio_path, duration, track_number, disc_number, genre, year, album_artist, release_date, isrc, metadata_provenance, variant, file_size, format, artwork_path)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING *`,
           [
             params.libraryId,
             params.primaryArtistId,
@@ -1194,10 +1201,17 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
             params.isInstrumental ? null : params.audioPath,
             params.isInstrumental ? params.audioPath : null,
             params.duration,
+            params.trackNumber ?? null,
+            params.discNumber ?? null,
+            params.genre ?? null,
+            params.year ?? null,
+            params.albumArtist ?? null,
+            params.releaseDate ?? null,
+            params.isrc ?? null,
+            params.metadataProvenance ?? null,
             params.isInstrumental ? 'instrumental' : 'original',
             params.fileSize,
             params.format,
-            params.year ?? null,
             params.artworkPath ?? null,
           ],
         );
@@ -1208,7 +1222,15 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
             main_audio_path = CASE WHEN $2::boolean THEN main_audio_path ELSE $3 END,
             instrumental_audio_path = CASE WHEN $2::boolean THEN $3 ELSE instrumental_audio_path END,
             duration = CASE WHEN duration = 0 THEN $4 ELSE duration END,
-            artwork_path = COALESCE(artwork_path, $5),
+            track_number = COALESCE(track_number, $5),
+            disc_number = COALESCE(disc_number, $6),
+            genre = COALESCE(genre, $7),
+            year = COALESCE(year, $8),
+            album_artist = COALESCE(album_artist, $9),
+            release_date = COALESCE(release_date, $10),
+            isrc = COALESCE(isrc, $11),
+            metadata_provenance = COALESCE(metadata_provenance, $12),
+            artwork_path = COALESCE(artwork_path, $13),
             updated_at = NOW()
            WHERE id = $1 RETURNING *`,
           [
@@ -1216,6 +1238,14 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
             params.isInstrumental,
             params.audioPath,
             params.duration,
+            params.trackNumber ?? null,
+            params.discNumber ?? null,
+            params.genre ?? null,
+            params.year ?? null,
+            params.albumArtist ?? null,
+            params.releaseDate ?? null,
+            params.isrc ?? null,
+            params.metadataProvenance ?? null,
             params.artworkPath ?? null,
           ],
         );
@@ -1500,10 +1530,14 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
       mainAudioPath: r.main_audio_path,
       instrumentalAudioPath: r.instrumental_audio_path,
       duration: r.duration,
-      trackNumber: r.track_number,
-      discNumber: r.disc_number,
-      genre: r.genre,
-      year: r.year,
+      trackNumber: r.track_number ?? null,
+      discNumber: r.disc_number ?? null,
+      genre: r.genre ?? null,
+      year: r.year ?? null,
+      albumArtist: r.album_artist ?? null,
+      releaseDate: r.release_date ?? null,
+      isrc: r.isrc ?? null,
+      metadataProvenance: r.metadata_provenance ?? null,
       variant: r.variant,
       fileSize: Number(r.file_size),
       format: r.format,
@@ -1546,8 +1580,8 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
       for (const t of params.tracks) {
         await client.query(
           `INSERT INTO download_track_jobs
-            (id, download_job_id, title, artist, album, duration, spotify_url, youtube_url, artwork_url, status, session_id, queue_item_id, aggregate_version)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+            (id, download_job_id, title, artist, album, duration, spotify_url, youtube_url, artwork_url, metadata, status, session_id, queue_item_id, aggregate_version)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
           [
             t.id,
             t.downloadJobId,
@@ -1558,6 +1592,7 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
             t.spotifyUrl,
             t.youtubeUrl,
             t.artworkUrl,
+            t.metadata ? JSON.stringify(t.metadata) : null,
             t.status,
             t.sessionId,
             t.queueItemId,
@@ -1899,6 +1934,10 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
       spotifyUrl: r.spotify_url,
       youtubeUrl: r.youtube_url,
       artworkUrl: r.artwork_url,
+      metadata:
+        typeof r.metadata === 'string'
+          ? JSON.parse(r.metadata)
+          : r.metadata ?? null,
       status: r.status,
       songId: r.song_id,
       sessionId: r.session_id,

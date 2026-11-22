@@ -3,6 +3,7 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import type { LyricProviderId } from '@yimsta/contracts';
 import { parseLrc } from '@yimsta/shared';
+import { resolveSidecarStemPath } from './library-paths.js';
 
 export interface RawLyricWord {
   text: string;
@@ -393,10 +394,11 @@ export class LyricsService {
     format: 'lrc' | 'elrc';
     content: string;
   }): Promise<string> {
-    const dir = path.dirname(params.audioFilePath);
-    const base = path.basename(params.audioFilePath, path.extname(params.audioFilePath));
+    const stemPath = resolveSidecarStemPath(params.audioFilePath);
+    const dir = path.dirname(stemPath);
+    const base = path.basename(stemPath);
     const ext = params.format === 'elrc' ? '.elrc.lrc' : '.lrc';
-    const target = path.join(dir, `${base}${ext}`);
+    const target = `${stemPath}${ext}`;
     await fs.mkdir(dir, { recursive: true });
     const tmp = path.join(dir, `.${base}${ext}.tmp-${process.pid}-${Date.now()}`);
     await fs.writeFile(tmp, params.content, 'utf8');

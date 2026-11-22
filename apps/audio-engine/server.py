@@ -28,6 +28,12 @@ def handle_transcode(body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
             title=body.get("title"),
             artist=body.get("artist"),
             album=body.get("album"),
+            album_artist=body.get("album_artist"),
+            track=body.get("track"),
+            disc=body.get("disc"),
+            date=body.get("date"),
+            genre=body.get("genre"),
+            isrc=body.get("isrc"),
             artwork_path=body.get("artwork_path"),
             bitrate=body.get("bitrate", "320k"),
         )
@@ -50,7 +56,14 @@ def handle_separate(body: dict[str, Any], runner: Any = RUNNER_SINGLETON) -> tup
             title=body.get("title"),
             artist=body.get("artist"),
             album=body.get("album"),
+            album_artist=body.get("album_artist"),
+            track=body.get("track"),
+            disc=body.get("disc"),
+            date=body.get("date"),
+            genre=body.get("genre"),
+            isrc=body.get("isrc"),
             artwork_path=body.get("artwork_path"),
+            bitrate=body.get("bitrate", "320k"),
         )
         return 200, {
             "ok": True,
@@ -115,6 +128,12 @@ def create_app():
             title: Optional[str] = None
             artist: Optional[str] = None
             album: Optional[str] = None
+            album_artist: Optional[str] = None
+            track: Optional[str] = None
+            disc: Optional[str] = None
+            date: Optional[str] = None
+            genre: Optional[str] = None
+            isrc: Optional[str] = None
             artwork_path: Optional[str] = None
             bitrate: str = "320k"
 
@@ -125,7 +144,14 @@ def create_app():
             title: Optional[str] = None
             artist: Optional[str] = None
             album: Optional[str] = None
+            album_artist: Optional[str] = None
+            track: Optional[str] = None
+            disc: Optional[str] = None
+            date: Optional[str] = None
+            genre: Optional[str] = None
+            isrc: Optional[str] = None
             artwork_path: Optional[str] = None
+            bitrate: str = "320k"
 
         @app.get("/health")
         def health():

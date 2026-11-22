@@ -60,6 +60,10 @@ export interface SongRecord {
   discNumber: number | null;
   genre: string | null;
   year: number | null;
+  albumArtist?: string | null;
+  releaseDate?: string | null;
+  isrc?: string | null;
+  metadataProvenance?: string | null;
   variant: 'original' | 'instrumental' | 'vocal';
   fileSize: number;
   format: string;
@@ -161,6 +165,20 @@ export interface DownloadJobRecord {
   updatedAt: Date;
 }
 
+export interface CanonicalDownloadTrackMetadata {
+  artists?: string[];
+  albumArtist?: string | null;
+  trackNumber?: number | null;
+  totalTracks?: number | null;
+  discNumber?: number | null;
+  releaseYear?: number | null;
+  releaseDate?: string | null;
+  genre?: string | null;
+  isrc?: string | null;
+  spotifyId?: string | null;
+  provenance?: string | null;
+}
+
 export interface DownloadTrackJobRecord {
   id: string;
   downloadJobId: string;
@@ -171,6 +189,7 @@ export interface DownloadTrackJobRecord {
   spotifyUrl: string | null;
   youtubeUrl: string | null;
   artworkUrl: string | null;
+  metadata?: CanonicalDownloadTrackMetadata | null;
   status: 'queued' | 'downloading' | 'processing' | 'ready' | 'failed' | 'cancelled';
   songId: number | null;
   sessionId: string | null;

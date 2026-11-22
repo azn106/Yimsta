@@ -67,6 +67,10 @@ CREATE TABLE IF NOT EXISTS songs (
 );
 CREATE INDEX IF NOT EXISTS songs_library_idx ON songs(library_id);
 CREATE INDEX IF NOT EXISTS songs_norm_title_idx ON songs(normalized_title);
+ALTER TABLE songs ADD COLUMN IF NOT EXISTS album_artist TEXT;
+ALTER TABLE songs ADD COLUMN IF NOT EXISTS release_date TEXT;
+ALTER TABLE songs ADD COLUMN IF NOT EXISTS isrc TEXT;
+ALTER TABLE songs ADD COLUMN IF NOT EXISTS metadata_provenance TEXT;
 
 CREATE TABLE IF NOT EXISTS song_artists (
   id SERIAL PRIMARY KEY,
@@ -214,6 +218,7 @@ CREATE TABLE IF NOT EXISTS download_track_jobs (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS download_track_jobs_job_idx ON download_track_jobs(download_job_id);
+ALTER TABLE download_track_jobs ADD COLUMN IF NOT EXISTS metadata JSONB;
 
 CREATE TABLE IF NOT EXISTS replacement_jobs (
   id TEXT PRIMARY KEY,
