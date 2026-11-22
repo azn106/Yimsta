@@ -1,31 +1,17 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 from transcoder import Mp3VerificationResult, transcode_to_320k_mp3
 
 
 class CudaUnavailableError(RuntimeError):
     pass
-
-
-def _combine_instrumental_stems(stems: dict[str, Any]) -> tuple[Any, Any]:
-    """Match Demucs CLI --two-stems=vocals --other-method=add."""
-    if "vocals" not in stems:
-        raise ValueError("Demucs model output does not contain a vocals stem.")
-
-    accompaniment = [stem for name, stem in stems.items() if name != "vocals"]
-    if not accompaniment:
-        raise ValueError("Demucs model output contains no accompaniment stems.")
-
-    instrumental = accompaniment[0]
-    for stem in accompaniment[1:]:
-        instrumental = instrumental + stem
-    return instrumental, stems["vocals"]
 
 
 @dataclass
@@ -37,20 +23,43 @@ class SeparationResult:
     verification: Mp3VerificationResult
 
 
+def _build_demucs_cli(
+    input_audio_path: str | Path,
+    output_dir: str | Path,
+    model_name: str = "htdemucs",
+) -> list[str]:
+    """Build the same two-stem Demucs CLI request used by Yimly Karaoke."""
+    return [
+        "-n", model_name,
+        "-o", str(output_dir),
+        "--device", "cuda",
+        "--shifts", "1",
+        "--overlap", "0.250",
+        "--two-stems=vocals",
+        str(input_audio_path),
+    ]
+
+
+def _expected_demucs_outputs(
+    input_audio_path: str | Path,
+    output_dir: str | Path,
+    model_name: str = "htdemucs",
+) -> tuple[Path, Path]:
+    track_dir = Path(output_dir) / model_name / Path(input_audio_path).stem
+    return track_dir / "no_vocals.wav", track_dir / "vocals.wav"
+
+
 class WarmDemucsRunner:
     """
-    Singleton CUDA-only Demucs runner using the official Demucs Separator API.
-    Keeps model weights resident in GPU VRAM and serialises GPU jobs.
+    CUDA-only Demucs runner using the official Demucs CLI two-stem path.
+    GPU jobs are serialized to protect the shared device.
     """
 
-    def __init__(self, model_name: str = "htdemucs_ft") -> None:
+    def __init__(self, model_name: str = "htdemucs") -> None:
         self.model_name = model_name
         self._lock = threading.Lock()
-        self._separator: Any = None
-        self._model: Any = None
-        self._device: Optional[str] = None
 
-    def get_capabilities(self) -> dict[str, Any]:
+    def get_capabilities(self) -> dict:
         try:
             import torch  # type: ignore
 
@@ -60,7 +69,8 @@ class WarmDemucsRunner:
                 "cuda_available": cuda_ok,
                 "device_name": gpu_name,
                 "model": self.model_name,
-                "warm_loaded": self._separator is not None,
+                # The CLI loads its model for each separation; it is not warm-resident.
+                "warm_loaded": False,
             }
         except Exception as exc:
             return {
@@ -71,28 +81,13 @@ class WarmDemucsRunner:
                 "error": str(exc),
             }
 
-    def _ensure_loaded(self) -> Any:
+    def _ensure_cuda(self) -> None:
         import torch  # type: ignore
 
         if not torch.cuda.is_available():
             raise CudaUnavailableError(
                 "CUDA GPU is required for Demucs stem separation; CPU fallback is disabled."
             )
-        if self._separator is None:
-            from demucs.api import Separator  # type: ignore
-
-            separator = Separator(
-                model=self.model_name,
-                device="cuda",
-                shifts=1,
-                overlap=0.25,
-                split=True,
-                progress=False,
-            )
-            self._separator = separator
-            self._model = separator.model
-            self._device = "cuda"
-        return self._separator
 
     def separate_to_instrumental_mp3(
         self,
@@ -112,33 +107,52 @@ class WarmDemucsRunner:
         artwork_path: Optional[str | Path] = None,
         bitrate: str = "320k",
     ) -> SeparationResult:
+        input_path = Path(input_audio_path)
+        out_inst_path = Path(output_instrumental_path)
+        out_inst_path.parent.mkdir(parents=True, exist_ok=True)
+
         with self._lock:
-            separator = self._ensure_loaded()
-            import torchaudio  # type: ignore
+            self._ensure_cuda()
+            import demucs.separate  # type: ignore
 
-            # Demucs 4.1.0's official API owns decoding, resampling,
-            # reference-signal normalisation, inference and scale restoration.
-            _, stems = separator.separate_audio_file(Path(input_audio_path))
-            instrumental_tensor, vocals_tensor = _combine_instrumental_stems(stems)
-            instrumental_tensor = instrumental_tensor.cpu()
-            vocals_tensor = vocals_tensor.cpu()
-            sample_rate = separator.samplerate
+            with tempfile.TemporaryDirectory(prefix="yimsta-demucs-") as temp_dir:
+                output_dir = Path(temp_dir)
+                cli = _build_demucs_cli(input_path, output_dir, self.model_name)
 
-            out_inst_path = Path(output_instrumental_path)
-            tmp_wav = out_inst_path.with_suffix(".inst.wav")
-            tmp_wav.parent.mkdir(parents=True, exist_ok=True)
-            tagged_title: Optional[str] = None
-            if title:
-                cleaned_title = title.strip()
-                tagged_title = (
-                    cleaned_title
-                    if cleaned_title.lower().endswith("(instrumental)")
-                    else f"{cleaned_title} (Instrumental)"
+                try:
+                    demucs.separate.main(cli)
+                except SystemExit as exc:
+                    # Demucs' CLI parser exits on completion and on parser errors.
+                    if exc.code not in (None, 0):
+                        raise RuntimeError(
+                            f"Demucs CLI exited with status {exc.code}"
+                        ) from exc
+
+                instrumental_wav, vocals_wav = _expected_demucs_outputs(
+                    input_path, output_dir, self.model_name
                 )
-            try:
-                torchaudio.save(str(tmp_wav), instrumental_tensor, sample_rate)
+                if not instrumental_wav.is_file():
+                    raise FileNotFoundError(
+                        f"Demucs completed but no_vocals.wav was not found: {instrumental_wav}"
+                    )
+                if output_vocal_path is not None and not vocals_wav.is_file():
+                    raise FileNotFoundError(
+                        f"Demucs completed but vocals.wav was not found: {vocals_wav}"
+                    )
+
+                tagged_title: Optional[str] = None
+                if title:
+                    cleaned_title = title.strip()
+                    tagged_title = (
+                        cleaned_title
+                        if cleaned_title.lower().endswith("(instrumental)")
+                        else f"{cleaned_title} (Instrumental)"
+                    )
+
+                # Use Demucs' official no_vocals.wav output directly. No manual
+                # bass/drums/other stem summation or additional audio processing.
                 verification = transcode_to_320k_mp3(
-                    tmp_wav,
+                    instrumental_wav,
                     out_inst_path,
                     title=tagged_title,
                     artist=artist,
@@ -152,29 +166,23 @@ class WarmDemucsRunner:
                     artwork_path=artwork_path,
                     bitrate=bitrate or "320k",
                 )
-            finally:
-                tmp_wav.unlink(missing_ok=True)
 
-            vocal_mp3_str: Optional[str] = None
-            if output_vocal_path is not None:
-                out_voc = Path(output_vocal_path)
-                tmp_voc_wav = out_voc.with_suffix(".voc.wav")
-                try:
-                    torchaudio.save(str(tmp_voc_wav), vocals_tensor, sample_rate)
-                    transcode_to_320k_mp3(tmp_voc_wav, out_voc)
+                vocal_mp3_str: Optional[str] = None
+                if output_vocal_path is not None:
+                    out_voc = Path(output_vocal_path)
+                    out_voc.parent.mkdir(parents=True, exist_ok=True)
+                    transcode_to_320k_mp3(vocals_wav, out_voc)
                     vocal_mp3_str = str(out_voc)
-                finally:
-                    tmp_voc_wav.unlink(missing_ok=True)
 
             return SeparationResult(
                 instrumental_mp3_path=str(out_inst_path),
                 vocal_mp3_path=vocal_mp3_str,
                 model_name=self.model_name,
-                device=self._device or "cuda",
+                device="cuda",
                 verification=verification,
             )
 
 
 RUNNER_SINGLETON = WarmDemucsRunner(
-    model_name=os.environ.get("DEMUCS_MODEL", "htdemucs_ft")
+    model_name=os.environ.get("DEMUCS_MODEL", "htdemucs")
 )
