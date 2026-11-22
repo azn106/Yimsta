@@ -51,6 +51,7 @@ export interface PipelineRepositoryPort {
   listDownloadJobs(): Promise<Array<{ job: DownloadJobRecord; tracks: DownloadTrackJobRecord[] }>>;
   findDownloadJob(jobId: string): Promise<{ job: DownloadJobRecord; tracks: DownloadTrackJobRecord[] } | null>;
   cancelDownloadJob(jobId: string): Promise<boolean>;
+  clearTerminalDownloadHistory(): Promise<number>;
   updateDownloadTrackStatusWithOutbox(params: {
     trackJobId: string;
     status: DownloadTrackJobRecord['status'];
