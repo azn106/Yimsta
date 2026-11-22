@@ -199,18 +199,14 @@ export default function Download() {
       <section className="p-5 rounded-3xl bg-[#12131D] border border-white/10 space-y-3">
         <div className="flex items-center justify-between gap-3">
           <h2 className="text-sm font-black uppercase tracking-wider text-zinc-300">Background Pipeline Jobs</h2>
-          {(jobsQuery.data?.jobs ?? []).some((job) =>
-            ['completed', 'ready', 'failed', 'cancelled'].includes(job.status),
-          ) && (
-            <button
-              type="button"
-              onClick={handleClearHistory}
-              disabled={clearingHistory}
-              className="px-3 py-1.5 rounded-lg border border-white/10 text-xs font-semibold text-zinc-400 hover:text-red-300 hover:border-red-400/30 disabled:opacity-50"
-            >
-              {clearingHistory ? 'Clearing…' : 'Clear All'}
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={handleClearHistory}
+            disabled={clearingHistory}
+            className="px-3 py-1.5 rounded-lg border border-white/10 text-xs font-semibold text-zinc-400 hover:text-red-300 hover:border-red-400/30 disabled:opacity-50"
+          >
+            {clearingHistory ? 'Clearing…' : 'Clear All'}
+          </button>
         </div>
         {(jobsQuery.data?.jobs ?? []).length === 0 ? (
           <p className="text-xs text-zinc-500 py-6 text-center">No active or recent download jobs.</p>
