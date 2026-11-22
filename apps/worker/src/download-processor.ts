@@ -291,6 +291,60 @@ async function restoreFileBackups(backups: FileBackupEntry[]): Promise<string[]>
   return errors;
 }
 
+async function applyReplacementMp3Tags(params: {
+  audioPath: string;
+  title: string;
+  artist: string;
+  artists: string[];
+  album?: string | null;
+  albumArtist?: string | null;
+  trackNumber?: number | null;
+  discNumber?: number | null;
+  year?: number | null;
+  releaseDate?: string | null;
+  genre?: string | null;
+  isrc?: string | null;
+  provenance?: string | null;
+  artworkPath?: string | null;
+  artworkResolver: (artworkPath: string) => Promise<string | null>;
+  variant: 'original' | 'instrumental';
+}): Promise<void> {
+  if (path.extname(params.audioPath).toLowerCase() !== '.mp3') return;
+
+  let artworkBuffer: Buffer | undefined;
+  let artworkMime: string | undefined;
+  if (params.artworkPath) {
+    const resolvedArtworkPath = await params.artworkResolver(params.artworkPath);
+    if (resolvedArtworkPath) {
+      artworkBuffer = await fs.readFile(resolvedArtworkPath);
+      const ext = path.extname(resolvedArtworkPath).toLowerCase();
+      artworkMime =
+        ext === '.png' ? 'image/png' :
+        ext === '.webp' ? 'image/webp' :
+        ext === '.gif' ? 'image/gif' : 'image/jpeg';
+    }
+  }
+
+  await writeMp3Tags(params.audioPath, {
+    title: params.title,
+    artist: params.artist,
+    artists: params.artists,
+    album: params.album,
+    albumArtist: params.albumArtist,
+    trackNumber: params.trackNumber,
+    discNumber: params.discNumber,
+    year: params.year,
+    releaseDate: params.releaseDate,
+    genre: params.genre,
+    isrc: params.isrc,
+    provenance: params.provenance,
+    artworkBuffer,
+    artworkMime,
+    variant: params.variant,
+    lyricsText: null,
+  });
+}
+
 async function atomicInstallFile(stagedPath: string, destinationPath: string): Promise<void> {
   const destDir = path.dirname(destinationPath);
   await fs.mkdir(destDir, { recursive: true });
@@ -1317,6 +1371,24 @@ export class TrackPipelineProcessor {
 
       await this.assertReplacementNotCancelled(job.id, abortController.signal);
       const audioMeta = await validateOriginalRecordingFile(stagedMainPath);
+      await applyReplacementMp3Tags({
+        audioPath: stagedMainPath,
+        title: song.title,
+        artist: formatArtistsForTag(primaryArtist, artists.map((a) => a.name)),
+        artists: artists.map((a) => a.name),
+        album: album?.title,
+        albumArtist: song.albumArtist ?? primaryArtist,
+        trackNumber: song.trackNumber,
+        discNumber: song.discNumber,
+        year: song.year,
+        releaseDate: song.releaseDate,
+        genre: song.genre,
+        isrc: song.isrc,
+        provenance: song.metadataProvenance,
+        artworkPath: song.artworkPath ?? album?.artworkPath,
+        artworkResolver: (p) => this.deps.catalogService.resolveArtworkFile(p),
+        variant: 'original',
+      });
 
       const targetDir = await resolveReplacementTargetDir({
         libraryRoot: lib?.path ?? this.deps.downloadsDir,
@@ -1344,6 +1416,24 @@ export class TrackPipelineProcessor {
           artist: primaryArtist,
           album: album?.title,
           signal: abortController.signal,
+        });
+        await applyReplacementMp3Tags({
+          audioPath: stagedInstrumentalPath,
+          title: song.title,
+          artist: formatArtistsForTag(primaryArtist, artists.map((a) => a.name)),
+          artists: artists.map((a) => a.name),
+          album: album?.title,
+          albumArtist: song.albumArtist ?? primaryArtist,
+          trackNumber: song.trackNumber,
+          discNumber: song.discNumber,
+          year: song.year,
+          releaseDate: song.releaseDate,
+          genre: song.genre,
+          isrc: song.isrc,
+          provenance: song.metadataProvenance,
+          artworkPath: song.artworkPath ?? album?.artworkPath,
+          artworkResolver: (p) => this.deps.catalogService.resolveArtworkFile(p),
+          variant: 'instrumental',
         });
         await verifyValidMp3File(stagedInstrumentalPath);
       }
@@ -1761,6 +1851,24 @@ export class TrackPipelineProcessor {
         artist: primaryArtist,
         album: album?.title,
         signal: abortController.signal,
+      });
+      await applyReplacementMp3Tags({
+        audioPath: stagedInstrumentalPath,
+        title: song.title,
+        artist: formatArtistsForTag(primaryArtist, artists.map((a) => a.name)),
+        artists: artists.map((a) => a.name),
+        album: album?.title,
+        albumArtist: song.albumArtist ?? primaryArtist,
+        trackNumber: song.trackNumber,
+        discNumber: song.discNumber,
+        year: song.year,
+        releaseDate: song.releaseDate,
+        genre: song.genre,
+        isrc: song.isrc,
+        provenance: song.metadataProvenance,
+        artworkPath: song.artworkPath ?? album?.artworkPath,
+        artworkResolver: (p) => this.deps.catalogService.resolveArtworkFile(p),
+        variant: 'instrumental',
       });
       await verifyValidMp3File(stagedInstrumentalPath);
 
