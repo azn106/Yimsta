@@ -332,6 +332,41 @@ function ReadOnlyDisplayView({
 }) {
   const [lyricsRaw, setLyricsRaw] = useState<{ lrc: string | null; elrc: string | null }>({ lrc: null, elrc: null });
   const [settings, setSettings] = useState<LyricsAppearanceSettings>(DEFAULT_LYRICS_SETTINGS);
+  const [displayTime, setDisplayTime] = useState(pulse.positionSeconds);
+  const pulseAnchorRef = useRef({
+    positionSeconds: pulse.positionSeconds,
+    receivedAt: 0,
+    playing: pulse.playing,
+    durationSeconds: pulse.durationSeconds,
+  });
+
+  // Each authoritative sync pulse re-anchors the remote display's local clock.
+  // The display interpolates between pulses only; it never owns or controls audio.
+  useEffect(() => {
+    pulseAnchorRef.current = {
+      positionSeconds: pulse.positionSeconds,
+      receivedAt: performance.now(),
+      playing: pulse.playing,
+      durationSeconds: pulse.durationSeconds,
+    };
+    setDisplayTime(pulse.positionSeconds);
+  }, [pulse.positionSeconds, pulse.playing, pulse.songId, pulse.sentAtMs, pulse.fenceToken]);
+
+  useEffect(() => {
+    if (!pulse.playing || isClosed) return;
+    let frameId = 0;
+    const interpolate = () => {
+      const anchor = pulseAnchorRef.current;
+      const elapsed = Math.max(0, (performance.now() - anchor.receivedAt) / 1000);
+      const nextTime = anchor.positionSeconds + (anchor.playing ? elapsed : 0);
+      setDisplayTime(
+        anchor.durationSeconds > 0 ? Math.min(anchor.durationSeconds, nextTime) : nextTime,
+      );
+      frameId = requestAnimationFrame(interpolate);
+    };
+    frameId = requestAnimationFrame(interpolate);
+    return () => cancelAnimationFrame(frameId);
+  }, [pulse.playing, pulse.songId, isClosed]);
 
   useEffect(() => {
     apiRequest<{ settings: LyricsAppearanceSettings }>('/api/karaoke/settings/lyrics')
@@ -363,7 +398,7 @@ function ReadOnlyDisplayView({
   const fmt = pulse.lyricsFormat === 'elrc' && lyricsRaw.elrc ? 'elrc' : 'lrc';
   const raw = fmt === 'elrc' ? lyricsRaw.elrc || lyricsRaw.lrc : lyricsRaw.lrc || lyricsRaw.elrc;
   const parsed = raw ? parseLrc(raw, fmt) : [];
-  const focusIdx = parsed.reduce((acc, l, idx) => (pulse.positionSeconds >= l.time ? idx : acc), 0);
+  const focusIdx = parsed.reduce((acc, l, idx) => (displayTime >= l.time ? idx : acc), 0);
 
   return (
     <div className="fixed inset-0 bg-[#08090E] text-white flex flex-col">
@@ -386,7 +421,7 @@ function ReadOnlyDisplayView({
             applyTextCase={(t, c) => applyTextCase(t, c ?? 'original')}
             getFontFamilyStyle={(f, c) => getFontFamilyStyle(f ?? 'ltkaraoke', c)}
             getAlignmentClass={(a) => getAlignmentClass((a as 'left' | 'center' | 'right') ?? 'center')}
-            currentTime={pulse.positionSeconds}
+            currentTime={displayTime}
             lyricOffset={fmt === 'elrc' ? pulse.elrcOffsetMs : pulse.lrcOffsetMs}
             lyricsFormat={fmt}
           />
