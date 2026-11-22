@@ -7,35 +7,38 @@ try:
 except ImportError:  # pragma: no cover - dependency is declared by the audio-engine image
     torch = None
 
-from demucs_runner import _normalise_demucs_input, _restore_demucs_output_scale
+from demucs_runner import _combine_instrumental_stems
 
 
 @unittest.skipIf(torch is None, "PyTorch is required for Demucs runner tests")
-class DemucsAudioScaleTests(unittest.TestCase):
-    def test_normalisation_and_scale_restoration_round_trip(self) -> None:
-        # Stereo signal with a non-zero DC offset and a known amplitude scale.
-        wav = torch.tensor(
-            [
-                [-0.7, -0.2, 0.1, 0.8],
-                [-0.5, 0.0, 0.3, 0.6],
-            ],
-            dtype=torch.float32,
-        )
+class DemucsStemCombinationTests(unittest.TestCase):
+    def test_instrumental_adds_all_non_vocal_stems_without_modifying_them(self) -> None:
+        drums = torch.tensor([[0.1, 0.2], [0.3, 0.4]], dtype=torch.float32)
+        bass = torch.tensor([[0.5, 0.6], [0.7, 0.8]], dtype=torch.float32)
+        other = torch.tensor([[0.9, 1.0], [1.1, 1.2]], dtype=torch.float32)
+        vocals = torch.tensor([[4.0, 4.0], [4.0, 4.0]], dtype=torch.float32)
 
-        normalised, mean, std = _normalise_demucs_input(wav, torch)
-        restored = _restore_demucs_output_scale(normalised, mean, std)
+        instrumental, vocal_stem = _combine_instrumental_stems({
+            "drums": drums,
+            "bass": bass,
+            "other": other,
+            "vocals": vocals,
+        })
 
-        self.assertTrue(torch.allclose(restored, wav, atol=1e-6, rtol=1e-6))
+        expected = drums + bass + other
+        self.assertTrue(torch.equal(instrumental, expected))
+        self.assertIs(vocal_stem, vocals)
+        self.assertTrue(torch.equal(bass, torch.tensor(
+            [[0.5, 0.6], [0.7, 0.8]], dtype=torch.float32
+        )))
 
-    def test_silent_input_uses_safe_unit_scale(self) -> None:
-        wav = torch.zeros((2, 16), dtype=torch.float32)
+    def test_missing_vocals_stem_fails_clearly(self) -> None:
+        with self.assertRaisesRegex(ValueError, "does not contain a vocals stem"):
+            _combine_instrumental_stems({"drums": torch.ones((2, 4))})
 
-        normalised, mean, std = _normalise_demucs_input(wav, torch)
-        restored = _restore_demucs_output_scale(normalised, mean, std)
-
-        self.assertTrue(torch.isfinite(normalised).all())
-        self.assertTrue(torch.isfinite(restored).all())
-        self.assertTrue(torch.equal(restored, wav))
+    def test_missing_accompaniment_fails_clearly(self) -> None:
+        with self.assertRaisesRegex(ValueError, "no accompaniment stems"):
+            _combine_instrumental_stems({"vocals": torch.ones((2, 4))})
 
 
 if __name__ == "__main__":
