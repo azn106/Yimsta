@@ -132,6 +132,31 @@ export default function Settings() {
     setFeedback('Settings saved');
   };
 
+  const updateLyricsStyle = (
+    target: 'highlighted' | 'unhighlighted',
+    patch: Partial<LyricsAppearanceSettings['highlighted']>,
+  ) => {
+    setLyricsSettings((current) => {
+      const updated = { ...current[target], ...patch };
+      const other = target === 'highlighted' ? 'unhighlighted' : 'highlighted';
+      // Both layers must share typography metrics so the karaoke fill overlay
+      // never changes glyph dimensions or causes the line to jump.
+      const sharedTypography = {
+        font: updated.font,
+        size: updated.size,
+        weight: updated.weight,
+        letterSpacing: updated.letterSpacing,
+        lineSpacing: updated.lineSpacing,
+        textCase: updated.textCase,
+      };
+      return {
+        ...current,
+        [target]: updated,
+        [other]: { ...current[other], ...sharedTypography },
+      };
+    });
+  };
+
   const handleFontUpload = async (file: File | undefined) => {
     if (!file) return;
     const fd = new FormData();
@@ -310,8 +335,7 @@ export default function Settings() {
           {(['highlighted', 'unhighlighted'] as const).map((target) => {
             const style = lyricsSettings[target];
             const label = target === 'highlighted' ? 'Highlighted words' : 'Unhighlighted words';
-            const update = (patch: Partial<typeof style>) =>
-              setLyricsSettings((current) => ({ ...current, [target]: { ...current[target], ...patch } }));
+            const update = (patch: Partial<typeof style>) => updateLyricsStyle(target, patch);
             return (
               <div key={target} className="rounded-2xl border border-white/10 bg-[#08090E]/60 p-4 space-y-3">
                 <h3 className="text-xs font-black text-white">{label}</h3>
@@ -325,8 +349,8 @@ export default function Settings() {
                         setLyricsSettings((current) => ({
                           ...current,
                           customFontName: custom ? custom.family : selected === 'custom' ? current.customFontName : null,
-                          [target]: { ...current[target], font: custom || selected === 'custom' ? 'custom' : selected },
                         }));
+                        updateLyricsStyle(target, { font: custom || selected === 'custom' ? 'custom' : selected });
                       }}
                       className="w-full bg-[#12131D] border border-white/15 rounded-lg px-2 py-2 text-xs text-white">
                       {LYRICS_FONT_OPTIONS.filter((option) => option.value !== 'custom').map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
