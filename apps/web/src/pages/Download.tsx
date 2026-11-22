@@ -20,6 +20,7 @@ export default function Download() {
   const [resolved, setResolved] = useState<ResolvedTrack[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [clearingHistory, setClearingHistory] = useState(false);
 
   const jobsQuery = useQuery({
     queryKey: ['download-jobs'],
@@ -86,6 +87,26 @@ export default function Download() {
   const handleCancelJob = async (jobId: string) => {
     await apiRequest(`/api/downloader/jobs/${jobId}`, { method: 'DELETE' });
     await qc.invalidateQueries({ queryKey: ['download-jobs'] });
+  };
+
+  const handleClearHistory = async () => {
+    const confirmed = window.confirm(
+      'Clear all completed, failed and cancelled download history? Active jobs will not be affected.',
+    );
+    if (!confirmed) return;
+
+    setClearingHistory(true);
+    try {
+      const result = await apiRequest<{ deletedJobs: number }>('/api/downloader/jobs/history', {
+        method: 'DELETE',
+      });
+      setStatusMsg(`Cleared ${result.deletedJobs} history entr${result.deletedJobs === 1 ? 'y' : 'ies'}. Active jobs were left untouched.`);
+      await qc.invalidateQueries({ queryKey: ['download-jobs'] });
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to clear download history');
+    } finally {
+      setClearingHistory(false);
+    }
   };
 
   return (
@@ -176,7 +197,21 @@ export default function Download() {
       )}
 
       <section className="p-5 rounded-3xl bg-[#12131D] border border-white/10 space-y-3">
-        <h2 className="text-sm font-black uppercase tracking-wider text-zinc-300">Background Pipeline Jobs</h2>
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-sm font-black uppercase tracking-wider text-zinc-300">Background Pipeline Jobs</h2>
+          {(jobsQuery.data?.jobs ?? []).some((job) =>
+            ['completed', 'ready', 'failed', 'cancelled'].includes(job.status),
+          ) && (
+            <button
+              type="button"
+              onClick={handleClearHistory}
+              disabled={clearingHistory}
+              className="px-3 py-1.5 rounded-lg border border-white/10 text-xs font-semibold text-zinc-400 hover:text-red-300 hover:border-red-400/30 disabled:opacity-50"
+            >
+              {clearingHistory ? 'Clearing…' : 'Clear All'}
+            </button>
+          )}
+        </div>
         {(jobsQuery.data?.jobs ?? []).length === 0 ? (
           <p className="text-xs text-zinc-500 py-6 text-center">No active or recent download jobs.</p>
         ) : (
