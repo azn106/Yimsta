@@ -22,6 +22,24 @@ export const users = pgTable('users', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const userSessions = pgTable(
+  'user_sessions',
+  {
+    id: text('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    tokenJti: text('token_jti').notNull().unique(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+    userAgent: text('user_agent'),
+    ipHash: text('ip_hash'),
+  },
+  (table) => [index('user_sessions_user_active_idx').on(table.userId, table.expiresAt)],
+);
+
 export const settings = pgTable('settings', {
   key: text('key').primaryKey(),
   value: jsonb('value').notNull(),
@@ -230,6 +248,10 @@ export const roomControllers = pgTable(
       .notNull()
       .references(() => sessions.id, { onDelete: 'cascade' }),
     controllerId: text('controller_id').notNull(),
+    userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+    guestName: text('guest_name'),
+    device: text('device'),
+    connectionState: text('connection_state').notNull().default('connected'),
     displayName: text('display_name').notNull(),
     clientType: text('client_type').notNull().default('singer'), // 'singer' | 'display'
     tokenJti: text('token_jti').notNull(),
@@ -248,6 +270,10 @@ export const roomStates = pgTable('room_states', {
     .references(() => sessions.id, { onDelete: 'cascade' }),
   currentQueueItemId: integer('current_queue_item_id'),
   currentSongId: integer('current_song_id'),
+  playbackEpoch: bigint('playback_epoch', { mode: 'number' }).notNull().default(0),
+  queueVersion: bigint('queue_version', { mode: 'number' }).notNull().default(0),
+  seekEpoch: bigint('seek_epoch', { mode: 'number' }).notNull().default(0),
+  currentSongStartedAt: timestamp('current_song_started_at', { withTimezone: true }),
   playing: boolean('playing').notNull().default(false),
   positionSeconds: integer('position_seconds').notNull().default(0),
   positionMs: integer('position_ms').notNull().default(0),
