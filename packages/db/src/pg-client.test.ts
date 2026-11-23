@@ -47,7 +47,7 @@ describe('runMigrations', () => {
       sql.startsWith('-- Persist revocable user JWT sessions') ||
       sql.startsWith('-- Add stable public UUIDs'),
     );
-    expect(migrationSql).toHaveLength(3);
+    expect(migrationSql).toHaveLength(4);
     expect(fake.client.release).toHaveBeenCalledOnce();
     expect(fake.client.query).toHaveBeenCalledWith('SELECT pg_advisory_lock($1, $2)', [190352, 1]);
     expect(fake.client.query).toHaveBeenCalledWith('SELECT pg_advisory_unlock($1, $2)', [190352, 1]);
