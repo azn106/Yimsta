@@ -39,11 +39,13 @@ describe('runMigrations', () => {
       '0000_initial.sql',
       '0001_complete_karaoke_schema.sql',
       '0002_auth_sessions_and_playback_epochs.sql',
+      '0003_additive_public_uuid_identifiers.sql',
     ]);
     const migrationSql = fake.statements.filter((sql) =>
       sql.startsWith('-- Yimsta Architecture V1.0 Initial PostgreSQL Migration') ||
       sql.startsWith('-- Complete karaoke feature-parity') ||
-      sql.startsWith('-- Persist revocable user JWT sessions'),
+      sql.startsWith('-- Persist revocable user JWT sessions') ||
+      sql.startsWith('-- Add stable public UUIDs'),
     );
     expect(migrationSql).toHaveLength(3);
     expect(fake.client.release).toHaveBeenCalledOnce();
@@ -61,7 +63,8 @@ describe('runMigrations', () => {
     expect(fake.statements.some((sql) =>
       sql.startsWith('-- Yimsta Architecture V1.0 Initial PostgreSQL Migration') ||
       sql.startsWith('-- Complete karaoke feature-parity') ||
-      sql.startsWith('-- Persist revocable user JWT sessions'),
+      sql.startsWith('-- Persist revocable user JWT sessions') ||
+      sql.startsWith('-- Add stable public UUIDs'),
     )).toBe(false);
   });
 
