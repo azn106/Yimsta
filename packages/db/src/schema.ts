@@ -268,6 +268,7 @@ export const roomControllers = pgTable(
   },
   (table) => [
     uniqueIndex('room_controllers_session_ctrl_uidx').on(table.sessionId, table.controllerId),
+    index('room_controllers_user_idx').on(table.userId),
   ],
 );
 
