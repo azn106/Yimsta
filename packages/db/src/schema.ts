@@ -46,7 +46,7 @@ export const artists = pgTable('artists', {
   artworkVerified: boolean('artwork_verified').notNull().default(false),
   musicbrainzId: text('musicbrainz_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [index('artists_musicbrainz_idx').on(table.musicbrainzId)]);
 
 export const albums = pgTable(
   'albums',
@@ -148,7 +148,10 @@ export const playlists = pgTable('playlists', {
   sourceId: text('source_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [
+  index('playlists_owner_updated_idx').on(table.userId, table.updatedAt),
+  index('playlists_public_updated_idx').on(table.isPublic, table.updatedAt),
+]);
 
 export const playlistSongs = pgTable(
   'playlist_songs',
@@ -283,6 +286,7 @@ export const queueItems = pgTable(
   (table) => [
     index('queue_items_session_pos_idx').on(table.sessionId, table.position),
     index('queue_items_download_job_idx').on(table.downloadJobId),
+    index('queue_items_session_status_pos_idx').on(table.sessionId, table.status, table.position),
   ],
 );
 
@@ -311,7 +315,7 @@ export const downloadJobs = pgTable('download_jobs', {
   error: text('error'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [index('download_jobs_user_created_idx').on(table.userId, table.createdAt)]);
 
 export const downloadTrackJobs = pgTable(
   'download_track_jobs',
@@ -345,7 +349,10 @@ export const downloadTrackJobs = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index('download_track_jobs_job_idx').on(table.downloadJobId)],
+  (table) => [
+    index('download_track_jobs_job_idx').on(table.downloadJobId),
+    index('download_track_jobs_status_idx').on(table.status, table.updatedAt),
+  ],
 );
 
 export const replacementJobs = pgTable('replacement_jobs', {
