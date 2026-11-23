@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPgDbHandle, runMigrations } from '../../packages/db/src/pg-client.js';
 
@@ -105,4 +106,48 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       await admin.close();
     }
   });
+  it('upgrades an existing untracked initial schema without losing its data', async () => {
+    if (!databaseUrl) return;
+
+    const admin = createPgDbHandle(databaseUrl);
+    const schemaName = `migration_legacy_${randomUUID().replace(/-/g, '')}`;
+    let scoped: ReturnType<typeof createPgDbHandle> | undefined;
+
+    try {
+      await admin.query(`CREATE SCHEMA "${schemaName}"`);
+
+      const scopedUrl = new URL(databaseUrl);
+      scopedUrl.searchParams.set('options', `-c search_path=${schemaName}`);
+      scoped = createPgDbHandle(scopedUrl.toString());
+
+      const initialSql = await readFile(
+        new URL('../../packages/db/migrations/0000_initial.sql', import.meta.url),
+        'utf8',
+      );
+      await scoped.query(initialSql);
+      await scoped.query(
+        "INSERT INTO users (username, password_hash) VALUES ('migration-baseline-user', 'test-hash')",
+      );
+
+      await runMigrations(scoped.pool);
+
+      const user = await scoped.query<{ username: string; public_id: string }>(
+        "SELECT username, public_id::text FROM users WHERE username = 'migration-baseline-user'",
+      );
+      expect(user.rows).toHaveLength(1);
+      expect(user.rows[0]?.public_id).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+      );
+
+      const migrationCount = await scoped.query<{ count: string }>(
+        'SELECT COUNT(*)::text AS count FROM schema_migrations',
+      );
+      expect(migrationCount.rows[0]?.count).toBe('4');
+    } finally {
+      await scoped?.close();
+      await admin.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+      await admin.close();
+    }
+  });
+
 });
