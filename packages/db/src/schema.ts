@@ -41,6 +41,10 @@ export const artists = pgTable('artists', {
   id: serial('id').primaryKey(),
   name: text('name').notNull().unique(),
   artworkPath: text('artwork_path'),
+  artworkSource: text('artwork_source'),
+  artworkSourceUrl: text('artwork_source_url'),
+  artworkVerified: boolean('artwork_verified').notNull().default(false),
+  musicbrainzId: text('musicbrainz_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -54,10 +58,6 @@ export const albums = pgTable(
     title: text('title').notNull(),
     year: integer('year'),
     artworkPath: text('artwork_path'),
-    artworkSource: text('artwork_source'),
-    artworkSourceUrl: text('artwork_source_url'),
-    artworkVerified: boolean('artwork_verified').notNull().default(false),
-    musicbrainzId: text('musicbrainz_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [uniqueIndex('albums_artist_title_uidx').on(table.artistId, table.title)],
@@ -177,7 +177,6 @@ export const playlistShares = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     permission: text('permission').notNull().default('view'),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     sharedAt: timestamp('shared_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [uniqueIndex('playlist_shares_uidx').on(table.playlistId, table.userId)],
