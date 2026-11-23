@@ -48,8 +48,8 @@ ALTER TABLE song_verified_sources ADD COLUMN IF NOT EXISTS verified BOOLEAN NOT 
 ALTER TABLE song_verified_sources ADD COLUMN IF NOT EXISTS processed_at TIMESTAMPTZ;
 
 CREATE INDEX IF NOT EXISTS artists_musicbrainz_idx ON artists(musicbrainz_id);
-CREATE INDEX IF NOT EXISTS playlists_owner_updated_idx ON playlists(user_id, updated_at DESC);
-CREATE INDEX IF NOT EXISTS playlists_public_updated_idx ON playlists(is_public, updated_at DESC) WHERE is_public = TRUE;
-CREATE INDEX IF NOT EXISTS download_jobs_user_created_idx ON download_jobs(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS playlists_owner_updated_idx ON playlists(user_id, updated_at);
+CREATE INDEX IF NOT EXISTS playlists_public_updated_idx ON playlists(is_public, updated_at);
+CREATE INDEX IF NOT EXISTS download_jobs_user_created_idx ON download_jobs(user_id, created_at);
 CREATE INDEX IF NOT EXISTS download_track_jobs_status_idx ON download_track_jobs(status, updated_at);
 CREATE INDEX IF NOT EXISTS queue_items_session_status_pos_idx ON queue_items(session_id, status, position);
