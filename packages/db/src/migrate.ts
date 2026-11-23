@@ -1,12 +1,12 @@
 import { assertPreviewModeSafety, loadConfig } from '@yimsta/config';
-import { createPgDbHandle, runInitialSqlMigration } from './pg-client.js';
+import { createPgDbHandle, runMigrations } from './pg-client.js';
 
 async function main(): Promise<void> {
   const config = loadConfig();
   assertPreviewModeSafety(config);
   const handle = createPgDbHandle(config.databaseUrl);
   try {
-    await runInitialSqlMigration(handle.pool);
+    await runMigrations(handle.pool);
     console.log('Yimsta PostgreSQL migrations applied cleanly.');
   } finally {
     await handle.close();
