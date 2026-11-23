@@ -188,6 +188,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         'chk_download_jobs_total_tracks',
         'chk_download_jobs_completed_tracks',
         'chk_download_jobs_failed_tracks',
+        'chk_download_track_jobs_queue_item_requires_session',
         'chk_download_track_jobs_status',
         'chk_download_track_jobs_duration',
         'chk_download_track_jobs_track_number',
@@ -577,6 +578,161 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         `SELECT version FROM schema_migrations WHERE version = '0004_database_finalisation_and_indexes.sql'`,
       );
       expect(applied.rows).toHaveLength(0);
+    });
+  });
+
+  it('enforces download_track_jobs nullable session_id / queue_item_id ownership parity against MATCH SIMPLE bypass', async () => {
+    await withIsolatedSchema(async (scoped) => {
+      await runMigrations(scoped.pool);
+      const { userId, libraryId, songId } = await seedMinimalCatalog(scoped, 'dtj-null-guard');
+      await seedRoomSession(scoped, userId, 'room-dtj-1', 'DTJ1');
+      await seedRoomSession(scoped, userId, 'room-dtj-2', 'DTJ2');
+
+      const qiRoom1Res = await scoped.query<{ id: number }>(
+        `INSERT INTO queue_items (session_id, song_id, song_title, artist_name, position, status)
+         VALUES ('room-dtj-1', $1, 'Room 1 Track', 'Artist', 0, 'queued')
+         RETURNING id`,
+        [songId],
+      );
+      const qiRoom1Id = qiRoom1Res.rows[0]!.id;
+
+      const qiRoom2Res = await scoped.query<{ id: number }>(
+        `INSERT INTO queue_items (session_id, song_id, song_title, artist_name, position, status)
+         VALUES ('room-dtj-2', $1, 'Room 2 Track', 'Artist', 0, 'queued')
+         RETURNING id`,
+        [songId],
+      );
+      const qiRoom2Id = qiRoom2Res.rows[0]!.id;
+
+      await scoped.query(
+        `INSERT INTO download_jobs (id, user_id, library_id, source_url_or_query, status, total_tracks)
+         VALUES ('dj-null-guard', $1, $2, 'https://example.com/playlist', 'queued', 2)`,
+        [userId, libraryId],
+      );
+
+      // 1. NULL session_id + NULL queue_item_id is allowed (standalone download)
+      await scoped.query(
+        `INSERT INTO download_track_jobs (id, download_job_id, title, artist, status, session_id, queue_item_id)
+         VALUES ('dtj-standalone', 'dj-null-guard', 'Standalone', 'Artist', 'queued', NULL, NULL)`,
+      );
+
+      // 2. NULL session_id + non-NULL queue_item_id (referencing a valid queue item) is rejected by CHECK
+      await expect(
+        scoped.query(
+          `INSERT INTO download_track_jobs (id, download_job_id, title, artist, status, session_id, queue_item_id)
+           VALUES ('dtj-bypass-insert', 'dj-null-guard', 'Bypass Insert', 'Artist', 'queued', NULL, $1)`,
+          [qiRoom1Id],
+        ),
+      ).rejects.toMatchObject({
+        code: '23514',
+        constraint: 'chk_download_track_jobs_queue_item_requires_session',
+      });
+
+      // 3. Valid session_id + queue_item_id belonging to that same session is allowed
+      await scoped.query(
+        `INSERT INTO download_track_jobs (id, download_job_id, title, artist, status, session_id, queue_item_id)
+         VALUES ('dtj-same-room', 'dj-null-guard', 'Same Room', 'Artist', 'queued', 'room-dtj-1', $1)`,
+        [qiRoom1Id],
+      );
+
+      // Updating session_id to NULL while keeping queue_item_id non-NULL is also rejected by CHECK
+      await expect(
+        scoped.query(`UPDATE download_track_jobs SET session_id = NULL WHERE id = 'dtj-same-room'`),
+      ).rejects.toMatchObject({
+        code: '23514',
+        constraint: 'chk_download_track_jobs_queue_item_requires_session',
+      });
+
+      // 4. Valid session_id + queue_item_id belonging to another session is rejected by composite FK
+      await expect(
+        scoped.query(
+          `INSERT INTO download_track_jobs (id, download_job_id, title, artist, status, session_id, queue_item_id)
+           VALUES ('dtj-cross-room', 'dj-null-guard', 'Cross Room', 'Artist', 'queued', 'room-dtj-1', $1)`,
+          [qiRoom2Id],
+        ),
+      ).rejects.toMatchObject({
+        code: '23503',
+        constraint: 'fk_download_track_jobs_room_queue_item',
+      });
+    });
+  });
+
+  it('upgrades a database that already applied 0000-0005 without the CHECK, preserves rows, enforces constraint, and rejects wrong definitions', async () => {
+    await withIsolatedSchema(async (scoped) => {
+      await runMigrations(scoped.pool);
+
+      const { userId, libraryId, songId } = await seedMinimalCatalog(scoped, 'prepatch-0005');
+      await seedRoomSession(scoped, userId, 'room-up5', 'UP55');
+
+      const qiRes = await scoped.query<{ id: number }>(
+        `INSERT INTO queue_items (session_id, song_id, song_title, artist_name, position, status)
+         VALUES ('room-up5', $1, 'Queued Song', 'Artist', 0, 'queued')
+         RETURNING id`,
+        [songId],
+      );
+      const qiId = qiRes.rows[0]!.id;
+
+      await scoped.query(
+        `INSERT INTO download_jobs (id, user_id, library_id, source_url_or_query, status, total_tracks)
+         VALUES ('dj-up5', $1, $2, 'https://example.com/up5', 'queued', 3)`,
+        [userId, libraryId],
+      );
+
+      // Simulate pre-patch 0005 database state before chk_download_track_jobs_queue_item_requires_session existed
+      await scoped.query(
+        `ALTER TABLE download_track_jobs DROP CONSTRAINT chk_download_track_jobs_queue_item_requires_session`,
+      );
+      await scoped.query(
+        `INSERT INTO download_track_jobs (id, download_job_id, title, artist, status, session_id, queue_item_id)
+         VALUES ('dtj-up5-standalone', 'dj-up5', 'Solo', 'Artist', 'queued', NULL, NULL),
+                ('dtj-up5-valid', 'dj-up5', 'Room Track', 'Artist', 'queued', 'room-up5', $1),
+                ('dtj-up5-legacy-null-sess', 'dj-up5', 'Legacy Orphan', 'Artist', 'queued', NULL, $1)`,
+        [qiId],
+      );
+
+      const m5 = await readFile(
+        new URL('../../packages/db/migrations/0005_final_integrity_corrections.sql', import.meta.url),
+        'utf8',
+      );
+      // Applying updated 0005 repairs legacy row without deleting it and installs the CHECK
+      await scoped.query(m5);
+      // Re-applying updated 0005 is strictly idempotent
+      await scoped.query(m5);
+
+      const rows = await scoped.query<{
+        id: string;
+        session_id: string | null;
+        queue_item_id: number | null;
+      }>(
+        `SELECT id, session_id, queue_item_id FROM download_track_jobs WHERE download_job_id = 'dj-up5' ORDER BY id`,
+      );
+      expect(rows.rows).toEqual([
+        { id: 'dtj-up5-legacy-null-sess', session_id: 'room-up5', queue_item_id: qiId },
+        { id: 'dtj-up5-standalone', session_id: null, queue_item_id: null },
+        { id: 'dtj-up5-valid', session_id: 'room-up5', queue_item_id: qiId },
+      ]);
+
+      await expect(
+        scoped.query(
+          `INSERT INTO download_track_jobs (id, download_job_id, title, artist, status, session_id, queue_item_id)
+           VALUES ('dtj-up5-bad', 'dj-up5', 'Bad', 'Artist', 'queued', NULL, $1)`,
+          [qiId],
+        ),
+      ).rejects.toMatchObject({
+        code: '23514',
+        constraint: 'chk_download_track_jobs_queue_item_requires_session',
+      });
+
+      // Verify migration refuses wrong constraint definition under the same name
+      await scoped.query(
+        `ALTER TABLE download_track_jobs DROP CONSTRAINT chk_download_track_jobs_queue_item_requires_session`,
+      );
+      await scoped.query(
+        `ALTER TABLE download_track_jobs ADD CONSTRAINT chk_download_track_jobs_queue_item_requires_session CHECK (session_id IS NOT NULL OR queue_item_id IS NOT NULL)`,
+      );
+      await expect(scoped.query(m5)).rejects.toThrow(
+        /chk_download_track_jobs_queue_item_requires_session exists with unexpected definition/,
+      );
     });
   });
 });
