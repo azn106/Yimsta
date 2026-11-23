@@ -10,11 +10,13 @@ import {
   uniqueIndex,
   index,
   primaryKey,
+  uuid,
 } from 'drizzle-orm/pg-core';
 
 // Domain 7: Auth & Settings
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
+    publicId: uuid('public_id').notNull().defaultRandom().unique(),
   username: text('username').notNull().unique(),
   passwordHash: text('password_hash').notNull(),
   role: text('role').notNull().default('user'), // 'admin' | 'user'
@@ -49,6 +51,7 @@ export const settings = pgTable('settings', {
 // Domain 4: Media Library & Catalog
 export const libraries = pgTable('libraries', {
   id: serial('id').primaryKey(),
+    publicId: uuid('public_id').notNull().defaultRandom().unique(),
   name: text('name').notNull(),
   path: text('path').notNull().unique(),
   lastScannedAt: timestamp('last_scanned_at', { withTimezone: true }),
@@ -57,6 +60,7 @@ export const libraries = pgTable('libraries', {
 
 export const artists = pgTable('artists', {
   id: serial('id').primaryKey(),
+    publicId: uuid('public_id').notNull().defaultRandom().unique(),
   name: text('name').notNull().unique(),
   artworkPath: text('artwork_path'),
   artworkSource: text('artwork_source'),
@@ -70,6 +74,7 @@ export const albums = pgTable(
   'albums',
   {
     id: serial('id').primaryKey(),
+    publicId: uuid('public_id').notNull().defaultRandom().unique(),
     artistId: integer('artist_id')
       .notNull()
       .references(() => artists.id, { onDelete: 'cascade' }),
@@ -85,6 +90,7 @@ export const songs = pgTable(
   'songs',
   {
     id: serial('id').primaryKey(),
+    publicId: uuid('public_id').notNull().defaultRandom().unique(),
     libraryId: integer('library_id')
       .notNull()
       .references(() => libraries.id, { onDelete: 'cascade' }),
@@ -155,6 +161,7 @@ export const lyrics = pgTable(
 
 export const playlists = pgTable('playlists', {
   id: serial('id').primaryKey(),
+    publicId: uuid('public_id').notNull().defaultRandom().unique(),
   userId: integer('user_id')
     .notNull()
     .references(() => users.id, { onDelete: 'cascade' }),
@@ -290,6 +297,7 @@ export const queueItems = pgTable(
   'queue_items',
   {
     id: serial('id').primaryKey(),
+    publicId: uuid('public_id').notNull().defaultRandom().unique(),
     sessionId: text('session_id')
       .notNull()
       .references(() => sessions.id, { onDelete: 'cascade' }),
