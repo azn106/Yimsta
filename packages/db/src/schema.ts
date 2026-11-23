@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   pgTable,
   serial,
@@ -11,12 +12,13 @@ import {
   index,
   primaryKey,
   uuid,
+  check,
 } from 'drizzle-orm/pg-core';
 
 // Domain 7: Auth & Settings
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
-    publicId: uuid('public_id').notNull().defaultRandom().unique(),
+  publicId: uuid('public_id').notNull().defaultRandom().unique(),
   username: text('username').notNull().unique(),
   passwordHash: text('password_hash').notNull(),
   role: text('role').notNull().default('user'), // 'admin' | 'user'
@@ -207,7 +209,10 @@ export const playlistShares = pgTable(
     permission: text('permission').notNull().default('view'),
     sharedAt: timestamp('shared_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [uniqueIndex('playlist_shares_uidx').on(table.playlistId, table.userId)],
+  (table) => [
+    uniqueIndex('playlist_shares_uidx').on(table.playlistId, table.userId),
+    check('playlist_shares_permission_check', sql`${table.permission} IN ('view', 'edit')`),
+  ],
 );
 
 export const favorites = pgTable(
