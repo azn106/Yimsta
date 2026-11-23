@@ -138,7 +138,7 @@ export async function runMigrations(pool: Pool): Promise<void> {
     for (const candidate of candidates) {
       try {
         const entries = await fs.readdir(candidate);
-        if (entries.some((entry) => /^\\d{4}_.+\\.sql$/.test(entry))) {
+        if (entries.some((entry) => /^\d{4}_.+\.sql$/.test(entry))) {
           migrationDir = candidate;
           break;
         }
@@ -149,7 +149,7 @@ export async function runMigrations(pool: Pool): Promise<void> {
     }
 
     const files = (await fs.readdir(migrationDir))
-      .filter((entry) => /^\\d{4}_.+\\.sql$/.test(entry))
+      .filter((entry) => /^\d{4}_.+\.sql$/.test(entry))
       .sort();
 
     for (const version of files) {
