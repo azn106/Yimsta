@@ -5,23 +5,82 @@ import { createPgDbHandle, runMigrations } from '../../packages/db/src/pg-client
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 
+async function withIsolatedSchema(
+  fn: (scoped: ReturnType<typeof createPgDbHandle>, schemaName: string) => Promise<void>,
+) {
+  if (!databaseUrl) return;
+  const admin = createPgDbHandle(databaseUrl);
+  const schemaName = `migration_test_${randomUUID().replace(/-/g, '')}`;
+  let scoped: ReturnType<typeof createPgDbHandle> | undefined;
+
+  try {
+    await admin.query(`CREATE SCHEMA "${schemaName}"`);
+    const scopedUrl = new URL(databaseUrl);
+    scopedUrl.searchParams.set('options', `-c search_path=${schemaName}`);
+    scoped = createPgDbHandle(scopedUrl.toString());
+    await fn(scoped, schemaName);
+  } finally {
+    await scoped?.close();
+    await admin.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    await admin.close();
+  }
+}
+
+async function seedMinimalCatalog(scoped: ReturnType<typeof createPgDbHandle>, suffix: string) {
+  const userRes = await scoped.query<{ id: number }>(
+    `INSERT INTO users (username, password_hash, role)
+     VALUES ($1, 'hash', 'user')
+     RETURNING id`,
+    [`user-${suffix}`],
+  );
+  const userId = userRes.rows[0]!.id;
+
+  const libRes = await scoped.query<{ id: number }>(
+    `INSERT INTO libraries (name, path)
+     VALUES ($1, $2)
+     RETURNING id`,
+    [`Lib ${suffix}`, `/tmp/lib-${suffix}`],
+  );
+  const libraryId = libRes.rows[0]!.id;
+
+  const artistRes = await scoped.query<{ id: number }>(
+    `INSERT INTO artists (name)
+     VALUES ($1)
+     RETURNING id`,
+    [`Artist ${suffix}`],
+  );
+  const artistId = artistRes.rows[0]!.id;
+
+  const songRes = await scoped.query<{ id: number }>(
+    `INSERT INTO songs (library_id, artist_id, title, normalized_title)
+     VALUES ($1, $2, $3, $4)
+     RETURNING id`,
+    [libraryId, artistId, `Song ${suffix}`, `song ${suffix}`],
+  );
+  const songId = songRes.rows[0]!.id;
+
+  return { userId, libraryId, artistId, songId };
+}
+
+async function seedRoomSession(
+  scoped: ReturnType<typeof createPgDbHandle>,
+  hostUserId: number,
+  sessionId: string,
+  roomCode: string,
+) {
+  await scoped.query(
+    `INSERT INTO sessions (id, room_code, name, host_user_id, status)
+     VALUES ($1, $2, $3, $4, 'active')`,
+    [sessionId, roomCode, `Room ${roomCode}`, hostUserId],
+  );
+  await scoped.query(`INSERT INTO room_states (session_id) VALUES ($1)`, [sessionId]);
+}
+
 describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('applies the complete schema to an empty isolated schema and is safely repeatable', async () => {
-    if (!databaseUrl) return;
-
-    const admin = createPgDbHandle(databaseUrl);
-    const schemaName = `migration_test_${randomUUID().replace(/-/g, '')}`;
-    let scoped: ReturnType<typeof createPgDbHandle> | undefined;
-
-    try {
-      await admin.query(`CREATE SCHEMA "${schemaName}"`);
-
-      const scopedUrl = new URL(databaseUrl);
-      scopedUrl.searchParams.set('options', `-c search_path=${schemaName}`);
-      scoped = createPgDbHandle(scopedUrl.toString());
-
+  it('applies the complete schema (0000-0005) to an empty isolated schema and is safely repeatable', async () => {
+    await withIsolatedSchema(async (scoped) => {
       await runMigrations(scoped.pool);
 
       const tables = await scoped.query<{ table_name: string }>(
@@ -65,7 +124,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const migrationCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(migrationCount.rows[0]?.count).toBe('4');
+      expect(migrationCount.rows[0]?.count).toBe('6');
 
       const requiredColumns = await scoped.query<{ table_name: string; column_name: string }>(
         `SELECT table_name, column_name
@@ -87,39 +146,125 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       );
       expect(requiredColumns.rows).toHaveLength(11);
 
-      const permissionConstraint = await scoped.query<{ count: string }>(
-        `SELECT COUNT(*)::text AS count
-           FROM pg_constraint
-          WHERE conname = 'playlist_shares_permission_check'`,
+      const pgConstraints = await scoped.query<{ conname: string; contype: string; def: string }>(
+        `SELECT c.conname, c.contype::text AS contype, pg_get_constraintdef(c.oid) AS def
+           FROM pg_constraint c
+          WHERE c.connamespace = current_schema()::regnamespace`,
       );
-      expect(permissionConstraint.rows[0]?.count).toBe('1');
+      const pgConstraintMap = new Map(pgConstraints.rows.map((r) => [r.conname, r]));
+
+      const pgIndexes = await scoped.query<{ indexname: string }>(
+        `SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()`,
+      );
+      const pgIndexSet = new Set(pgIndexes.rows.map((r) => r.indexname));
+
+      const expectedChecks = [
+        'chk_users_role',
+        'chk_songs_variant',
+        'chk_songs_duration',
+        'chk_songs_file_size',
+        'chk_songs_track_number',
+        'chk_songs_disc_number',
+        'chk_songs_active_asset_version',
+        'chk_song_artists_position',
+        'chk_playlist_songs_position',
+        'playlist_shares_permission_check',
+        'chk_sessions_status',
+        'chk_sessions_fence_token',
+        'chk_room_controllers_connection_state',
+        'chk_room_controllers_client_type',
+        'chk_room_states_variant',
+        'chk_room_states_lyrics_format',
+        'chk_room_states_playback_epoch',
+        'chk_room_states_queue_version',
+        'chk_room_states_seek_epoch',
+        'chk_room_states_position_seconds',
+        'chk_room_states_position_ms',
+        'chk_room_states_duration_seconds',
+        'chk_queue_items_status',
+        'chk_queue_items_download_status',
+        'chk_queue_items_position',
+        'chk_download_jobs_status',
+        'chk_download_jobs_total_tracks',
+        'chk_download_jobs_completed_tracks',
+        'chk_download_jobs_failed_tracks',
+        'chk_download_track_jobs_status',
+        'chk_download_track_jobs_duration',
+        'chk_download_track_jobs_track_number',
+        'chk_download_track_jobs_disc_number',
+        'chk_download_track_jobs_progress',
+        'chk_download_track_jobs_retry_count',
+        'chk_download_track_jobs_position',
+        'chk_download_track_jobs_aggregate_version',
+        'chk_replacement_jobs_status',
+        'chk_replacement_jobs_type',
+        'chk_replacement_jobs_progress',
+        'chk_media_assets_variant',
+        'chk_media_assets_state',
+        'chk_media_assets_version',
+        'chk_media_assets_bytes',
+        'chk_media_activation_journals_variant',
+        'chk_media_activation_journals_status',
+        'chk_media_activation_journals_prev_version',
+        'chk_media_activation_journals_prop_version',
+        'chk_outbox_events_status',
+        'chk_outbox_events_aggregate_version',
+        'chk_outbox_events_retry_count',
+        'chk_processed_events_aggregate_version',
+        'chk_consumer_checkpoints_last_version',
+        'chk_dead_letter_events_aggregate_version',
+      ];
+      for (const chk of expectedChecks) {
+        expect(pgConstraintMap.has(chk), `Missing PG CHECK ${chk}`).toBe(true);
+      }
+
+      for (const idx of [
+        'idx_songs_artist_id',
+        'idx_songs_album_id',
+        'idx_song_artists_artist_id',
+        'idx_download_jobs_status',
+        'idx_replacement_jobs_status',
+        'idx_replacement_jobs_song_id',
+        'idx_room_states_current_song',
+        'idx_room_states_current_queue_item',
+        'idx_queue_items_session_controller',
+        'idx_download_track_jobs_session',
+        'idx_download_track_jobs_queue_item',
+        'idx_media_assets_replacement_job',
+        'queue_items_one_playing_per_session_uidx',
+        'media_assets_one_active_per_variant_uidx',
+      ]) {
+        expect(pgIndexSet.has(idx), `Missing PG index ${idx}`).toBe(true);
+      }
+
+      // Verify column-specific ON DELETE SET NULL definitions in live PostgreSQL
+      expect(pgConstraintMap.get('fk_queue_items_room_controller')?.def).toContain(
+        'ON DELETE SET NULL (controller_id)',
+      );
+      expect(pgConstraintMap.get('fk_room_states_current_queue_item')?.def).toContain(
+        'ON DELETE SET NULL (current_queue_item_id)',
+      );
+      expect(pgConstraintMap.get('fk_download_track_jobs_room_queue_item')?.def).toContain(
+        'ON DELETE SET NULL (queue_item_id)',
+      );
+      expect(pgConstraintMap.has('fk_room_states_current_song')).toBe(true);
+      expect(pgConstraintMap.has('fk_queue_items_download_job')).toBe(true);
+      expect(pgConstraintMap.has('fk_download_track_jobs_session')).toBe(true);
+      expect(pgConstraintMap.has('fk_download_track_jobs_queue_item')).toBe(true);
+      expect(pgConstraintMap.has('fk_media_assets_replacement_job')).toBe(true);
+      expect(pgConstraintMap.has('fk_media_activation_journals_replacement_job')).toBe(true);
 
       // A second run must verify checksums and skip all already-applied migrations.
       await runMigrations(scoped.pool);
       const repeatedCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(repeatedCount.rows[0]?.count).toBe('4');
-    } finally {
-      await scoped?.close();
-      await admin.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
-      await admin.close();
-    }
+      expect(repeatedCount.rows[0]?.count).toBe('6');
+    });
   });
+
   it('upgrades an existing untracked initial schema without losing its data', async () => {
-    if (!databaseUrl) return;
-
-    const admin = createPgDbHandle(databaseUrl);
-    const schemaName = `migration_legacy_${randomUUID().replace(/-/g, '')}`;
-    let scoped: ReturnType<typeof createPgDbHandle> | undefined;
-
-    try {
-      await admin.query(`CREATE SCHEMA "${schemaName}"`);
-
-      const scopedUrl = new URL(databaseUrl);
-      scopedUrl.searchParams.set('options', `-c search_path=${schemaName}`);
-      scoped = createPgDbHandle(scopedUrl.toString());
-
+    await withIsolatedSchema(async (scoped) => {
       const initialSql = await readFile(
         new URL('../../packages/db/migrations/0000_initial.sql', import.meta.url),
         'utf8',
@@ -142,12 +287,296 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const migrationCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(migrationCount.rows[0]?.count).toBe('4');
-    } finally {
-      await scoped?.close();
-      await admin.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
-      await admin.close();
-    }
+      expect(migrationCount.rows[0]?.count).toBe('6');
+    });
   });
 
+  it('upgrades legacy whole-tuple fk_queue_items_room_controller to ON DELETE SET NULL (controller_id) and preserves queue rows on controller deletion', async () => {
+    await withIsolatedSchema(async (scoped) => {
+      for (const file of [
+        '0000_initial.sql',
+        '0001_complete_karaoke_schema.sql',
+        '0002_auth_sessions_and_playback_epochs.sql',
+        '0003_additive_public_uuid_identifiers.sql',
+      ]) {
+        const sql = await readFile(
+          new URL(`../../packages/db/migrations/${file}`, import.meta.url),
+          'utf8',
+        );
+        await scoped.query(sql);
+      }
+
+      // Simulate legacy 0004 whole-tuple FK before 0005 upgrade
+      await scoped.query(`
+        ALTER TABLE queue_items
+          ADD CONSTRAINT fk_queue_items_room_controller
+          FOREIGN KEY (session_id, controller_id) REFERENCES room_controllers(session_id, controller_id)
+          ON DELETE SET NULL
+      `);
+
+      const { userId, songId } = await seedMinimalCatalog(scoped, 'upgrade');
+      await seedRoomSession(scoped, userId, 'sess-up-1', 'UPG1');
+      await scoped.query(
+        `INSERT INTO room_controllers (session_id, controller_id, display_name, token_jti)
+         VALUES ('sess-up-1', 'ctrl-up-1', 'Singer 1', 'jti-up-1')`,
+      );
+      await scoped.query(
+        `INSERT INTO queue_items (session_id, song_id, song_title, artist_name, controller_id, position, status)
+         VALUES ('sess-up-1', $1, 'Track 1', 'Artist', 'ctrl-up-1', 0, 'queued')`,
+        [songId],
+      );
+
+      const m5 = await readFile(
+        new URL('../../packages/db/migrations/0005_final_integrity_corrections.sql', import.meta.url),
+        'utf8',
+      );
+      await scoped.query(m5);
+
+      await scoped.query(`DELETE FROM room_controllers WHERE controller_id = 'ctrl-up-1'`);
+      const items = await scoped.query<{ session_id: string; controller_id: string | null }>(
+        `SELECT session_id, controller_id FROM queue_items WHERE session_id = 'sess-up-1'`,
+      );
+      expect(items.rows).toEqual([{ session_id: 'sess-up-1', controller_id: null }]);
+    });
+  });
+
+  it('enforces room ownership on composite FKs, supports NULL guest controllers, and deletes controller safely without failing NOT NULL session_id', async () => {
+    await withIsolatedSchema(async (scoped) => {
+      await runMigrations(scoped.pool);
+      const { userId, songId } = await seedMinimalCatalog(scoped, 'ownership');
+      await seedRoomSession(scoped, userId, 'room-a', 'RMAA');
+      await seedRoomSession(scoped, userId, 'room-b', 'RMBB');
+
+      await scoped.query(
+        `INSERT INTO room_controllers (session_id, controller_id, display_name, token_jti)
+         VALUES ('room-a', 'ctrl-a', 'Alice', 'jti-a'), ('room-b', 'ctrl-b', 'Bob', 'jti-b')`,
+      );
+
+      // Guest queue item (NULL controller_id) must succeed
+      const guestItem = await scoped.query<{ id: number }>(
+        `INSERT INTO queue_items (session_id, song_id, song_title, artist_name, controller_id, position)
+         VALUES ('room-a', $1, 'Guest Song', 'Artist', NULL, 0)
+         RETURNING id`,
+        [songId],
+      );
+      expect(guestItem.rows).toHaveLength(1);
+
+      // Controller queue item in matching room succeeds
+      const ctrlItem = await scoped.query<{ id: number }>(
+        `INSERT INTO queue_items (session_id, song_id, song_title, artist_name, controller_id, position)
+         VALUES ('room-a', $1, 'Alice Song', 'Artist', 'ctrl-a', 1)
+         RETURNING id`,
+        [songId],
+      );
+      const ctrlItemId = ctrlItem.rows[0]!.id;
+
+      // Cross-room controller reference must be rejected by PostgreSQL (23503)
+      await expect(
+        scoped.query(
+          `INSERT INTO queue_items (session_id, song_id, song_title, artist_name, controller_id, position)
+           VALUES ('room-a', $1, 'Cross Room', 'Artist', 'ctrl-b', 2)`,
+          [songId],
+        ),
+      ).rejects.toMatchObject({ code: '23503' });
+
+      // Deleting controller sets ONLY controller_id = NULL while keeping session_id intact
+      await scoped.query(`DELETE FROM room_controllers WHERE session_id = 'room-a' AND controller_id = 'ctrl-a'`);
+      const preserved = await scoped.query<{ session_id: string; controller_id: string | null }>(
+        `SELECT session_id, controller_id FROM queue_items WHERE id = $1`,
+        [ctrlItemId],
+      );
+      expect(preserved.rows).toEqual([{ session_id: 'room-a', controller_id: null }]);
+
+      // room_states.current_queue_item_id rejects queue item from another room
+      await expect(
+        scoped.query(
+          `UPDATE room_states SET current_queue_item_id = $1 WHERE session_id = 'room-b'`,
+          [ctrlItemId],
+        ),
+      ).rejects.toMatchObject({ code: '23503' });
+
+      // room_states.current_queue_item_id accepts queue item from the SAME room and nulls only current_queue_item_id on delete
+      await scoped.query(
+        `UPDATE room_states SET current_queue_item_id = $1 WHERE session_id = 'room-a'`,
+        [ctrlItemId],
+      );
+
+      // download_track_jobs rejects cross-room queue_item_id and preserves session_id when queue item is deleted
+      await scoped.query(
+        `INSERT INTO download_jobs (id, source_url_or_query) VALUES ('dj-1', 'https://example.com')`,
+      );
+      await expect(
+        scoped.query(
+          `INSERT INTO download_track_jobs (id, download_job_id, title, artist, session_id, queue_item_id)
+           VALUES ('dtj-bad', 'dj-1', 'T', 'A', 'room-b', $1)`,
+          [ctrlItemId],
+        ),
+      ).rejects.toMatchObject({ code: '23503' });
+
+      await scoped.query(
+        `INSERT INTO download_track_jobs (id, download_job_id, title, artist, session_id, queue_item_id)
+         VALUES ('dtj-good', 'dj-1', 'T', 'A', 'room-a', $1)`,
+        [ctrlItemId],
+      );
+
+      await scoped.query(`DELETE FROM queue_items WHERE id = $1`, [ctrlItemId]);
+      const rsRow = await scoped.query<{ session_id: string; current_queue_item_id: number | null }>(
+        `SELECT session_id, current_queue_item_id FROM room_states WHERE session_id = 'room-a'`,
+      );
+      expect(rsRow.rows).toEqual([{ session_id: 'room-a', current_queue_item_id: null }]);
+
+      const dtjRow = await scoped.query<{ session_id: string | null; queue_item_id: number | null }>(
+        `SELECT session_id, queue_item_id FROM download_track_jobs WHERE id = 'dtj-good'`,
+      );
+      expect(dtjRow.rows).toEqual([{ session_id: 'room-a', queue_item_id: null }]);
+    });
+  });
+
+  it('enforces all status/type CHECK constraints, numeric bounds, partial unique indexes, and negative lyric offsets', async () => {
+    await withIsolatedSchema(async (scoped) => {
+      await runMigrations(scoped.pool);
+      const { userId, songId } = await seedMinimalCatalog(scoped, 'checks');
+      await seedRoomSession(scoped, userId, 'room-chk', 'CHCK');
+
+      // Negative lyric offsets must remain valid
+      await scoped.query(
+        `UPDATE songs SET lyric_offset_ms = -750, lrc_offset_ms = -500, elrc_offset_ms = -250 WHERE id = $1`,
+        [songId],
+      );
+      await scoped.query(
+        `UPDATE room_states SET lrc_offset_ms = -300, elrc_offset_ms = -120 WHERE session_id = 'room-chk'`,
+      );
+
+      // Invalid status/type values must be rejected with check_violation (23514)
+      await expect(
+        scoped.query(
+          `INSERT INTO room_controllers (session_id, controller_id, display_name, token_jti, connection_state)
+           VALUES ('room-chk', 'c1', 'Bad State', 'j1', 'away')`,
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
+
+      await expect(
+        scoped.query(
+          `INSERT INTO room_controllers (session_id, controller_id, display_name, token_jti, client_type)
+           VALUES ('room-chk', 'c2', 'Bad Type', 'j2', 'admin_tablet')`,
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
+
+      await expect(
+        scoped.query(`UPDATE room_states SET variant = 'karaoke' WHERE session_id = 'room-chk'`),
+      ).rejects.toMatchObject({ code: '23514' });
+
+      await expect(
+        scoped.query(`UPDATE room_states SET lyrics_format = 'srt' WHERE session_id = 'room-chk'`),
+      ).rejects.toMatchObject({ code: '23514' });
+
+      await expect(
+        scoped.query(
+          `INSERT INTO queue_items (session_id, song_title, artist_name, download_status)
+           VALUES ('room-chk', 'S', 'A', 'unknown')`,
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
+
+      await expect(
+        scoped.query(
+          `INSERT INTO download_jobs (id, source_url_or_query, status) VALUES ('dj-bad', 'q', 'bogus')`,
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
+
+      await expect(
+        scoped.query(
+          `INSERT INTO replacement_jobs (id, song_id, status) VALUES ('rj-bad', $1, 'bogus')`,
+          [songId],
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
+
+      await expect(
+        scoped.query(
+          `INSERT INTO replacement_jobs (id, song_id, type) VALUES ('rj-bad-type', $1, 'bogus')`,
+          [songId],
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
+
+      await expect(
+        scoped.query(
+          `INSERT INTO media_activation_journals (id, song_id, variant, proposed_asset_id, proposed_version, status)
+           VALUES ('maj-bad', $1, 'original', 'a1', 1, 'bogus')`,
+          [songId],
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
+
+      // Invalid numeric bounds rejected
+      await expect(
+        scoped.query(`UPDATE songs SET duration = -1 WHERE id = $1`, [songId]),
+      ).rejects.toMatchObject({ code: '23514' });
+      await expect(
+        scoped.query(`UPDATE songs SET track_number = 0 WHERE id = $1`, [songId]),
+      ).rejects.toMatchObject({ code: '23514' });
+      await expect(
+        scoped.query(`UPDATE room_states SET playback_epoch = -1 WHERE session_id = 'room-chk'`),
+      ).rejects.toMatchObject({ code: '23514' });
+
+      // Partial unique index: max 1 playing queue item per session
+      await scoped.query(
+        `INSERT INTO queue_items (session_id, song_id, song_title, artist_name, position, status)
+         VALUES ('room-chk', $1, 'Play 1', 'Artist', 0, 'playing')`,
+        [songId],
+      );
+      await expect(
+        scoped.query(
+          `INSERT INTO queue_items (session_id, song_id, song_title, artist_name, position, status)
+           VALUES ('room-chk', $1, 'Play 2', 'Artist', 1, 'playing')`,
+          [songId],
+        ),
+      ).rejects.toMatchObject({ code: '23505' });
+
+      // Partial unique index: max 1 active media asset per (song_id, variant)
+      await scoped.query(
+        `INSERT INTO media_assets (id, song_id, variant, version, relative_path, sha256, byte_size, state)
+         VALUES ('ma-1', $1, 'instrumental', 1, 'a.mp3', 'abc', 100, 'active'),
+                ('ma-2', $1, 'instrumental', 2, 'b.mp3', 'def', 200, 'staged')`,
+        [songId],
+      );
+      await expect(
+        scoped.query(
+          `INSERT INTO media_assets (id, song_id, variant, version, relative_path, sha256, byte_size, state)
+           VALUES ('ma-3', $1, 'instrumental', 3, 'c.mp3', 'ghi', 300, 'active')`,
+          [songId],
+        ),
+      ).rejects.toMatchObject({ code: '23505' });
+    });
+  });
+
+  it('rolls back cleanly if an existing constraint collides with an unexpected definition', async () => {
+    await withIsolatedSchema(async (scoped) => {
+      for (const file of [
+        '0000_initial.sql',
+        '0001_complete_karaoke_schema.sql',
+        '0002_auth_sessions_and_playback_epochs.sql',
+        '0003_additive_public_uuid_identifiers.sql',
+      ]) {
+        const sql = await readFile(
+          new URL(`../../packages/db/migrations/${file}`, import.meta.url),
+          'utf8',
+        );
+        await scoped.query(sql);
+      }
+
+      // Create conflicting fk_queue_items_download_job pointing to wrong action (CASCADE instead of SET NULL)
+      await scoped.query(`
+        ALTER TABLE queue_items
+          ADD CONSTRAINT fk_queue_items_download_job
+          FOREIGN KEY (download_job_id) REFERENCES download_jobs(id) ON DELETE CASCADE
+      `);
+
+      await expect(runMigrations(scoped.pool)).rejects.toThrow(
+        /fk_queue_items_download_job exists with unexpected definition/,
+      );
+
+      const applied = await scoped.query<{ version: string }>(
+        `SELECT version FROM schema_migrations WHERE version = '0004_database_finalisation_and_indexes.sql'`,
+      );
+      expect(applied.rows).toHaveLength(0);
+    });
+  });
 });

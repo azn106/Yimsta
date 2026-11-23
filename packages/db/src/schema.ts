@@ -9,22 +9,28 @@ import {
   bigint,
   jsonb,
   uniqueIndex,
+  unique,
   index,
   primaryKey,
   uuid,
   check,
+  foreignKey,
 } from 'drizzle-orm/pg-core';
 
 // Domain 7: Auth & Settings
-export const users = pgTable('users', {
-  id: serial('id').primaryKey(),
-  publicId: uuid('public_id').notNull().defaultRandom().unique(),
-  username: text('username').notNull().unique(),
-  passwordHash: text('password_hash').notNull(),
-  role: text('role').notNull().default('user'), // 'admin' | 'user'
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const users = pgTable(
+  'users',
+  {
+    id: serial('id').primaryKey(),
+    publicId: uuid('public_id').notNull().defaultRandom().unique(),
+    username: text('username').notNull().unique(),
+    passwordHash: text('password_hash').notNull(),
+    role: text('role').notNull().default('user'), // 'admin' | 'user'
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [check('chk_users_role', sql`${table.role} IN ('user', 'admin')`)],
+);
 
 export const userSessions = pgTable(
   'user_sessions',
@@ -53,24 +59,28 @@ export const settings = pgTable('settings', {
 // Domain 4: Media Library & Catalog
 export const libraries = pgTable('libraries', {
   id: serial('id').primaryKey(),
-    publicId: uuid('public_id').notNull().defaultRandom().unique(),
+  publicId: uuid('public_id').notNull().defaultRandom().unique(),
   name: text('name').notNull(),
   path: text('path').notNull().unique(),
   lastScannedAt: timestamp('last_scanned_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const artists = pgTable('artists', {
-  id: serial('id').primaryKey(),
+export const artists = pgTable(
+  'artists',
+  {
+    id: serial('id').primaryKey(),
     publicId: uuid('public_id').notNull().defaultRandom().unique(),
-  name: text('name').notNull().unique(),
-  artworkPath: text('artwork_path'),
-  artworkSource: text('artwork_source'),
-  artworkSourceUrl: text('artwork_source_url'),
-  artworkVerified: boolean('artwork_verified').notNull().default(false),
-  musicbrainzId: text('musicbrainz_id'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-}, (table) => [index('artists_musicbrainz_idx').on(table.musicbrainzId)]);
+    name: text('name').notNull().unique(),
+    artworkPath: text('artwork_path'),
+    artworkSource: text('artwork_source'),
+    artworkSourceUrl: text('artwork_source_url'),
+    artworkVerified: boolean('artwork_verified').notNull().default(false),
+    musicbrainzId: text('musicbrainz_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('artists_musicbrainz_idx').on(table.musicbrainzId)],
+);
 
 export const albums = pgTable(
   'albums',
@@ -117,6 +127,7 @@ export const songs = pgTable(
     fileSize: bigint('file_size', { mode: 'number' }).notNull().default(0),
     format: text('format').notNull().default('mp3'),
     artworkPath: text('artwork_path'),
+    // Lyric offsets intentionally allow negative numbers for lead-in sync adjustments.
     lyricOffsetMs: integer('lyric_offset_ms').notNull().default(0),
     lrcOffsetMs: integer('lrc_offset_ms').notNull().default(0),
     elrcOffsetMs: integer('elrc_offset_ms').notNull().default(0),
@@ -127,6 +138,14 @@ export const songs = pgTable(
   (table) => [
     index('songs_library_idx').on(table.libraryId),
     index('songs_norm_title_idx').on(table.normalizedTitle),
+    index('idx_songs_artist_id').on(table.artistId),
+    index('idx_songs_album_id').on(table.albumId),
+    check('chk_songs_variant', sql`${table.variant} IN ('original', 'instrumental', 'vocal')`),
+    check('chk_songs_duration', sql`${table.duration} >= 0`),
+    check('chk_songs_file_size', sql`${table.fileSize} >= 0`),
+    check('chk_songs_track_number', sql`${table.trackNumber} IS NULL OR ${table.trackNumber} > 0`),
+    check('chk_songs_disc_number', sql`${table.discNumber} IS NULL OR ${table.discNumber} > 0`),
+    check('chk_songs_active_asset_version', sql`${table.activeAssetVersion} >= 1`),
   ],
 );
 
@@ -142,43 +161,48 @@ export const songArtists = pgTable(
       .references(() => artists.id, { onDelete: 'cascade' }),
     position: integer('position').notNull().default(0),
   },
-  (table) => [uniqueIndex('song_artists_song_artist_uidx').on(table.songId, table.artistId)],
+  (table) => [
+    uniqueIndex('song_artists_song_artist_uidx').on(table.songId, table.artistId),
+    index('idx_song_artists_artist_id').on(table.artistId),
+    check('chk_song_artists_position', sql`${table.position} >= 0`),
+  ],
 );
 
 // Domain 5: Lyrics
-export const lyrics = pgTable(
-  'lyrics',
+export const lyrics = pgTable('lyrics', {
+  id: serial('id').primaryKey(),
+  songId: integer('song_id')
+    .notNull()
+    .unique()
+    .references(() => songs.id, { onDelete: 'cascade' }),
+  lrcPath: text('lrc_path').notNull().default(''),
+  elrcPath: text('elrc_path'),
+  source: text('source'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const playlists = pgTable(
+  'playlists',
   {
     id: serial('id').primaryKey(),
-    songId: integer('song_id')
+    publicId: uuid('public_id').notNull().defaultRandom().unique(),
+    userId: integer('user_id')
       .notNull()
-      .unique()
-      .references(() => songs.id, { onDelete: 'cascade' }),
-    lrcPath: text('lrc_path').notNull().default(''),
-    elrcPath: text('elrc_path'),
-    source: text('source'),
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    description: text('description'),
+    isPublic: boolean('is_public').notNull().default(false),
+    coverPath: text('cover_path'),
+    sourceType: text('source_type'),
+    sourceId: text('source_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
+  (table) => [
+    index('playlists_owner_updated_idx').on(table.userId, table.updatedAt),
+    index('playlists_public_updated_idx').on(table.isPublic, table.updatedAt),
+  ],
 );
-
-export const playlists = pgTable('playlists', {
-  id: serial('id').primaryKey(),
-    publicId: uuid('public_id').notNull().defaultRandom().unique(),
-  userId: integer('user_id')
-    .notNull()
-    .references(() => users.id, { onDelete: 'cascade' }),
-  name: text('name').notNull(),
-  description: text('description'),
-  isPublic: boolean('is_public').notNull().default(false),
-  coverPath: text('cover_path'),
-  sourceType: text('source_type'),
-  sourceId: text('source_id'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-}, (table) => [
-  index('playlists_owner_updated_idx').on(table.userId, table.updatedAt),
-  index('playlists_public_updated_idx').on(table.isPublic, table.updatedAt),
-]);
 
 export const playlistSongs = pgTable(
   'playlist_songs',
@@ -193,7 +217,10 @@ export const playlistSongs = pgTable(
     position: integer('position').notNull().default(0),
     addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [uniqueIndex('playlist_songs_uidx').on(table.playlistId, table.songId)],
+  (table) => [
+    uniqueIndex('playlist_songs_uidx').on(table.playlistId, table.songId),
+    check('chk_playlist_songs_position', sql`${table.position} >= 0`),
+  ],
 );
 
 export const playlistShares = pgTable(
@@ -249,7 +276,11 @@ export const sessions = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     closedAt: timestamp('closed_at', { withTimezone: true }),
   },
-  (table) => [index('sessions_status_heartbeat_idx').on(table.status, table.lastHostHeartbeatAt)],
+  (table) => [
+    index('sessions_status_heartbeat_idx').on(table.status, table.lastHostHeartbeatAt),
+    check('chk_sessions_status', sql`${table.status} IN ('active', 'closed')`),
+    check('chk_sessions_fence_token', sql`${table.fenceToken} >= 1`),
+  ],
 );
 
 export const roomControllers = pgTable(
@@ -274,30 +305,54 @@ export const roomControllers = pgTable(
   (table) => [
     uniqueIndex('room_controllers_session_ctrl_uidx').on(table.sessionId, table.controllerId),
     index('room_controllers_user_idx').on(table.userId),
+    check(
+      'chk_room_controllers_connection_state',
+      sql`${table.connectionState} IN ('connected', 'disconnected')`,
+    ),
+    check('chk_room_controllers_client_type', sql`${table.clientType} IN ('singer', 'display')`),
   ],
 );
 
-export const roomStates = pgTable('room_states', {
-  sessionId: text('session_id')
-    .primaryKey()
-    .references(() => sessions.id, { onDelete: 'cascade' }),
-  currentQueueItemId: integer('current_queue_item_id'),
-  currentSongId: integer('current_song_id'),
-  playbackEpoch: bigint('playback_epoch', { mode: 'number' }).notNull().default(0),
-  queueVersion: bigint('queue_version', { mode: 'number' }).notNull().default(0),
-  seekEpoch: bigint('seek_epoch', { mode: 'number' }).notNull().default(0),
-  currentSongStartedAt: timestamp('current_song_started_at', { withTimezone: true }),
-  playing: boolean('playing').notNull().default(false),
-  positionSeconds: integer('position_seconds').notNull().default(0),
-  positionMs: integer('position_ms').notNull().default(0),
-  durationSeconds: integer('duration_seconds').notNull().default(0),
-  variant: text('variant').notNull().default('instrumental'),
-  lyricsFormat: text('lyrics_format').notNull().default('elrc'),
-  lrcOffsetMs: integer('lrc_offset_ms').notNull().default(0),
-  elrcOffsetMs: integer('elrc_offset_ms').notNull().default(0),
-  lyricsSettings: jsonb('lyrics_settings'),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+// Domain 6 (parent job table declared before queueItems for clean FK declaration)
+export const downloadJobs = pgTable(
+  'download_jobs',
+  {
+    id: text('id').primaryKey(),
+    userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+    libraryId: integer('library_id').references(() => libraries.id, { onDelete: 'set null' }),
+    sourceUrlOrQuery: text('source_url_or_query').notNull(),
+    playlistName: text('playlist_name'),
+    playlistId: integer('playlist_id').references(() => playlists.id, { onDelete: 'set null' }),
+    type: text('type').notNull().default('playlist'),
+    libraryPath: text('library_path'),
+    format: text('format').notNull().default('mp3'),
+    quality: text('quality').notNull().default('320k'),
+    embedMetadata: boolean('embed_metadata').notNull().default(true),
+    embedArtwork: boolean('embed_artwork').notNull().default(true),
+    downloadLyrics: boolean('download_lyrics').notNull().default(true),
+    lyricsProviders: text('lyrics_providers'),
+    folderStructure: text('folder_structure').notNull().default('artist/album'),
+    playlistFolder: boolean('playlist_folder').notNull().default(false),
+    status: text('status').notNull().default('queued'), // 'queued'|'downloading'|'processing'|'ready'|'failed'|'cancelled'
+    totalTracks: integer('total_tracks').notNull().default(1),
+    completedTracks: integer('completed_tracks').notNull().default(0),
+    failedTracks: integer('failed_tracks').notNull().default(0),
+    error: text('error'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('download_jobs_user_created_idx').on(table.userId, table.createdAt),
+    index('idx_download_jobs_status').on(table.status),
+    check(
+      'chk_download_jobs_status',
+      sql`${table.status} IN ('queued', 'downloading', 'processing', 'ready', 'failed', 'cancelled')`,
+    ),
+    check('chk_download_jobs_total_tracks', sql`${table.totalTracks} >= 0`),
+    check('chk_download_jobs_completed_tracks', sql`${table.completedTracks} >= 0`),
+    check('chk_download_jobs_failed_tracks', sql`${table.failedTracks} >= 0`),
+  ],
+);
 
 export const queueItems = pgTable(
   'queue_items',
@@ -308,7 +363,7 @@ export const queueItems = pgTable(
       .notNull()
       .references(() => sessions.id, { onDelete: 'cascade' }),
     songId: integer('song_id').references(() => songs.id, { onDelete: 'set null' }),
-    downloadJobId: text('download_job_id'),
+    downloadJobId: text('download_job_id').references(() => downloadJobs.id, { onDelete: 'set null' }),
     downloadStatus: text('download_status'), // 'queued'|'downloading'|'processing'|'ready'|'failed'|null
     songTitle: text('song_title').notNull(),
     artistName: text('artist_name').notNull(),
@@ -327,35 +382,74 @@ export const queueItems = pgTable(
     index('queue_items_session_pos_idx').on(table.sessionId, table.position),
     index('queue_items_download_job_idx').on(table.downloadJobId),
     index('queue_items_session_status_pos_idx').on(table.sessionId, table.status, table.position),
+    index('idx_queue_items_session_controller').on(table.sessionId, table.controllerId),
+    unique('queue_items_session_id_id_uidx').on(table.sessionId, table.id),
+    uniqueIndex('queue_items_one_playing_per_session_uidx')
+      .on(table.sessionId)
+      .where(sql`${table.status} = 'playing'`),
+    // SQL migrations (0004 & 0005) enforce PostgreSQL 15+ column-specific
+    // `ON DELETE SET NULL (controller_id)` so `session_id` (NOT NULL) is preserved.
+    foreignKey({
+      name: 'fk_queue_items_room_controller',
+      columns: [table.sessionId, table.controllerId],
+      foreignColumns: [roomControllers.sessionId, roomControllers.controllerId],
+    }).onDelete('set null'),
+    check(
+      'chk_queue_items_status',
+      sql`${table.status} IN ('queued', 'playing', 'played', 'skipped')`,
+    ),
+    check(
+      'chk_queue_items_download_status',
+      sql`${table.downloadStatus} IS NULL OR ${table.downloadStatus} IN ('queued', 'downloading', 'processing', 'ready', 'failed')`,
+    ),
+    check('chk_queue_items_position', sql`${table.position} >= 0`),
   ],
 );
 
-// Domain 6: Download & Stem-Separation Pipeline
-export const downloadJobs = pgTable('download_jobs', {
-  id: text('id').primaryKey(),
-  userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
-  libraryId: integer('library_id').references(() => libraries.id, { onDelete: 'set null' }),
-  sourceUrlOrQuery: text('source_url_or_query').notNull(),
-  playlistName: text('playlist_name'),
-  playlistId: integer('playlist_id').references(() => playlists.id, { onDelete: 'set null' }),
-  type: text('type').notNull().default('playlist'),
-  libraryPath: text('library_path'),
-  format: text('format').notNull().default('mp3'),
-  quality: text('quality').notNull().default('320k'),
-  embedMetadata: boolean('embed_metadata').notNull().default(true),
-  embedArtwork: boolean('embed_artwork').notNull().default(true),
-  downloadLyrics: boolean('download_lyrics').notNull().default(true),
-  lyricsProviders: text('lyrics_providers'),
-  folderStructure: text('folder_structure').notNull().default('artist/album'),
-  playlistFolder: boolean('playlist_folder').notNull().default(false),
-  status: text('status').notNull().default('queued'), // 'queued'|'downloading'|'processing'|'ready'|'failed'|'cancelled'
-  totalTracks: integer('total_tracks').notNull().default(1),
-  completedTracks: integer('completed_tracks').notNull().default(0),
-  failedTracks: integer('failed_tracks').notNull().default(0),
-  error: text('error'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-}, (table) => [index('download_jobs_user_created_idx').on(table.userId, table.createdAt)]);
+export const roomStates = pgTable(
+  'room_states',
+  {
+    sessionId: text('session_id')
+      .primaryKey()
+      .references(() => sessions.id, { onDelete: 'cascade' }),
+    currentQueueItemId: integer('current_queue_item_id'),
+    currentSongId: integer('current_song_id').references(() => songs.id, { onDelete: 'set null' }),
+    playbackEpoch: bigint('playback_epoch', { mode: 'number' }).notNull().default(0),
+    queueVersion: bigint('queue_version', { mode: 'number' }).notNull().default(0),
+    seekEpoch: bigint('seek_epoch', { mode: 'number' }).notNull().default(0),
+    currentSongStartedAt: timestamp('current_song_started_at', { withTimezone: true }),
+    playing: boolean('playing').notNull().default(false),
+    positionSeconds: integer('position_seconds').notNull().default(0),
+    positionMs: integer('position_ms').notNull().default(0),
+    durationSeconds: integer('duration_seconds').notNull().default(0),
+    variant: text('variant').notNull().default('instrumental'),
+    lyricsFormat: text('lyrics_format').notNull().default('elrc'),
+    // Lyric offsets intentionally allow negative numbers for lead-in sync adjustments.
+    lrcOffsetMs: integer('lrc_offset_ms').notNull().default(0),
+    elrcOffsetMs: integer('elrc_offset_ms').notNull().default(0),
+    lyricsSettings: jsonb('lyrics_settings'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('idx_room_states_current_song').on(table.currentSongId),
+    index('idx_room_states_current_queue_item').on(table.currentQueueItemId),
+    // SQL migration 0005 enforces PostgreSQL 15+ column-specific
+    // `ON DELETE SET NULL (current_queue_item_id)` to prevent cross-room queue references.
+    foreignKey({
+      name: 'fk_room_states_current_queue_item',
+      columns: [table.sessionId, table.currentQueueItemId],
+      foreignColumns: [queueItems.sessionId, queueItems.id],
+    }).onDelete('set null'),
+    check('chk_room_states_variant', sql`${table.variant} IN ('original', 'instrumental')`),
+    check('chk_room_states_lyrics_format', sql`${table.lyricsFormat} IN ('lrc', 'elrc')`),
+    check('chk_room_states_playback_epoch', sql`${table.playbackEpoch} >= 0`),
+    check('chk_room_states_queue_version', sql`${table.queueVersion} >= 0`),
+    check('chk_room_states_seek_epoch', sql`${table.seekEpoch} >= 0`),
+    check('chk_room_states_position_seconds', sql`${table.positionSeconds} >= 0`),
+    check('chk_room_states_position_ms', sql`${table.positionMs} >= 0`),
+    check('chk_room_states_duration_seconds', sql`${table.durationSeconds} >= 0`),
+  ],
+);
 
 export const downloadTrackJobs = pgTable(
   'download_track_jobs',
@@ -382,8 +476,8 @@ export const downloadTrackJobs = pgTable(
     metadata: jsonb('metadata'),
     status: text('status').notNull().default('queued'),
     songId: integer('song_id').references(() => songs.id, { onDelete: 'set null' }),
-    sessionId: text('session_id'),
-    queueItemId: integer('queue_item_id'),
+    sessionId: text('session_id').references(() => sessions.id, { onDelete: 'set null' }),
+    queueItemId: integer('queue_item_id').references(() => queueItems.id, { onDelete: 'set null' }),
     error: text('error'),
     aggregateVersion: integer('aggregate_version').notNull().default(0),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -392,27 +486,75 @@ export const downloadTrackJobs = pgTable(
   (table) => [
     index('download_track_jobs_job_idx').on(table.downloadJobId),
     index('download_track_jobs_status_idx').on(table.status, table.updatedAt),
+    index('idx_download_track_jobs_session').on(table.sessionId),
+    index('idx_download_track_jobs_queue_item').on(table.queueItemId),
+    // SQL migration 0005 enforces PostgreSQL 15+ column-specific
+    // `ON DELETE SET NULL (queue_item_id)` so cross-room queue references are rejected.
+    foreignKey({
+      name: 'fk_download_track_jobs_room_queue_item',
+      columns: [table.sessionId, table.queueItemId],
+      foreignColumns: [queueItems.sessionId, queueItems.id],
+    }).onDelete('set null'),
+    check(
+      'chk_download_track_jobs_status',
+      sql`${table.status} IN ('queued', 'downloading', 'processing', 'ready', 'failed', 'cancelled')`,
+    ),
+    check('chk_download_track_jobs_duration', sql`${table.duration} >= 0`),
+    check(
+      'chk_download_track_jobs_track_number',
+      sql`${table.trackNumber} IS NULL OR ${table.trackNumber} > 0`,
+    ),
+    check(
+      'chk_download_track_jobs_disc_number',
+      sql`${table.discNumber} IS NULL OR ${table.discNumber} > 0`,
+    ),
+    check(
+      'chk_download_track_jobs_progress',
+      sql`${table.progress} >= 0 AND ${table.progress} <= 100`,
+    ),
+    check('chk_download_track_jobs_retry_count', sql`${table.retryCount} >= 0`),
+    check('chk_download_track_jobs_position', sql`${table.position} >= 0`),
+    check('chk_download_track_jobs_aggregate_version', sql`${table.aggregateVersion} >= 0`),
   ],
 );
 
-export const replacementJobs = pgTable('replacement_jobs', {
-  id: text('id').primaryKey(),
-  songId: integer('song_id')
-    .notNull()
-    .references(() => songs.id, { onDelete: 'cascade' }),
-  type: text('type').notNull().default('replace_audio'),
-  youtubeUrl: text('youtube_url'),
-  reSeparateInstrumental: boolean('re_separate_instrumental').notNull().default(true),
-  refetchLyrics: boolean('refetch_lyrics').notNull().default(false),
-  status: text('status').notNull().default('queued'),
-  progress: integer('progress').notNull().default(0),
-  message: text('message'),
-  error: text('error'),
-  rollbackError: text('rollback_error'),
-  postCommitError: text('post_commit_error'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const replacementJobs = pgTable(
+  'replacement_jobs',
+  {
+    id: text('id').primaryKey(),
+    songId: integer('song_id')
+      .notNull()
+      .references(() => songs.id, { onDelete: 'cascade' }),
+    type: text('type').notNull().default('replace_audio'),
+    youtubeUrl: text('youtube_url'),
+    reSeparateInstrumental: boolean('re_separate_instrumental').notNull().default(true),
+    refetchLyrics: boolean('refetch_lyrics').notNull().default(false),
+    status: text('status').notNull().default('queued'),
+    progress: integer('progress').notNull().default(0),
+    message: text('message'),
+    error: text('error'),
+    rollbackError: text('rollback_error'),
+    postCommitError: text('post_commit_error'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('idx_replacement_jobs_status').on(table.status),
+    index('idx_replacement_jobs_song_id').on(table.songId),
+    check(
+      'chk_replacement_jobs_status',
+      sql`${table.status} IN ('queued', 'downloading', 'processing', 'separating', 'finalising', 'ready', 'completed', 'failed', 'cancelled')`,
+    ),
+    check(
+      'chk_replacement_jobs_type',
+      sql`${table.type} IN ('replace_audio', 'replace_instrumental')`,
+    ),
+    check(
+      'chk_replacement_jobs_progress',
+      sql`${table.progress} >= 0 AND ${table.progress} <= 100`,
+    ),
+  ],
+);
 
 export const songVerifiedSources = pgTable('song_verified_sources', {
   id: serial('id').primaryKey(),
@@ -443,11 +585,26 @@ export const mediaAssets = pgTable(
     sha256: text('sha256').notNull(),
     byteSize: bigint('byte_size', { mode: 'number' }).notNull(),
     state: text('state').notNull().default('staged'), // 'staged'|'active'|'superseded'|'failed'|'activating'
-    replacementJobId: text('replacement_job_id'),
+    replacementJobId: text('replacement_job_id').references(() => replacementJobs.id, {
+      onDelete: 'set null',
+    }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     activatedAt: timestamp('activated_at', { withTimezone: true }),
   },
-  (table) => [uniqueIndex('media_assets_song_var_ver_uidx').on(table.songId, table.variant, table.version)],
+  (table) => [
+    uniqueIndex('media_assets_song_var_ver_uidx').on(table.songId, table.variant, table.version),
+    uniqueIndex('media_assets_one_active_per_variant_uidx')
+      .on(table.songId, table.variant)
+      .where(sql`${table.state} = 'active'`),
+    index('idx_media_assets_replacement_job').on(table.replacementJobId),
+    check('chk_media_assets_variant', sql`${table.variant} IN ('original', 'instrumental')`),
+    check(
+      'chk_media_assets_state',
+      sql`${table.state} IN ('staged', 'active', 'superseded', 'failed', 'activating')`,
+    ),
+    check('chk_media_assets_version', sql`${table.version} >= 1`),
+    check('chk_media_assets_bytes', sql`${table.byteSize} >= 0`),
+  ],
 );
 
 export const mediaActivationJournals = pgTable(
@@ -457,7 +614,9 @@ export const mediaActivationJournals = pgTable(
     songId: integer('song_id')
       .notNull()
       .references(() => songs.id, { onDelete: 'cascade' }),
-    replacementJobId: text('replacement_job_id'),
+    replacementJobId: text('replacement_job_id').references(() => replacementJobs.id, {
+      onDelete: 'set null',
+    }),
     variant: text('variant').notNull(),
     previousAssetId: text('previous_asset_id'),
     previousVersion: integer('previous_version'),
@@ -478,6 +637,19 @@ export const mediaActivationJournals = pgTable(
   (table) => [
     index('media_activation_journals_song_idx').on(table.songId, table.variant, table.status),
     index('media_activation_journals_job_idx').on(table.replacementJobId),
+    check(
+      'chk_media_activation_journals_variant',
+      sql`${table.variant} IN ('original', 'instrumental')`,
+    ),
+    check(
+      'chk_media_activation_journals_status',
+      sql`${table.status} IN ('intent', 'fs_activated', 'pg_committed', 'committed', 'rollback_required', 'rolled_back', 'rollback_failed', 'recovered')`,
+    ),
+    check(
+      'chk_media_activation_journals_prev_version',
+      sql`${table.previousVersion} IS NULL OR ${table.previousVersion} >= 1`,
+    ),
+    check('chk_media_activation_journals_prop_version', sql`${table.proposedVersion} >= 1`),
   ],
 );
 
@@ -506,6 +678,12 @@ export const outboxEvents = pgTable(
       table.aggregateVersion,
     ),
     index('outbox_pending_idx').on(table.status, table.nextAttemptAt, table.sequenceNo),
+    check(
+      'chk_outbox_events_status',
+      sql`${table.status} IN ('pending', 'published', 'dead_letter')`,
+    ),
+    check('chk_outbox_events_aggregate_version', sql`${table.aggregateVersion} >= 0`),
+    check('chk_outbox_events_retry_count', sql`${table.retryCount} >= 0`),
   ],
 );
 
@@ -519,7 +697,10 @@ export const processedEvents = pgTable(
     aggregateVersion: integer('aggregate_version').notNull(),
     processedAt: timestamp('processed_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [primaryKey({ columns: [table.consumerName, table.eventId] })],
+  (table) => [
+    primaryKey({ columns: [table.consumerName, table.eventId] }),
+    check('chk_processed_events_aggregate_version', sql`${table.aggregateVersion} >= 0`),
+  ],
 );
 
 export const consumerCheckpoints = pgTable(
@@ -533,19 +714,26 @@ export const consumerCheckpoints = pgTable(
   },
   (table) => [
     primaryKey({ columns: [table.consumerName, table.aggregateType, table.aggregateId] }),
+    check('chk_consumer_checkpoints_last_version', sql`${table.lastProcessedVersion} >= 0`),
   ],
 );
 
-export const deadLetterEvents = pgTable('dead_letter_events', {
-  id: serial('id').primaryKey(),
-  eventId: text('event_id').notNull().unique(),
-  consumerName: text('consumer_name').notNull(),
-  aggregateType: text('aggregate_type').notNull(),
-  aggregateId: text('aggregate_id').notNull(),
-  aggregateVersion: integer('aggregate_version').notNull(),
-  reason: text('reason').notNull(),
-  consistencyVerified: boolean('consistency_verified').notNull().default(false),
-  verifierNotes: text('verifier_notes').notNull(),
-  payload: jsonb('payload').notNull(),
-  deadLetteredAt: timestamp('dead_lettered_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const deadLetterEvents = pgTable(
+  'dead_letter_events',
+  {
+    id: serial('id').primaryKey(),
+    eventId: text('event_id').notNull().unique(),
+    consumerName: text('consumer_name').notNull(),
+    aggregateType: text('aggregate_type').notNull(),
+    aggregateId: text('aggregate_id').notNull(),
+    aggregateVersion: integer('aggregate_version').notNull(),
+    reason: text('reason').notNull(),
+    consistencyVerified: boolean('consistency_verified').notNull().default(false),
+    verifierNotes: text('verifier_notes').notNull(),
+    payload: jsonb('payload').notNull(),
+    deadLetteredAt: timestamp('dead_lettered_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check('chk_dead_letter_events_aggregate_version', sql`${table.aggregateVersion} >= 0`),
+  ],
+);
