@@ -12,7 +12,6 @@ ALTER TABLE playlists ADD COLUMN IF NOT EXISTS source_type TEXT;
 ALTER TABLE playlists ADD COLUMN IF NOT EXISTS source_id TEXT;
 
 ALTER TABLE playlist_shares ADD COLUMN IF NOT EXISTS permission TEXT NOT NULL DEFAULT 'view';
-ALTER TABLE playlist_shares ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 ALTER TABLE playlist_shares DROP CONSTRAINT IF EXISTS playlist_shares_permission_check;
 ALTER TABLE playlist_shares ADD CONSTRAINT playlist_shares_permission_check
   CHECK (permission IN ('view', 'edit'));
