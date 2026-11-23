@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Pool, PoolClient } from 'pg';
+import type { Pool } from 'pg';
 import { runMigrations } from './pg-client.js';
 
 function createFakePool(applied = new Map<string, string>()) {
