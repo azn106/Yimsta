@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPgDbHandle, runMigrations } from '../../packages/db/src/pg-client.js';
@@ -79,7 +79,7 @@ async function seedRoomSession(
 describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('applies the complete schema (0000-0005) to an empty isolated schema and is safely repeatable', async () => {
+  it('applies the complete schema (0000-0006) to an empty isolated schema and is safely repeatable', async () => {
     await withIsolatedSchema(async (scoped) => {
       await runMigrations(scoped.pool);
 
@@ -124,7 +124,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const migrationCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(migrationCount.rows[0]?.count).toBe('6');
+      expect(migrationCount.rows[0]?.count).toBe('7');
 
       const requiredColumns = await scoped.query<{ table_name: string; column_name: string }>(
         `SELECT table_name, column_name
@@ -260,7 +260,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const repeatedCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(repeatedCount.rows[0]?.count).toBe('6');
+      expect(repeatedCount.rows[0]?.count).toBe('7');
     });
   });
 
@@ -288,7 +288,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const migrationCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(migrationCount.rows[0]?.count).toBe('6');
+      expect(migrationCount.rows[0]?.count).toBe('7');
     });
   });
 
@@ -657,16 +657,46 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
     });
   });
 
-  it('upgrades a database that already applied 0000-0005 without the CHECK, preserves rows, enforces constraint, and rejects wrong definitions', async () => {
+  it('upgrades a database with original 0000-0005 applied via runMigrations(), skips 0005 without checksum error, reconciles legacy rows, and enforces 0006 idempotently', async () => {
     await withIsolatedSchema(async (scoped) => {
-      await runMigrations(scoped.pool);
+      await scoped.query(`
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+          version TEXT PRIMARY KEY,
+          checksum TEXT NOT NULL,
+          applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
 
-      const { userId, libraryId, songId } = await seedMinimalCatalog(scoped, 'prepatch-0005');
-      await seedRoomSession(scoped, userId, 'room-up5', 'UP55');
+      const priorFiles = [
+        '0000_initial.sql',
+        '0001_complete_karaoke_schema.sql',
+        '0002_auth_sessions_and_playback_epochs.sql',
+        '0003_additive_public_uuid_identifiers.sql',
+        '0004_database_finalisation_and_indexes.sql',
+        '0005_final_integrity_corrections.sql',
+      ];
+      const recordedChecksums = new Map<string, string>();
+
+      for (const file of priorFiles) {
+        const sqlText = await readFile(
+          new URL(`../../packages/db/migrations/${file}`, import.meta.url),
+          'utf8',
+        );
+        const checksum = createHash('sha256').update(sqlText).digest('hex');
+        recordedChecksums.set(file, checksum);
+        await scoped.query(sqlText);
+        await scoped.query(
+          'INSERT INTO schema_migrations (version, checksum) VALUES ($1, $2)',
+          [file, checksum],
+        );
+      }
+
+      const { userId, libraryId, songId } = await seedMinimalCatalog(scoped, 'upgrade-0006');
+      await seedRoomSession(scoped, userId, 'room-up6', 'UP66');
 
       const qiRes = await scoped.query<{ id: number }>(
         `INSERT INTO queue_items (session_id, song_id, song_title, artist_name, position, status)
-         VALUES ('room-up5', $1, 'Queued Song', 'Artist', 0, 'queued')
+         VALUES ('room-up6', $1, 'Queued Song', 'Artist', 0, 'queued')
          RETURNING id`,
         [songId],
       );
@@ -674,48 +704,53 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
 
       await scoped.query(
         `INSERT INTO download_jobs (id, user_id, library_id, source_url_or_query, status, total_tracks)
-         VALUES ('dj-up5', $1, $2, 'https://example.com/up5', 'queued', 3)`,
+         VALUES ('dj-up6', $1, $2, 'https://example.com/up6', 'queued', 3)`,
         [userId, libraryId],
       );
 
-      // Simulate pre-patch 0005 database state before chk_download_track_jobs_queue_item_requires_session existed
-      await scoped.query(
-        `ALTER TABLE download_track_jobs DROP CONSTRAINT chk_download_track_jobs_queue_item_requires_session`,
-      );
+      // Seed legacy rows valid under 0000-0005 (including NULL session_id + valid queue_item_id via MATCH SIMPLE)
       await scoped.query(
         `INSERT INTO download_track_jobs (id, download_job_id, title, artist, status, session_id, queue_item_id)
-         VALUES ('dtj-up5-standalone', 'dj-up5', 'Solo', 'Artist', 'queued', NULL, NULL),
-                ('dtj-up5-valid', 'dj-up5', 'Room Track', 'Artist', 'queued', 'room-up5', $1),
-                ('dtj-up5-legacy-null-sess', 'dj-up5', 'Legacy Orphan', 'Artist', 'queued', NULL, $1)`,
+         VALUES ('dtj-up6-standalone', 'dj-up6', 'Solo', 'Artist', 'queued', NULL, NULL),
+                ('dtj-up6-valid', 'dj-up6', 'Room Track', 'Artist', 'queued', 'room-up6', $1),
+                ('dtj-up6-legacy-null-sess', 'dj-up6', 'Legacy Recoverable', 'Artist', 'queued', NULL, $1)`,
         [qiId],
       );
 
-      const m5 = await readFile(
-        new URL('../../packages/db/migrations/0005_final_integrity_corrections.sql', import.meta.url),
-        'utf8',
-      );
-      // Applying updated 0005 repairs legacy row without deleting it and installs the CHECK
-      await scoped.query(m5);
-      // Re-applying updated 0005 is strictly idempotent
-      await scoped.query(m5);
+      // Run actual runMigrations(): 0000-0005 must be skipped cleanly; 0006 must be applied
+      await runMigrations(scoped.pool);
 
-      const rows = await scoped.query<{
+      const appliedRows = await scoped.query<{ version: string; checksum: string }>(
+        `SELECT version, checksum FROM schema_migrations ORDER BY version`,
+      );
+      expect(appliedRows.rows.map((r) => r.version)).toEqual([
+        ...priorFiles,
+        '0006_download_track_jobs_session_integrity.sql',
+      ]);
+      const checksumByVersion = new Map(appliedRows.rows.map((r) => [r.version, r.checksum]));
+      for (const file of priorFiles) {
+        expect(checksumByVersion.get(file)).toBe(recordedChecksums.get(file));
+      }
+
+      // Legacy row must be preserved and backfilled with session_id from queue_items
+      const jobsAfterUpgrade = await scoped.query<{
         id: string;
         session_id: string | null;
         queue_item_id: number | null;
       }>(
-        `SELECT id, session_id, queue_item_id FROM download_track_jobs WHERE download_job_id = 'dj-up5' ORDER BY id`,
+        `SELECT id, session_id, queue_item_id FROM download_track_jobs WHERE download_job_id = 'dj-up6' ORDER BY id`,
       );
-      expect(rows.rows).toEqual([
-        { id: 'dtj-up5-legacy-null-sess', session_id: 'room-up5', queue_item_id: qiId },
-        { id: 'dtj-up5-standalone', session_id: null, queue_item_id: null },
-        { id: 'dtj-up5-valid', session_id: 'room-up5', queue_item_id: qiId },
+      expect(jobsAfterUpgrade.rows).toEqual([
+        { id: 'dtj-up6-legacy-null-sess', session_id: 'room-up6', queue_item_id: qiId },
+        { id: 'dtj-up6-standalone', session_id: null, queue_item_id: null },
+        { id: 'dtj-up6-valid', session_id: 'room-up6', queue_item_id: qiId },
       ]);
 
+      // New CHECK rejects NULL session_id + non-NULL queue_item_id
       await expect(
         scoped.query(
           `INSERT INTO download_track_jobs (id, download_job_id, title, artist, status, session_id, queue_item_id)
-           VALUES ('dtj-up5-bad', 'dj-up5', 'Bad', 'Artist', 'queued', NULL, $1)`,
+           VALUES ('dtj-up6-bad', 'dj-up6', 'Bad', 'Artist', 'queued', NULL, $1)`,
           [qiId],
         ),
       ).rejects.toMatchObject({
@@ -723,16 +758,151 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         constraint: 'chk_download_track_jobs_queue_item_requires_session',
       });
 
-      // Verify migration refuses wrong constraint definition under the same name
+      // Second runMigrations() run is safe and preserves all checksums unchanged
+      await runMigrations(scoped.pool);
+      const secondPassRows = await scoped.query<{ version: string; checksum: string }>(
+        `SELECT version, checksum FROM schema_migrations ORDER BY version`,
+      );
+      expect(secondPassRows.rows).toEqual(appliedRows.rows);
+    });
+  });
+
+  it('0006 clears unresolvable queue_item_id without deleting rows and rejects conflicting CHECK definitions', async () => {
+    await withIsolatedSchema(async (scoped) => {
+      await runMigrations(scoped.pool);
+      const { userId, libraryId } = await seedMinimalCatalog(scoped, 'orphan-0006');
+      await scoped.query(
+        `INSERT INTO download_jobs (id, user_id, library_id, source_url_or_query, status, total_tracks)
+         VALUES ('dj-orphan', $1, $2, 'https://example.com/orphan', 'queued', 1)`,
+        [userId, libraryId],
+      );
+
+      // Simulate pre-0006 table state containing an unresolvable dangling (NULL, 999999) row
+      await scoped.query(
+        `ALTER TABLE download_track_jobs DROP CONSTRAINT chk_download_track_jobs_queue_item_requires_session`,
+      );
+      await scoped.query(`ALTER TABLE download_track_jobs DROP CONSTRAINT fk_download_track_jobs_queue_item`);
+      await scoped.query(
+        `ALTER TABLE download_track_jobs DROP CONSTRAINT fk_download_track_jobs_room_queue_item`,
+      );
+      await scoped.query(
+        `INSERT INTO download_track_jobs (id, download_job_id, title, artist, status, session_id, queue_item_id)
+         VALUES ('dtj-orphan-row', 'dj-orphan', 'Orphaned Queue Ref', 'Artist', 'queued', NULL, 999999)`,
+      );
+
+      const m6 = await readFile(
+        new URL(
+          '../../packages/db/migrations/0006_download_track_jobs_session_integrity.sql',
+          import.meta.url,
+        ),
+        'utf8',
+      );
+      await scoped.query(m6);
+
+      // Row is preserved with queue_item_id cleared to NULL
+      const orphaned = await scoped.query<{ session_id: string | null; queue_item_id: number | null }>(
+        `SELECT session_id, queue_item_id FROM download_track_jobs WHERE id = 'dtj-orphan-row'`,
+      );
+      expect(orphaned.rows).toEqual([{ session_id: null, queue_item_id: null }]);
+
+      // Re-running 0006 SQL is idempotent, and conflicting definition raises an exception
+      await scoped.query(m6);
       await scoped.query(
         `ALTER TABLE download_track_jobs DROP CONSTRAINT chk_download_track_jobs_queue_item_requires_session`,
       );
       await scoped.query(
         `ALTER TABLE download_track_jobs ADD CONSTRAINT chk_download_track_jobs_queue_item_requires_session CHECK (session_id IS NOT NULL OR queue_item_id IS NOT NULL)`,
       );
-      await expect(scoped.query(m5)).rejects.toThrow(
+      await expect(scoped.query(m6)).rejects.toThrow(
         /chk_download_track_jobs_queue_item_requires_session exists with unexpected definition/,
       );
+    });
+  });
+
+  it('allows hard-deleting a session referenced by both queue_items and download_track_jobs without leaving invalid references', async () => {
+    await withIsolatedSchema(async (scoped) => {
+      await runMigrations(scoped.pool);
+      const { userId, libraryId, songId } = await seedMinimalCatalog(scoped, 'sess-del');
+      await seedRoomSession(scoped, userId, 'room-hard-del', 'HDEL');
+
+      const qiRes = await scoped.query<{ id: number }>(
+        `INSERT INTO queue_items (session_id, song_id, song_title, artist_name, position, status)
+         VALUES ('room-hard-del', $1, 'Session Track', 'Artist', 0, 'queued')
+         RETURNING id`,
+        [songId],
+      );
+      const qiId = qiRes.rows[0]!.id;
+
+      await scoped.query(
+        `INSERT INTO download_jobs (id, user_id, library_id, source_url_or_query, status, total_tracks)
+         VALUES ('dj-hard-del', $1, $2, 'https://example.com/hdel', 'queued', 1)`,
+        [userId, libraryId],
+      );
+
+      await scoped.query(
+        `INSERT INTO download_track_jobs (id, download_job_id, title, artist, status, session_id, queue_item_id)
+         VALUES ('dtj-hard-del', 'dj-hard-del', 'Linked Track', 'Artist', 'queued', 'room-hard-del', $1)`,
+        [qiId],
+      );
+
+      // Hard-delete session directly
+      await scoped.query(`DELETE FROM sessions WHERE id = 'room-hard-del'`);
+
+      const sessRemaining = await scoped.query(`SELECT id FROM sessions WHERE id = 'room-hard-del'`);
+      expect(sessRemaining.rows).toHaveLength(0);
+
+      const qiRemaining = await scoped.query(`SELECT id FROM queue_items WHERE id = $1`, [qiId]);
+      expect(qiRemaining.rows).toHaveLength(0);
+
+      const dtjAfter = await scoped.query<{
+        id: string;
+        session_id: string | null;
+        queue_item_id: number | null;
+      }>(`SELECT id, session_id, queue_item_id FROM download_track_jobs WHERE id = 'dtj-hard-del'`);
+      expect(dtjAfter.rows).toEqual([
+        { id: 'dtj-hard-del', session_id: null, queue_item_id: null },
+      ]);
+
+      // Also verify safety under pg_dump-like reversed FK OID order (fk_download_track_jobs_session created before queue_items FK)
+      await seedRoomSession(scoped, userId, 'room-hard-del-2', 'HDE2');
+      const qi2Res = await scoped.query<{ id: number }>(
+        `INSERT INTO queue_items (session_id, song_id, song_title, artist_name, position, status)
+         VALUES ('room-hard-del-2', $1, 'Session Track 2', 'Artist', 0, 'queued')
+         RETURNING id`,
+        [songId],
+      );
+      const qi2Id = qi2Res.rows[0]!.id;
+
+      await scoped.query(
+        `ALTER TABLE queue_items DROP CONSTRAINT IF EXISTS queue_items_session_id_fkey`,
+      );
+      await scoped.query(
+        `ALTER TABLE download_track_jobs DROP CONSTRAINT fk_download_track_jobs_session`,
+      );
+      await scoped.query(
+        `ALTER TABLE download_track_jobs ADD CONSTRAINT fk_download_track_jobs_session FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE SET NULL`,
+      );
+      await scoped.query(
+        `ALTER TABLE queue_items ADD CONSTRAINT queue_items_session_id_fkey FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE`,
+      );
+
+      await scoped.query(
+        `INSERT INTO download_track_jobs (id, download_job_id, title, artist, status, session_id, queue_item_id)
+         VALUES ('dtj-hard-del-2', 'dj-hard-del', 'Linked Track 2', 'Artist', 'queued', 'room-hard-del-2', $1)`,
+        [qi2Id],
+      );
+
+      await scoped.query(`DELETE FROM sessions WHERE id = 'room-hard-del-2'`);
+      const dtj2After = await scoped.query<{
+        id: string;
+        session_id: string | null;
+        queue_item_id: number | null;
+      }>(
+        `SELECT id, session_id, queue_item_id FROM download_track_jobs WHERE id = 'dtj-hard-del-2'`,
+      );
+      expect(dtj2After.rows).toEqual([
+        { id: 'dtj-hard-del-2', session_id: null, queue_item_id: null },
+      ]);
     });
   });
 });

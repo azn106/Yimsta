@@ -2,7 +2,6 @@
 -- Yimsta PostgreSQL Architecture V1.0 — Final Integrity Corrections:
 --   1. Ensure fk_queue_items_room_controller uses column-specific ON DELETE SET NULL (controller_id)
 --   2. Enforce cross-room queue ownership on room_states and download_track_jobs
---      (including chk_download_track_jobs_queue_item_requires_session to prevent MATCH SIMPLE bypass)
 --   3. Enforce single active media asset per (song_id, variant) and single playing item per session
 --   4. Add all remaining status/variant/type CHECK constraints (verified against application code)
 --   5. Add all non-negative / positive / bounded numeric CHECK constraints (preserving negative lyric offsets)
@@ -176,46 +175,6 @@ BEGIN
      OR v_ref_cols <> ARRAY['session_id', 'id']::name[]
      OR v_del_set_cols IS DISTINCT FROM ARRAY['queue_item_id']::name[] THEN
     RAISE EXCEPTION 'Constraint fk_download_track_jobs_room_queue_item exists with unexpected definition: %', pg_get_constraintdef(v_oid);
-  END IF;
-END $$;
-
-DO $$
-DECLARE
-  v_count INTEGER; v_oid OID; v_contype CHAR; v_norm TEXT;
-BEGIN
-  SELECT COUNT(*) INTO v_count
-    FROM download_track_jobs
-   WHERE session_id IS NULL
-     AND queue_item_id IS NOT NULL;
-  IF v_count > 0 THEN
-    RAISE NOTICE 'Reconciling % download_track_jobs rows with queue_item_id and NULL session_id', v_count;
-    UPDATE download_track_jobs dtj
-       SET session_id = qi.session_id
-      FROM queue_items qi
-     WHERE dtj.session_id IS NULL
-       AND dtj.queue_item_id = qi.id;
-
-    UPDATE download_track_jobs
-       SET queue_item_id = NULL
-     WHERE session_id IS NULL
-       AND queue_item_id IS NOT NULL;
-  END IF;
-
-  SELECT c.oid, c.contype,
-         regexp_replace(replace(lower(pg_get_constraintdef(c.oid)), '::text', ''), '[()\s]+', '', 'g')
-    INTO v_oid, v_contype, v_norm
-    FROM pg_constraint c
-    JOIN pg_class t ON t.oid = c.conrelid
-   WHERE t.relname = 'download_track_jobs'
-     AND c.connamespace = current_schema()::regnamespace
-     AND c.conname = 'chk_download_track_jobs_queue_item_requires_session';
-
-  IF v_oid IS NULL THEN
-    ALTER TABLE download_track_jobs
-      ADD CONSTRAINT chk_download_track_jobs_queue_item_requires_session
-      CHECK (queue_item_id IS NULL OR session_id IS NOT NULL);
-  ELSIF v_contype <> 'c' OR v_norm <> 'checkqueue_item_idisnullorsession_idisnotnull' THEN
-    RAISE EXCEPTION 'Constraint chk_download_track_jobs_queue_item_requires_session exists with unexpected definition: %', pg_get_constraintdef(v_oid);
   END IF;
 END $$;
 

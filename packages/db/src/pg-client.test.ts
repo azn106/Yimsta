@@ -34,7 +34,7 @@ function createFakePool(applied = new Map<string, string>()) {
 describe('runMigrations', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('applies all numbered migrations 0000-0005 in order and records checksums', async () => {
+  it('applies all numbered migrations 0000-0006 in order and records checksums', async () => {
     const fake = createFakePool();
     await runMigrations(fake.pool);
 
@@ -45,6 +45,7 @@ describe('runMigrations', () => {
       '0003_additive_public_uuid_identifiers.sql',
       '0004_database_finalisation_and_indexes.sql',
       '0005_final_integrity_corrections.sql',
+      '0006_download_track_jobs_session_integrity.sql',
     ]);
 
     const migrationSql = fake.statements.filter(
@@ -54,9 +55,10 @@ describe('runMigrations', () => {
         sql.startsWith('-- Persist revocable user JWT sessions') ||
         sql.startsWith('-- Add stable public UUIDs') ||
         sql.startsWith('-- 0004_database_finalisation_and_indexes.sql') ||
-        sql.startsWith('-- 0005_final_integrity_corrections.sql'),
+        sql.startsWith('-- 0005_final_integrity_corrections.sql') ||
+        sql.startsWith('-- 0006_download_track_jobs_session_integrity.sql'),
     );
-    expect(migrationSql).toHaveLength(6);
+    expect(migrationSql).toHaveLength(7);
 
     expect(fake.client.release).toHaveBeenCalledOnce();
     expect(fake.client.query).toHaveBeenCalledWith('SELECT pg_advisory_lock($1, $2)', [190352, 1]);
@@ -78,7 +80,8 @@ describe('runMigrations', () => {
           sql.startsWith('-- Persist revocable user JWT sessions') ||
           sql.startsWith('-- Add stable public UUIDs') ||
           sql.startsWith('-- 0004_database_finalisation_and_indexes.sql') ||
-          sql.startsWith('-- 0005_final_integrity_corrections.sql'),
+          sql.startsWith('-- 0005_final_integrity_corrections.sql') ||
+          sql.startsWith('-- 0006_download_track_jobs_session_integrity.sql'),
       ),
     ).toBe(false);
   });
@@ -109,7 +112,7 @@ describe('runMigrations', () => {
     expect(fake.client.release).toHaveBeenCalledOnce();
   });
 
-  it('verifies migration 0004/0005 safety rules and Drizzle schema parity', async () => {
+  it('verifies migration 0004/0005/0006 safety rules and Drizzle schema parity', async () => {
     const migrationsDir = path.resolve(import.meta.dirname, '../migrations');
     const sql0004 = await fs.readFile(
       path.join(migrationsDir, '0004_database_finalisation_and_indexes.sql'),
@@ -119,16 +122,28 @@ describe('runMigrations', () => {
       path.join(migrationsDir, '0005_final_integrity_corrections.sql'),
       'utf8',
     );
+    const sql0006 = await fs.readFile(
+      path.join(migrationsDir, '0006_download_track_jobs_session_integrity.sql'),
+      'utf8',
+    );
 
     // Must never swallow invalid_foreign_key or blind duplicate_object errors
     expect(sql0004).not.toMatch(/WHEN\s+invalid_foreign_key\s+THEN/i);
     expect(sql0004).not.toMatch(/WHEN\s+duplicate_object\s+THEN/i);
     expect(sql0005).not.toMatch(/WHEN\s+invalid_foreign_key\s+THEN/i);
     expect(sql0005).not.toMatch(/WHEN\s+duplicate_object\s+THEN/i);
+    expect(sql0006).not.toMatch(/WHEN\s+invalid_foreign_key\s+THEN/i);
+    expect(sql0006).not.toMatch(/WHEN\s+duplicate_object\s+THEN/i);
 
     // Must not reference nonexistent download_jobs.progress column
     expect(sql0004).not.toContain('chk_download_jobs_progress');
     expect(sql0005).not.toContain('chk_download_jobs_progress');
+    expect(sql0006).not.toContain('chk_download_jobs_progress');
+
+    // Keep 0005 original integrity boundaries and move queue_item/session CHECK to 0006
+    expect(sql0005).not.toContain('chk_download_track_jobs_queue_item_requires_session');
+    expect(sql0006).toContain('chk_download_track_jobs_queue_item_requires_session');
+    expect(sql0006).toContain('CHECK (queue_item_id IS NULL OR session_id IS NOT NULL)');
 
     // Must enforce PG15+ column-specific ON DELETE SET NULL on composite FKs
     expect(sql0004).toContain('ON DELETE SET NULL (controller_id)');
@@ -213,6 +228,7 @@ describe('runMigrations', () => {
       'chk_download_jobs_total_tracks',
       'chk_download_jobs_completed_tracks',
       'chk_download_jobs_failed_tracks',
+      'chk_download_track_jobs_queue_item_requires_session',
       'chk_download_track_jobs_status',
       'chk_download_track_jobs_duration',
       'chk_download_track_jobs_track_number',

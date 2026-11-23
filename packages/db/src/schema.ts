@@ -489,9 +489,10 @@ export const downloadTrackJobs = pgTable(
     index('idx_download_track_jobs_session').on(table.sessionId),
     index('idx_download_track_jobs_queue_item').on(table.queueItemId),
     // SQL migration 0005 enforces PostgreSQL 15+ column-specific
-    // `ON DELETE SET NULL (queue_item_id)` so cross-room queue references are rejected,
-    // and `chk_download_track_jobs_queue_item_requires_session` so NULL session_id cannot
-    // bypass composite MATCH SIMPLE validation when queue_item_id is non-NULL.
+    // `ON DELETE SET NULL (queue_item_id)` so cross-room queue references are rejected.
+    // SQL migration 0006 enforces `chk_download_track_jobs_queue_item_requires_session`
+    // so NULL session_id cannot bypass composite MATCH SIMPLE validation when queue_item_id
+    // is non-NULL, and clears queue_item_id before session deletion.
     foreignKey({
       name: 'fk_download_track_jobs_room_queue_item',
       columns: [table.sessionId, table.queueItemId],
