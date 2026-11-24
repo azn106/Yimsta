@@ -238,7 +238,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         expect(pgIndexSet.has(idx), `Missing PG index ${idx}`).toBe(true);
       }
 
-      // Verify column-specific ON DELETE SET NULL definitions in live PostgreSQL
+      // Verify column-specific ON DELETE SET NULL definitions and catalog metadata in live PostgreSQL
       expect(pgConstraintMap.get('fk_queue_items_room_controller')?.def).toContain(
         'ON DELETE SET NULL (controller_id)',
       );
@@ -248,6 +248,85 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       expect(pgConstraintMap.get('fk_download_track_jobs_room_queue_item')?.def).toContain(
         'ON DELETE SET NULL (queue_item_id)',
       );
+
+      const compositeFkCatalog = await scoped.query<{
+        conname: string;
+        contype: string;
+        confdeltype: string;
+        local_cols: string[];
+        ref_table: string;
+        ref_cols: string[];
+        del_set_cols: string[] | null;
+      }>(
+        `SELECT c.conname,
+                c.contype::text AS contype,
+                c.confdeltype::text AS confdeltype,
+                ARRAY(
+                  SELECT a.attname::text
+                    FROM unnest(c.conkey) WITH ORDINALITY u(attnum, ord)
+                    JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = u.attnum
+                   ORDER BY u.ord
+                ) AS local_cols,
+                rf.relname::text AS ref_table,
+                ARRAY(
+                  SELECT a.attname::text
+                    FROM unnest(c.confkey) WITH ORDINALITY u(attnum, ord)
+                    JOIN pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = u.attnum
+                   ORDER BY u.ord
+                ) AS ref_cols,
+                CASE
+                  WHEN c.confdelsetcols IS NULL THEN NULL
+                  ELSE ARRAY(
+                    SELECT a.attname::text
+                      FROM unnest(c.confdelsetcols) WITH ORDINALITY u(attnum, ord)
+                      JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = u.attnum
+                     ORDER BY u.ord
+                  )
+                END AS del_set_cols
+           FROM pg_constraint c
+           JOIN pg_class rf ON rf.oid = c.confrelid
+          WHERE c.connamespace = current_schema()::regnamespace
+            AND c.conname = ANY($1::text[])
+          ORDER BY c.conname`,
+        [
+          [
+            'fk_download_track_jobs_room_queue_item',
+            'fk_queue_items_room_controller',
+            'fk_room_states_current_queue_item',
+          ],
+        ],
+      );
+
+      expect(compositeFkCatalog.rows).toEqual([
+        {
+          conname: 'fk_download_track_jobs_room_queue_item',
+          contype: 'f',
+          confdeltype: 'n',
+          local_cols: ['session_id', 'queue_item_id'],
+          ref_table: 'queue_items',
+          ref_cols: ['session_id', 'id'],
+          del_set_cols: ['queue_item_id'],
+        },
+        {
+          conname: 'fk_queue_items_room_controller',
+          contype: 'f',
+          confdeltype: 'n',
+          local_cols: ['session_id', 'controller_id'],
+          ref_table: 'room_controllers',
+          ref_cols: ['session_id', 'controller_id'],
+          del_set_cols: ['controller_id'],
+        },
+        {
+          conname: 'fk_room_states_current_queue_item',
+          contype: 'f',
+          confdeltype: 'n',
+          local_cols: ['session_id', 'current_queue_item_id'],
+          ref_table: 'queue_items',
+          ref_cols: ['session_id', 'id'],
+          del_set_cols: ['current_queue_item_id'],
+        },
+      ]);
+
       expect(pgConstraintMap.has('fk_room_states_current_song')).toBe(true);
       expect(pgConstraintMap.has('fk_queue_items_download_job')).toBe(true);
       expect(pgConstraintMap.has('fk_download_track_jobs_session')).toBe(true);

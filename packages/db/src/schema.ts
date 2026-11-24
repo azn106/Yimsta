@@ -387,13 +387,15 @@ export const queueItems = pgTable(
     uniqueIndex('queue_items_one_playing_per_session_uidx')
       .on(table.sessionId)
       .where(sql`${table.status} = 'playing'`),
-    // SQL migrations (0004 & 0005) enforce PostgreSQL 15+ column-specific
+    // Authoritative SQL migrations (0004 & 0005) enforce PostgreSQL 15+ column-specific
     // `ON DELETE SET NULL (controller_id)` so `session_id` (NOT NULL) is preserved.
+    // drizzle-orm@0.41.0 / drizzle-kit@0.30.6 cannot represent column-specific SET NULL
+    // targets, so `.onDelete('set null')` is intentionally omitted to avoid whole-tuple SET NULL drift.
     foreignKey({
       name: 'fk_queue_items_room_controller',
       columns: [table.sessionId, table.controllerId],
       foreignColumns: [roomControllers.sessionId, roomControllers.controllerId],
-    }).onDelete('set null'),
+    }),
     check(
       'chk_queue_items_status',
       sql`${table.status} IN ('queued', 'playing', 'played', 'skipped')`,
@@ -433,13 +435,15 @@ export const roomStates = pgTable(
   (table) => [
     index('idx_room_states_current_song').on(table.currentSongId),
     index('idx_room_states_current_queue_item').on(table.currentQueueItemId),
-    // SQL migration 0005 enforces PostgreSQL 15+ column-specific
+    // Authoritative SQL migration 0005 enforces PostgreSQL 15+ column-specific
     // `ON DELETE SET NULL (current_queue_item_id)` to prevent cross-room queue references.
+    // drizzle-orm@0.41.0 / drizzle-kit@0.30.6 cannot represent column-specific SET NULL
+    // targets, so `.onDelete('set null')` is intentionally omitted to avoid whole-tuple SET NULL drift.
     foreignKey({
       name: 'fk_room_states_current_queue_item',
       columns: [table.sessionId, table.currentQueueItemId],
       foreignColumns: [queueItems.sessionId, queueItems.id],
-    }).onDelete('set null'),
+    }),
     check('chk_room_states_variant', sql`${table.variant} IN ('original', 'instrumental')`),
     check('chk_room_states_lyrics_format', sql`${table.lyricsFormat} IN ('lrc', 'elrc')`),
     check('chk_room_states_playback_epoch', sql`${table.playbackEpoch} >= 0`),
@@ -488,8 +492,10 @@ export const downloadTrackJobs = pgTable(
     index('download_track_jobs_status_idx').on(table.status, table.updatedAt),
     index('idx_download_track_jobs_session').on(table.sessionId),
     index('idx_download_track_jobs_queue_item').on(table.queueItemId),
-    // SQL migration 0005 enforces PostgreSQL 15+ column-specific
+    // Authoritative SQL migration 0005 enforces PostgreSQL 15+ column-specific
     // `ON DELETE SET NULL (queue_item_id)` so cross-room queue references are rejected.
+    // drizzle-orm@0.41.0 / drizzle-kit@0.30.6 cannot represent column-specific SET NULL
+    // targets, so `.onDelete('set null')` is intentionally omitted to avoid whole-tuple SET NULL drift.
     // SQL migration 0006 enforces `chk_download_track_jobs_queue_item_requires_session`
     // so NULL session_id cannot bypass composite MATCH SIMPLE validation when queue_item_id
     // is non-NULL, and clears queue_item_id before session deletion.
@@ -497,7 +503,7 @@ export const downloadTrackJobs = pgTable(
       name: 'fk_download_track_jobs_room_queue_item',
       columns: [table.sessionId, table.queueItemId],
       foreignColumns: [queueItems.sessionId, queueItems.id],
-    }).onDelete('set null'),
+    }),
     check(
       'chk_download_track_jobs_queue_item_requires_session',
       sql`${table.queueItemId} IS NULL OR ${table.sessionId} IS NOT NULL`,

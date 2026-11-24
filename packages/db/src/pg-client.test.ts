@@ -282,4 +282,122 @@ describe('runMigrations', () => {
     expect(drizzleFkNames.has('fk_room_states_current_queue_item')).toBe(true);
     expect(drizzleFkNames.has('fk_download_track_jobs_room_queue_item')).toBe(true);
   });
+
+  it('keeps column-specific composite FKs free of whole-tuple onDelete("set null") without altering unrelated FKs', () => {
+    const expectedCompositeFks = [
+      {
+        table: schema.queueItems,
+        name: 'fk_queue_items_room_controller',
+        localCols: ['session_id', 'controller_id'],
+        foreignTable: 'room_controllers',
+        foreignCols: ['session_id', 'controller_id'],
+      },
+      {
+        table: schema.roomStates,
+        name: 'fk_room_states_current_queue_item',
+        localCols: ['session_id', 'current_queue_item_id'],
+        foreignTable: 'queue_items',
+        foreignCols: ['session_id', 'id'],
+      },
+      {
+        table: schema.downloadTrackJobs,
+        name: 'fk_download_track_jobs_room_queue_item',
+        localCols: ['session_id', 'queue_item_id'],
+        foreignTable: 'queue_items',
+        foreignCols: ['session_id', 'id'],
+      },
+    ];
+
+    for (const spec of expectedCompositeFks) {
+      const cfg = getTableConfig(spec.table);
+      const fk = cfg.foreignKeys.find((entry) => entry.getName() === spec.name);
+      expect(fk, `Missing Drizzle foreign key ${spec.name}`).toBeDefined();
+
+      const ref = fk!.reference();
+      expect(ref.columns.map((c) => c.name)).toEqual(spec.localCols);
+      expect(getTableConfig(ref.foreignTable as Parameters<typeof getTableConfig>[0]).name).toBe(
+        spec.foreignTable,
+      );
+      expect(ref.foreignColumns.map((c) => c.name)).toEqual(spec.foreignCols);
+      expect(fk!.onDelete).not.toBe('set null');
+      expect(fk!.onDelete).toBe('no action');
+    }
+
+    // Unrelated foreign-key delete actions remain intact
+    const expectSingleFkAction = (
+      tbl: Parameters<typeof getTableConfig>[0],
+      localCol: string,
+      expectedOnDelete: string,
+    ) => {
+      const fk = getTableConfig(tbl).foreignKeys.find((entry) => {
+        const cols = entry.reference().columns.map((c) => c.name);
+        return cols.length === 1 && cols[0] === localCol;
+      });
+      expect(fk, `Missing single-column FK on ${getTableConfig(tbl).name}.${localCol}`).toBeDefined();
+      expect(fk!.onDelete).toBe(expectedOnDelete);
+    };
+
+    expectSingleFkAction(schema.queueItems, 'session_id', 'cascade');
+    expectSingleFkAction(schema.queueItems, 'song_id', 'set null');
+    expectSingleFkAction(schema.queueItems, 'user_id', 'set null');
+    expectSingleFkAction(schema.roomStates, 'session_id', 'cascade');
+    expectSingleFkAction(schema.roomStates, 'current_song_id', 'set null');
+    expectSingleFkAction(schema.downloadTrackJobs, 'download_job_id', 'cascade');
+    expectSingleFkAction(schema.downloadTrackJobs, 'song_id', 'set null');
+    expectSingleFkAction(schema.downloadTrackJobs, 'session_id', 'set null');
+    expectSingleFkAction(schema.downloadTrackJobs, 'queue_item_id', 'set null');
+    expectSingleFkAction(schema.mediaAssets, 'replacement_job_id', 'set null');
+  });
+
+  it('rejects whole-composite ON DELETE SET NULL drift for the three column-specific FKs in migrations', async () => {
+    const migrationsDir = path.resolve(import.meta.dirname, '../migrations');
+    const migrationFiles = (await fs.readdir(migrationsDir))
+      .filter((entry) => /^\d{4}_.+\.sql$/.test(entry))
+      .sort();
+
+    const columnSpecificTargets = [
+      {
+        name: 'fk_queue_items_room_controller',
+        targetColumn: 'controller_id',
+        enforcedFromPrefix: 4,
+      },
+      {
+        name: 'fk_room_states_current_queue_item',
+        targetColumn: 'current_queue_item_id',
+        // 0004 temporarily used a single-column FK before 0005 upgraded it to composite SET NULL (current_queue_item_id)
+        enforcedFromPrefix: 5,
+      },
+      {
+        name: 'fk_download_track_jobs_room_queue_item',
+        targetColumn: 'queue_item_id',
+        enforcedFromPrefix: 5,
+      },
+    ];
+
+    for (const file of migrationFiles) {
+      const prefix = Number.parseInt(file.slice(0, 4), 10);
+      const sqlText = await fs.readFile(path.join(migrationsDir, file), 'utf8');
+
+      for (const spec of columnSpecificTargets) {
+        if (prefix < spec.enforcedFromPrefix) continue;
+
+        // Match any ADD CONSTRAINT <spec.name> ... ; statement if present in this migration
+        const addStmtRegex = new RegExp(
+          `ADD\\s+CONSTRAINT\\s+"?${spec.name}"?\\b[^;]*;`,
+          'gi',
+        );
+        const matches = sqlText.match(addStmtRegex) ?? [];
+        for (const stmt of matches) {
+          const expectedClause = new RegExp(
+            `ON\\s+DELETE\\s+SET\\s+NULL\\s*\\(\\s*"?${spec.targetColumn}"?\\s*\\)`,
+            'i',
+          );
+          expect(
+            expectedClause.test(stmt),
+            `${file} redefines ${spec.name} without column-specific ON DELETE SET NULL (${spec.targetColumn}):\n${stmt}`,
+          ).toBe(true);
+        }
+      }
+    }
+  });
 });
