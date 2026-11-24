@@ -55,6 +55,7 @@ export default defineConfig(() => ({
   server: {
     port: 5173,
     hmr: process.env.DISABLE_HMR !== 'true',
+    ...(process.env.DISABLE_HMR === 'true' ? { ws: false as const } : {}),
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:3001',

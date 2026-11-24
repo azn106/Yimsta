@@ -23,13 +23,20 @@ async function startDevServer() {
   process.env.PREVIEW_DATA_DIR = previewDir;
   fs.mkdirSync(previewDir, { recursive: true });
 
-  const nestAppPath = path.resolve(workspaceRoot, 'apps/api/dist/create-app.js');
-  const sharedDistPath = path.resolve(workspaceRoot, 'packages/shared/dist/index.js');
+  const requiredDistPaths = [
+    path.resolve(workspaceRoot, 'packages/config/dist/index.js'),
+    path.resolve(workspaceRoot, 'packages/contracts/dist/index.js'),
+    path.resolve(workspaceRoot, 'packages/shared/dist/index.js'),
+    path.resolve(workspaceRoot, 'packages/db/dist/index.js'),
+    path.resolve(workspaceRoot, 'packages/domain/dist/index.js'),
+    path.resolve(workspaceRoot, 'apps/api/dist/create-app.js'),
+  ];
+  const nestAppPath = requiredDistPaths[requiredDistPaths.length - 1];
 
-  if (!fs.existsSync(nestAppPath) || !fs.existsSync(sharedDistPath)) {
+  if (requiredDistPaths.some((distPath) => !fs.existsSync(distPath))) {
     console.log('[Yimsta] Building workspace packages for preview server...');
     const { execSync } = await import('node:child_process');
-    execSync('corepack pnpm build', { cwd: workspaceRoot, stdio: 'inherit' });
+    execSync('corepack pnpm --filter @yimsta/api... build', { cwd: workspaceRoot, stdio: 'inherit' });
   }
 
   console.log('[Yimsta] Initializing Vite preview middleware for apps/web...');
@@ -39,6 +46,7 @@ async function startDevServer() {
     server: {
       middlewareMode: true,
       hmr: false,
+      ws: false,
     },
     appType: 'spa',
   });
@@ -55,7 +63,10 @@ async function startDevServer() {
   await nestHandle.app.listen(PORT, '0.0.0.0');
   console.log(`[Yimsta] Preview dev server is running on http://0.0.0.0:${PORT}`);
 
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log('[Yimsta] Shutting down preview server...');
     await vite.close().catch(() => {});
     await nestHandle.close().catch(() => {});
