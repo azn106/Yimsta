@@ -111,7 +111,10 @@ jobs:
           docker network rm cloudflared_bridge
 
   audio-engine-image:
-    runs-on: ubuntu-latest
+    # Ubuntu 26.04's Docker 29 containerd image store duplicates large layers
+    # during extraction; this CUDA/PyTorch image exceeds the hosted runner disk.
+    # Ubuntu 24.04 retains the classic overlay2 storage driver for this build.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - name: Check out repository
