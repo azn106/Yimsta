@@ -886,6 +886,12 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
 
       // Re-running 0006 SQL is idempotent, and conflicting definition raises an exception
       await scoped.query(m6);
+      await seedRoomSession(scoped, userId, 'room-conflict-0006', 'CNF6');
+      await scoped.query(
+        `UPDATE download_track_jobs
+            SET session_id = 'room-conflict-0006'
+          WHERE id = 'dtj-orphan-row'`,
+      );
       await scoped.query(
         `ALTER TABLE download_track_jobs DROP CONSTRAINT chk_download_track_jobs_queue_item_requires_session`,
       );
