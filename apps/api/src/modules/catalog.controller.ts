@@ -115,6 +115,7 @@ export class CatalogController {
         await this.ctx.sessionCoordinator.assertValidGuestController(
           claims.sessionId,
           claims.controllerId,
+          claims.jti,
         );
       }
     }
@@ -137,16 +138,18 @@ export class CatalogController {
     @Param('id', ParseIntPipe) id: number,
   ) {
     let actor:
-      | { actorKind: 'user'; sub: number }
-      | { actorKind: 'guest'; sub: string; sessionId: string; controllerId: string };
+      | { actorKind: 'user'; sub: number; userSessionJti: string }
+      | {
+          actorKind: 'guest';
+          sub: string;
+          sessionId: string;
+          controllerId: string;
+          guestTokenJti: string;
+        };
 
     const user = await tryOptionalUser(this.ctx, req);
     if (user) {
-      const userRec = await this.ctx.usersRepo.findById(user.sub);
-      if (!userRec) {
-        throw new DomainAuthError(401, 'USER_NOT_FOUND', 'User account no longer exists');
-      }
-      actor = { actorKind: 'user', sub: user.sub };
+      actor = { actorKind: 'user', sub: user.sub, userSessionJti: user.jti };
     } else {
       const guestJwt = extractGuestToken(req);
       if (!guestJwt) {
@@ -157,12 +160,14 @@ export class CatalogController {
       await this.ctx.sessionCoordinator.assertValidGuestController(
         claims.sessionId,
         claims.controllerId,
+        claims.jti,
       );
       actor = {
         actorKind: 'guest',
         sub: claims.controllerId,
         sessionId: claims.sessionId,
         controllerId: claims.controllerId,
+        guestTokenJti: claims.jti,
       };
     }
 
@@ -224,21 +229,24 @@ export class CatalogController {
         await this.ctx.sessionCoordinator.assertValidGuestController(
           claims.sessionId,
           claims.controllerId,
+          claims.guestTokenJti,
         );
       } else if (claims.actorKind === 'user') {
-        const userRec = await this.ctx.usersRepo.findById(Number(claims.sub));
-        if (!userRec) {
-          throw new DomainAuthError(401, 'USER_NOT_FOUND', 'User account no longer exists');
+        if (claims.userSessionJti) {
+          await this.ctx.authService.assertActiveUserSession(
+            Number(claims.sub),
+            claims.userSessionJti,
+          );
+        } else {
+          const userRec = await this.ctx.usersRepo.findById(Number(claims.sub));
+          if (!userRec) {
+            throw new DomainAuthError(401, 'USER_NOT_FOUND', 'User account no longer exists');
+          }
         }
       }
     } else {
       const user = await tryOptionalUser(this.ctx, req);
-      if (user) {
-        const userRec = await this.ctx.usersRepo.findById(user.sub);
-        if (!userRec) {
-          throw new DomainAuthError(401, 'USER_NOT_FOUND', 'User account no longer exists');
-        }
-      } else {
+      if (!user) {
         const guestJwt = extractGuestToken(req);
         if (!guestJwt) {
           await requireUser(this.ctx, req);
@@ -247,6 +255,7 @@ export class CatalogController {
           await this.ctx.sessionCoordinator.assertValidGuestController(
             claims.sessionId,
             claims.controllerId,
+            claims.jti,
           );
         }
       }

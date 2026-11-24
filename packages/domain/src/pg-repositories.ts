@@ -23,9 +23,10 @@ import type {
   SongRecord,
   SongVerifiedSourceRecord,
   UserRecord,
+  UserSessionRecord,
 } from '@yimsta/db';
 import { PgOutboxStore, acquirePgAdvisoryXactLock } from '@yimsta/db';
-import type { UserRepositoryPort } from './auth-service.js';
+import { DomainAuthError, type UserRepositoryPort } from './auth-service.js';
 import { StaleReplacementError, type MediaAssetRepositoryPort } from './media-storage.js';
 import { SessionDomainError, type SessionRepositoryPort } from './session-coordinator.js';
 import type { CatalogRepositoryPort } from './catalog-service.js';
@@ -98,6 +99,74 @@ export class PgUserRepository implements UserRepositoryPort {
     return (res.rowCount ?? 0) > 0;
   }
 
+  async createUserSession(params: {
+    id: string;
+    userId: number;
+    tokenJti: string;
+    expiresAt: Date;
+    userAgent?: string | null;
+    ipHash?: string | null;
+  }): Promise<UserSessionRecord> {
+    const res = await this.db.query(
+      `INSERT INTO user_sessions (id, user_id, token_jti, expires_at, user_agent, ip_hash)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING *`,
+      [
+        params.id,
+        params.userId,
+        params.tokenJti,
+        params.expiresAt,
+        params.userAgent ?? null,
+        params.ipHash ?? null,
+      ],
+    );
+    return this.mapUserSession(res.rows[0]);
+  }
+
+  async findUserSessionByJti(tokenJti: string): Promise<UserSessionRecord | null> {
+    const res = await this.db.query(
+      'SELECT * FROM user_sessions WHERE token_jti = $1 LIMIT 1',
+      [tokenJti],
+    );
+    return res.rows[0] ? this.mapUserSession(res.rows[0]) : null;
+  }
+
+  async touchUserSession(tokenJti: string, at: Date): Promise<void> {
+    await this.db.query(
+      `UPDATE user_sessions
+       SET last_used_at = $2
+       WHERE token_jti = $1 AND revoked_at IS NULL`,
+      [tokenJti, at],
+    );
+  }
+
+  async revokeUserSessionByJti(tokenJti: string, at = new Date()): Promise<boolean> {
+    const res = await this.db.query(
+      `UPDATE user_sessions
+       SET revoked_at = COALESCE(revoked_at, $2)
+       WHERE token_jti = $1 AND revoked_at IS NULL`,
+      [tokenJti, at],
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async revokeUserSessionsByUserId(userId: number, at = new Date()): Promise<number> {
+    const res = await this.db.query(
+      `UPDATE user_sessions
+       SET revoked_at = COALESCE(revoked_at, $2)
+       WHERE user_id = $1 AND revoked_at IS NULL`,
+      [userId, at],
+    );
+    return res.rowCount ?? 0;
+  }
+
+  async withLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {
+    return this.db.withTransaction(async (_tx, client) => {
+      await acquirePgAdvisoryXactLock(client, lockKey);
+      return fn();
+    });
+  }
+
   private mapUser(row: any): UserRecord {
     return {
       id: row.id,
@@ -106,6 +175,20 @@ export class PgUserRepository implements UserRepositoryPort {
       role: row.role,
       createdAt: new Date(row.created_at),
       updatedAt: new Date(row.updated_at),
+    };
+  }
+
+  private mapUserSession(row: any): UserSessionRecord {
+    return {
+      id: row.id,
+      userId: Number(row.user_id),
+      tokenJti: row.token_jti,
+      createdAt: new Date(row.created_at),
+      expiresAt: new Date(row.expires_at),
+      revokedAt: row.revoked_at ? new Date(row.revoked_at) : null,
+      lastUsedAt: row.last_used_at ? new Date(row.last_used_at) : null,
+      userAgent: row.user_agent ?? null,
+      ipHash: row.ip_hash ?? null,
     };
   }
 }
@@ -675,10 +758,18 @@ export class PgSessionRepository implements SessionRepositoryPort {
       `INSERT INTO room_controllers (session_id, controller_id, display_name, client_type, token_jti)
        VALUES ($1, $2, $3, $4, $5)
        ON CONFLICT (session_id, controller_id)
-       DO UPDATE SET display_name = EXCLUDED.display_name, client_type = EXCLUDED.client_type, token_jti = EXCLUDED.token_jti, revoked = FALSE, last_seen_at = NOW()
+       DO UPDATE SET
+         display_name = EXCLUDED.display_name,
+         client_type = EXCLUDED.client_type,
+         token_jti = EXCLUDED.token_jti,
+         last_seen_at = NOW()
+       WHERE room_controllers.revoked = FALSE
        RETURNING *`,
       [params.sessionId, params.controllerId, params.displayName, params.clientType, params.tokenJti],
     );
+    if (!res.rows[0]) {
+      throw new DomainAuthError(403, 'GUEST_REVOKED', 'Guest session controller has been revoked');
+    }
     const r = res.rows[0];
     return {
       id: r.id,

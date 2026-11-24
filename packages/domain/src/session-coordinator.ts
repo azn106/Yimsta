@@ -114,6 +114,7 @@ export class SessionCoordinatorService {
   private readonly seekEpochs = new Map<string, number>();
   private readonly playbackEpochs = new Map<string, number>();
   private readonly explicitlyPaused = new Set<string>();
+  private onGuestControllerRevoked?: (sessionId: string, controllerId: string) => Promise<void> | void;
 
   private bumpSeekEpoch(sessionId: string): number {
     const next = (this.seekEpochs.get(sessionId) ?? 0) + 1;
@@ -141,6 +142,12 @@ export class SessionCoordinatorService {
       heartbeatTimeoutMs: 45_000,
     },
   ) {}
+
+  setOnGuestControllerRevoked(
+    handler: (sessionId: string, controllerId: string) => Promise<void> | void,
+  ): void {
+    this.onGuestControllerRevoked = handler;
+  }
 
   async createSession(params: {
     hostUserId: number;
@@ -172,6 +179,7 @@ export class SessionCoordinatorService {
 
   async joinSession(
     input: JoinSessionRequest,
+    proof?: { guestJwt?: string },
   ): Promise<{
     sessionId: string;
     roomCode: string;
@@ -186,8 +194,50 @@ export class SessionCoordinatorService {
       throw new SessionDomainError(404, 'ROOM_NOT_FOUND', 'Room code is invalid or session has closed');
     }
 
-    const controllerId =
-      input.controllerId?.trim() || `ctrl_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const requestedControllerId = input.controllerId?.trim() || undefined;
+    const candidateGuestJwt = proof?.guestJwt?.trim() || input.guestJwt?.trim() || undefined;
+
+    let controllerId: string;
+    if (requestedControllerId && !candidateGuestJwt) {
+      throw new DomainAuthError(
+        403,
+        'GUEST_PROOF_REQUIRED',
+        'A valid guestJwt for this active room is required to reconnect with an existing controllerId',
+      );
+    }
+
+    if (candidateGuestJwt) {
+      const verified = this.auth.verifyGuestToken(candidateGuestJwt, session.id);
+      if (requestedControllerId && requestedControllerId !== verified.controllerId) {
+        throw new DomainAuthError(
+          403,
+          'GUEST_IDENTITY_MISMATCH',
+          'guestJwt does not match the requested controllerId',
+        );
+      }
+      const existingCtrl = await this.repo.findRoomController(session.id, verified.controllerId);
+      if (!existingCtrl) {
+        throw new DomainAuthError(401, 'GUEST_NOT_FOUND', 'Guest session controller is not registered');
+      }
+      if (existingCtrl.revoked) {
+        throw new DomainAuthError(
+          403,
+          'GUEST_REVOKED',
+          'Guest session controller has been revoked and cannot be restored',
+        );
+      }
+      if (existingCtrl.tokenJti !== verified.jti) {
+        throw new DomainAuthError(
+          401,
+          'GUEST_TOKEN_SUPERSEDED',
+          'Guest token has been superseded by a newer session',
+        );
+      }
+      controllerId = verified.controllerId;
+    } else {
+      controllerId = `ctrl_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    }
+
     const jti = crypto.randomUUID();
 
     const { guestJwt, claims } = this.auth.issueGuestToken({
@@ -219,15 +269,35 @@ export class SessionCoordinatorService {
 
   async leaveSession(sessionId: string, controllerId: string): Promise<void> {
     await this.repo.revokeRoomController(sessionId, controllerId);
+    await this.onGuestControllerRevoked?.(sessionId, controllerId);
   }
 
-  async assertValidGuestController(sessionId: string, controllerId: string): Promise<RoomControllerRecord> {
+  async assertValidGuestController(
+    sessionId: string,
+    controllerId: string,
+    expectedTokenJti?: string,
+  ): Promise<RoomControllerRecord> {
+    const session = await this.repo.findSessionById(sessionId);
+    if (!session || session.status !== 'active') {
+      throw new DomainAuthError(
+        403,
+        'GUEST_SESSION_CLOSED',
+        'Room session is closed or no longer active',
+      );
+    }
     const ctrl = await this.repo.findRoomController(sessionId, controllerId);
     if (!ctrl) {
       throw new DomainAuthError(401, 'GUEST_NOT_FOUND', 'Guest session controller is not registered');
     }
     if (ctrl.revoked) {
       throw new DomainAuthError(403, 'GUEST_REVOKED', 'Guest session controller has left or been revoked');
+    }
+    if (expectedTokenJti && ctrl.tokenJti !== expectedTokenJti) {
+      throw new DomainAuthError(
+        401,
+        'GUEST_TOKEN_SUPERSEDED',
+        'Guest token has been superseded by a newer session',
+      );
     }
     return ctrl;
   }
@@ -449,6 +519,7 @@ export class SessionCoordinatorService {
     userId?: number | null;
     controllerId?: string | null;
     singerName?: string | null;
+    isGuest?: boolean;
   }): Promise<SessionStateDto> {
     const coordinated = await this.coordinator.withRoomCoordination(params.sessionId, async (ctx) => {
       const session = await this.repo.findSessionById(params.sessionId);
@@ -464,6 +535,10 @@ export class SessionCoordinatorService {
       const queue = await this.repo.listQueue(params.sessionId);
       const hasPlaying = queue.some((q) => q.status === 'playing' && q.songId !== null);
 
+      const resolvedUserName = params.isGuest
+        ? (params.singerName ?? 'Guest')
+        : (params.singerName ?? params.input.singerName ?? 'Singer');
+
       const created = await this.repo.insertQueueItem({
         sessionId: params.sessionId,
         songId: found.song.id,
@@ -472,8 +547,8 @@ export class SessionCoordinatorService {
         songTitle: found.song.title,
         artistName: found.artistName,
         userId: params.userId ?? null,
-        controllerId: params.controllerId ?? params.input.controllerId ?? null,
-        userName: params.singerName ?? params.input.singerName ?? 'Singer',
+        controllerId: params.controllerId ?? null,
+        userName: resolvedUserName,
         status: hasPlaying ? 'queued' : 'playing',
       });
 
@@ -510,12 +585,17 @@ export class SessionCoordinatorService {
     userId?: number | null;
     controllerId?: string | null;
     singerName?: string | null;
+    isGuest?: boolean;
   }): Promise<{ queueItem: QueueItemRecord; state: SessionStateDto }> {
     const coordinated = await this.coordinator.withRoomCoordination(params.sessionId, async () => {
       const session = await this.repo.findSessionById(params.sessionId);
       if (!session || session.status !== 'active') {
         throw new SessionDomainError(404, 'SESSION_NOT_ACTIVE', 'Session not found or closed');
       }
+
+      const resolvedUserName = params.isGuest
+        ? (params.singerName ?? 'Guest')
+        : (params.singerName ?? params.input.singerName ?? 'Guest');
 
       // Download placeholders ALWAYS enter queued (never playing) until media.track.ready
       return this.repo.insertQueueItem({
@@ -527,7 +607,7 @@ export class SessionCoordinatorService {
         artistName: params.input.artist,
         userId: params.userId ?? null,
         controllerId: params.controllerId ?? null,
-        userName: params.singerName ?? params.input.singerName ?? 'Guest',
+        userName: resolvedUserName,
         status: 'queued',
       });
     });

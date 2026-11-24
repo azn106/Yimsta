@@ -21,10 +21,21 @@ import {
   SetupRequestSchema,
   UpdateUserRequestSchema,
 } from '@yimsta/contracts';
-import { requireAdmin, requireUser } from '../runtime/auth-guards.js';
+import { extractUserToken, requireAdmin, requireUser } from '../runtime/auth-guards.js';
 import { YIMSTA_CONTEXT, type YimstaContext } from '../runtime/yimsta-context.js';
 
-function setAuthCookie(res: Response, req: Request, ctx: YimstaContext, token: string): void {
+function buildAuthCookieOptions(
+  req: Request,
+  ctx: YimstaContext,
+  includeMaxAge: boolean,
+): {
+  httpOnly: boolean;
+  sameSite: 'lax' | 'strict' | 'none';
+  secure: boolean;
+  maxAge?: number;
+  path: string;
+  partitioned?: boolean;
+} {
   const isSecure =
     ctx.config.cookieSecure === 'true' ||
     (ctx.config.cookieSecure === 'auto' &&
@@ -34,22 +45,33 @@ function setAuthCookie(res: Response, req: Request, ctx: YimstaContext, token: s
     httpOnly: boolean;
     sameSite: 'lax' | 'strict' | 'none';
     secure: boolean;
-    maxAge: number;
+    maxAge?: number;
     path: string;
     partitioned?: boolean;
   } = {
     httpOnly: true,
     sameSite: ctx.config.previewMode ? 'none' : 'lax',
     secure: isSecure || ctx.config.previewMode,
-    maxAge: ctx.config.jwtTtlSeconds * 1000,
     path: '/',
   };
+
+  if (includeMaxAge) {
+    cookieOptions.maxAge = ctx.config.jwtTtlSeconds * 1000;
+  }
 
   if (ctx.config.previewMode) {
     cookieOptions.partitioned = true;
   }
 
-  res.cookie('yimsta_token', token, cookieOptions);
+  return cookieOptions;
+}
+
+function setAuthCookie(res: Response, req: Request, ctx: YimstaContext, token: string): void {
+  res.cookie('yimsta_token', token, buildAuthCookieOptions(req, ctx, true));
+}
+
+function clearAuthCookie(res: Response, req: Request, ctx: YimstaContext): void {
+  res.clearCookie('yimsta_token', buildAuthCookieOptions(req, ctx, false));
 }
 
 @Controller('api')
@@ -82,10 +104,17 @@ export class AuthController {
     const input = SetupRequestSchema.parse(body);
     let createdLibraryId = 0;
 
-    const result = await this.ctx.authService.completeSetup(input, async (name, libPath) => {
-      const lib = await this.ctx.catalogRepo.createLibrary(name, libPath);
-      createdLibraryId = lib.id;
-    });
+    const result = await this.ctx.authService.completeSetup(
+      input,
+      async (name, libPath) => {
+        const lib = await this.ctx.catalogRepo.createLibrary(name, libPath);
+        createdLibraryId = lib.id;
+      },
+      {
+        userAgent: req.get('user-agent') ?? null,
+        ip: req.ip ?? null,
+      },
+    );
 
     if (createdLibraryId > 0) {
       await this.ctx.catalogService.scanLibrary(createdLibraryId).catch(() => {});
@@ -114,15 +143,22 @@ export class AuthController {
     }
 
     const input = LoginRequestSchema.parse(body);
-    const result = await this.ctx.authService.login(input.username, input.password);
+    const result = await this.ctx.authService.login(input.username, input.password, {
+      userAgent: req.get('user-agent') ?? null,
+      ip: req.ip ?? null,
+    });
     setAuthCookie(res, req, this.ctx, result.token);
     return { user: result.user };
   }
 
   @Post('auth/logout')
   @HttpCode(200)
-  async logout(@Res({ passthrough: true }) res: Response) {
-    res.clearCookie('yimsta_token', { path: '/' });
+  async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const token = extractUserToken(req, 'yimsta_token');
+    if (token) {
+      await this.ctx.authService.logout(token);
+    }
+    clearAuthCookie(res, req, this.ctx);
     return { ok: true };
   }
 

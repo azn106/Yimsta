@@ -72,7 +72,7 @@ export default function GuestRoom({
       await apiRequest(`/api/karaoke/sessions/${sessionId}/queue`, {
         method: 'POST',
         sessionId,
-        body: JSON.stringify({ songId, controllerId, singerName: guestUsername }),
+        body: JSON.stringify({ songId }),
       });
       setAddedKeys((s) => new Set(s).add(key));
       onRefreshState();
@@ -107,7 +107,6 @@ export default function GuestRoom({
           spotifyUrl: track.spotifyUrl,
           youtubeUrl: track.youtubeUrl,
           artworkUrl: track.artworkUrl ?? undefined,
-          singerName: guestUsername,
         }),
       });
       setAddedKeys((s) => new Set(s).add(key));

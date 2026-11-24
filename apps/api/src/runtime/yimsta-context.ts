@@ -132,6 +132,8 @@ export interface YimstaContext {
   rateLimiter: SlidingWindowRateLimiter;
   scanQueue: Queue | null;
   onSessionStateChanged?: (sessionId: string) => Promise<void> | void;
+  onUserSessionRevoked?: (event: { userId: number; tokenJti?: string }) => Promise<void> | void;
+  onGuestControllerRevoked?: (sessionId: string, controllerId: string) => Promise<void> | void;
   close(): Promise<void>;
 }
 
@@ -561,6 +563,13 @@ export async function createYimstaContext(
       await dbHandle?.close().catch(() => {});
     },
   };
+
+  authService.setOnSessionRevoked(async (event) => {
+    await ctx.onUserSessionRevoked?.(event);
+  });
+  sessionCoordinator.setOnGuestControllerRevoked(async (sessionId, controllerId) => {
+    await ctx.onGuestControllerRevoked?.(sessionId, controllerId);
+  });
 
   return ctx;
 }

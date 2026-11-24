@@ -10,7 +10,7 @@ import type {
   UserRole,
   UserSummary,
 } from '@yimsta/contracts';
-import type { UserRecord } from '@yimsta/db';
+import type { UserRecord, UserSessionRecord } from '@yimsta/db';
 
 export class DomainAuthError extends Error {
   constructor(
@@ -41,7 +41,11 @@ export function signHs256Jwt(payload: object, secret: string): string {
   return `${signingInput}.${base64UrlEncode(sig)}`;
 }
 
-export function verifyHs256Jwt<T>(token: string, secret: string): T {
+export function verifyHs256Jwt<T>(
+  token: string,
+  secret: string,
+  options?: { ignoreExpiration?: boolean },
+): T {
   const parts = token.split('.');
   if (parts.length !== 3) {
     throw new DomainAuthError(401, 'INVALID_TOKEN', 'Malformed JWT');
@@ -66,10 +70,21 @@ export function verifyHs256Jwt<T>(token: string, secret: string): T {
   }
 
   const nowSec = Math.floor(Date.now() / 1000);
-  if (typeof parsed.exp !== 'number' || parsed.exp <= nowSec) {
+  if (!options?.ignoreExpiration && (typeof parsed.exp !== 'number' || parsed.exp <= nowSec)) {
     throw new DomainAuthError(401, 'TOKEN_EXPIRED', 'JWT has expired');
   }
   return parsed as T;
+}
+
+export interface UserSessionMetadata {
+  userAgent?: string | null;
+  ip?: string | null;
+}
+
+export interface AuthenticatedUserSession {
+  user: UserRecord;
+  session: UserSessionRecord;
+  claims: UserJwtClaims;
 }
 
 export interface UserRepositoryPort {
@@ -81,6 +96,19 @@ export interface UserRepositoryPort {
   createUser(params: { username: string; passwordHash: string; role: UserRole }): Promise<UserRecord>;
   updateUser(id: number, patch: { role?: UserRole; passwordHash?: string }): Promise<UserRecord | null>;
   deleteUser(id: number): Promise<boolean>;
+  createUserSession(params: {
+    id: string;
+    userId: number;
+    tokenJti: string;
+    expiresAt: Date;
+    userAgent?: string | null;
+    ipHash?: string | null;
+  }): Promise<UserSessionRecord>;
+  findUserSessionByJti(tokenJti: string): Promise<UserSessionRecord | null>;
+  touchUserSession(tokenJti: string, at: Date): Promise<void>;
+  revokeUserSessionByJti(tokenJti: string, at?: Date): Promise<boolean>;
+  revokeUserSessionsByUserId(userId: number, at?: Date): Promise<number>;
+  withLock?<T>(lockKey: string, fn: () => Promise<T>): Promise<T>;
 }
 
 export interface AuthServiceOptions {
@@ -99,6 +127,7 @@ export class AuthService {
   private readonly jwtTtlSeconds: number;
   private readonly guestJwtTtlSeconds: number;
   private readonly mediaTicketTtlSeconds: number;
+  private onUserSessionRevoked?: (event: { userId: number; tokenJti?: string }) => Promise<void> | void;
 
   constructor(
     usersRepo: UserRepositoryPort,
@@ -136,6 +165,24 @@ export class AuthService {
             .digest('hex');
   }
 
+  setOnSessionRevoked(
+    handler: (event: { userId: number; tokenJti?: string }) => Promise<void> | void,
+  ): void {
+    this.onUserSessionRevoked = handler;
+  }
+
+  private async runWithLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {
+    if (this.usersRepo.withLock) {
+      return this.usersRepo.withLock(lockKey, fn);
+    }
+    return fn();
+  }
+
+  private hashIp(ip?: string | null): string | null {
+    if (!ip) return null;
+    return crypto.createHmac('sha256', this.jwtSecret).update(ip).digest('hex');
+  }
+
   async isSetupCompleted(): Promise<boolean> {
     return (await this.usersRepo.countUsers()) > 0;
   }
@@ -143,26 +190,39 @@ export class AuthService {
   async completeSetup(
     input: SetupRequest,
     onCreateInitialLibrary: (name: string, libPath: string) => Promise<void> = async () => {},
+    metadata?: UserSessionMetadata,
   ): Promise<{ user: UserSummary; token: string }> {
     const existingCount = await this.usersRepo.countUsers();
     if (existingCount > 0) {
       throw new DomainAuthError(409, 'SETUP_ALREADY_COMPLETED', 'Initial setup already completed');
     }
     const passwordHash = await bcrypt.hash(input.password, 10);
-    const created = await this.usersRepo.createUser({
-      username: input.username,
-      passwordHash,
-      role: 'admin',
-    });
-    await onCreateInitialLibrary(input.libraryName, input.libraryPath);
 
-    return {
-      user: this.toSummary(created),
-      token: this.issueUserToken(created),
-    };
+    return this.runWithLock('auth:setup', async () => {
+      const countInsideLock = await this.usersRepo.countUsers();
+      if (countInsideLock > 0) {
+        throw new DomainAuthError(409, 'SETUP_ALREADY_COMPLETED', 'Initial setup already completed');
+      }
+      const created = await this.usersRepo.createUser({
+        username: input.username,
+        passwordHash,
+        role: 'admin',
+      });
+      await onCreateInitialLibrary(input.libraryName, input.libraryPath);
+      const { token } = await this.issueAndPersistUserSession(created, metadata);
+
+      return {
+        user: this.toSummary(created),
+        token,
+      };
+    });
   }
 
-  async login(username: string, password: string): Promise<{ user: UserSummary; token: string }> {
+  async login(
+    username: string,
+    password: string,
+    metadata?: UserSessionMetadata,
+  ): Promise<{ user: UserSummary; token: string }> {
     const found = await this.usersRepo.findByUsername(username);
     if (!found) {
       throw new DomainAuthError(401, 'INVALID_CREDENTIALS', 'Invalid username or password');
@@ -171,9 +231,41 @@ export class AuthService {
     if (!valid) {
       throw new DomainAuthError(401, 'INVALID_CREDENTIALS', 'Invalid username or password');
     }
+    const { token } = await this.issueAndPersistUserSession(found, metadata);
     return {
       user: this.toSummary(found),
-      token: this.issueUserToken(found),
+      token,
+    };
+  }
+
+  async issueAndPersistUserSession(
+    user: Pick<UserRecord, 'id' | 'username' | 'role'>,
+    metadata?: UserSessionMetadata,
+  ): Promise<{ token: string; claims: UserJwtClaims; session: UserSessionRecord }> {
+    const now = Math.floor(Date.now() / 1000);
+    const jti = crypto.randomUUID();
+    const exp = now + this.jwtTtlSeconds;
+    const claims: UserJwtClaims = {
+      sub: user.id,
+      username: user.username,
+      role: user.role,
+      type: 'user',
+      jti,
+      iat: now,
+      exp,
+    };
+    const session = await this.usersRepo.createUserSession({
+      id: crypto.randomUUID(),
+      userId: user.id,
+      tokenJti: jti,
+      expiresAt: new Date(exp * 1000),
+      userAgent: metadata?.userAgent ? metadata.userAgent.slice(0, 512) : null,
+      ipHash: this.hashIp(metadata?.ip),
+    });
+    return {
+      token: signHs256Jwt(claims, this.jwtSecret),
+      claims,
+      session,
     };
   }
 
@@ -197,10 +289,82 @@ export class AuthService {
 
   verifyUserToken(token: string): UserJwtClaims {
     const claims = verifyHs256Jwt<UserJwtClaims>(token, this.jwtSecret);
-    if (claims.type !== 'user' || !claims.sub) {
+    if (
+      claims.type !== 'user' ||
+      typeof claims.sub !== 'number' ||
+      claims.sub <= 0 ||
+      typeof claims.jti !== 'string' ||
+      claims.jti.length < 8
+    ) {
       throw new DomainAuthError(401, 'INVALID_USER_TOKEN', 'Invalid user token claims');
     }
     return claims;
+  }
+
+  async assertActiveUserSession(
+    userId: number,
+    tokenJti: string,
+  ): Promise<{ user: UserRecord; session: UserSessionRecord }> {
+    const session = await this.usersRepo.findUserSessionByJti(tokenJti);
+    if (!session) {
+      throw new DomainAuthError(401, 'SESSION_NOT_FOUND', 'User session does not exist or has been invalidated');
+    }
+    if (session.userId !== userId) {
+      throw new DomainAuthError(401, 'SESSION_USER_MISMATCH', 'User session does not match token subject');
+    }
+    if (session.revokedAt !== null) {
+      throw new DomainAuthError(401, 'SESSION_REVOKED', 'User session has been revoked');
+    }
+    if (session.expiresAt.getTime() <= Date.now()) {
+      throw new DomainAuthError(401, 'SESSION_EXPIRED', 'User session has expired');
+    }
+
+    const user = await this.usersRepo.findById(userId);
+    if (!user) {
+      throw new DomainAuthError(401, 'USER_NOT_FOUND', 'User account no longer exists');
+    }
+    return { user, session };
+  }
+
+  async authenticateUserToken(token: string): Promise<AuthenticatedUserSession> {
+    const claims = this.verifyUserToken(token);
+    const { user, session } = await this.assertActiveUserSession(claims.sub, claims.jti);
+
+    const now = new Date();
+    if (!session.lastUsedAt || now.getTime() - session.lastUsedAt.getTime() >= 60_000) {
+      await this.usersRepo.touchUserSession(session.tokenJti, now).catch(() => {});
+    }
+
+    return {
+      user,
+      session,
+      claims: {
+        ...claims,
+        username: user.username,
+        role: user.role,
+      },
+    };
+  }
+
+  async logout(token?: string | null): Promise<{ revoked: boolean }> {
+    if (!token) return { revoked: false };
+    try {
+      const claims = verifyHs256Jwt<UserJwtClaims>(token, this.jwtSecret, { ignoreExpiration: true });
+      if (
+        claims.type !== 'user' ||
+        typeof claims.sub !== 'number' ||
+        claims.sub <= 0 ||
+        typeof claims.jti !== 'string' ||
+        claims.jti.length < 8
+      ) {
+        return { revoked: false };
+      }
+      const revoked = await this.usersRepo.revokeUserSessionByJti(claims.jti);
+      await this.onUserSessionRevoked?.({ userId: claims.sub, tokenJti: claims.jti });
+      return { revoked };
+    } catch {
+      return { revoked: false };
+    }
   }
 
   issueGuestToken(params: {
@@ -234,7 +398,13 @@ export class AuthService {
 
   verifyGuestToken(token: string, expectedSessionId?: string): GuestJwtClaims {
     const claims = verifyHs256Jwt<GuestJwtClaims>(token, this.guestJwtSecret);
-    if (claims.role !== 'guest' || !claims.sessionId || !claims.controllerId) {
+    if (
+      claims.role !== 'guest' ||
+      !claims.sessionId ||
+      !claims.controllerId ||
+      typeof claims.jti !== 'string' ||
+      claims.jti.length < 8
+    ) {
       throw new DomainAuthError(401, 'INVALID_GUEST_TOKEN', 'Malformed guest JWT claims');
     }
     if (expectedSessionId && claims.sessionId !== expectedSessionId) {
@@ -253,6 +423,8 @@ export class AuthService {
     sub: number | string;
     sessionId?: string;
     controllerId?: string;
+    userSessionJti?: string;
+    guestTokenJti?: string;
     ttlSeconds?: number;
   }): { ticket: string; expiresAt: string; ttlSeconds: number; claims: MediaTicketClaims } {
     const rawTtl = params.ttlSeconds ?? this.mediaTicketTtlSeconds;
@@ -265,6 +437,8 @@ export class AuthService {
       songId: params.songId,
       sessionId: params.sessionId,
       controllerId: params.controllerId,
+      userSessionJti: params.userSessionJti,
+      guestTokenJti: params.guestTokenJti,
       jti: crypto.randomUUID(),
       iat: now,
       exp: now + ttlSeconds,
@@ -299,66 +473,87 @@ export class AuthService {
   }
 
   async createUser(input: CreateUserRequest): Promise<UserSummary> {
-    const existing = await this.usersRepo.findByUsername(input.username);
-    if (existing) {
-      throw new DomainAuthError(409, 'USERNAME_TAKEN', `Username "${input.username}" already exists`);
-    }
     const passwordHash = await bcrypt.hash(input.password, 10);
-    const created = await this.usersRepo.createUser({
-      username: input.username,
-      passwordHash,
-      role: input.role,
+    return this.runWithLock('auth:users', async () => {
+      const existing = await this.usersRepo.findByUsername(input.username);
+      if (existing) {
+        throw new DomainAuthError(409, 'USERNAME_TAKEN', `Username "${input.username}" already exists`);
+      }
+      const created = await this.usersRepo.createUser({
+        username: input.username,
+        passwordHash,
+        role: input.role,
+      });
+      return this.toSummary(created);
     });
-    return this.toSummary(created);
   }
 
   async updateUser(id: number, input: UpdateUserRequest): Promise<UserSummary> {
-    const target = await this.usersRepo.findById(id);
-    if (!target) {
-      throw new DomainAuthError(404, 'USER_NOT_FOUND', `User ${id} not found`);
-    }
-
-    if (target.role === 'admin' && input.role && input.role !== 'admin') {
-      const adminCount = await this.usersRepo.countAdmins();
-      if (adminCount <= 1) {
-        throw new DomainAuthError(
-          409,
-          'LAST_ADMIN_PROTECTED',
-          'Cannot demote the last remaining administrator',
-        );
-      }
-    }
-
     const passwordHash = input.password ? await bcrypt.hash(input.password, 10) : undefined;
-    const updated = await this.usersRepo.updateUser(id, {
-      role: input.role,
-      passwordHash,
+    const result = await this.runWithLock('auth:users', async () => {
+      const target = await this.usersRepo.findById(id);
+      if (!target) {
+        throw new DomainAuthError(404, 'USER_NOT_FOUND', `User ${id} not found`);
+      }
+
+      if (target.role === 'admin' && input.role && input.role !== 'admin') {
+        const adminCount = await this.usersRepo.countAdmins();
+        if (adminCount <= 1) {
+          throw new DomainAuthError(
+            409,
+            'LAST_ADMIN_PROTECTED',
+            'Cannot demote the last remaining administrator',
+          );
+        }
+      }
+
+      const updated = await this.usersRepo.updateUser(id, {
+        role: input.role,
+        passwordHash,
+      });
+      if (!updated) {
+        throw new DomainAuthError(404, 'USER_NOT_FOUND', `User ${id} not found`);
+      }
+
+      const shouldRevokeSessions = Boolean(
+        passwordHash || (input.role && input.role !== target.role),
+      );
+      if (shouldRevokeSessions) {
+        await this.usersRepo.revokeUserSessionsByUserId(id);
+      }
+
+      return { updated, shouldRevokeSessions };
     });
-    if (!updated) {
-      throw new DomainAuthError(404, 'USER_NOT_FOUND', `User ${id} not found`);
+
+    if (result.shouldRevokeSessions) {
+      await this.onUserSessionRevoked?.({ userId: id });
     }
-    return this.toSummary(updated);
+    return this.toSummary(result.updated);
   }
 
   async deleteUser(id: number, actingUserId?: number): Promise<void> {
-    const target = await this.usersRepo.findById(id);
-    if (!target) {
-      throw new DomainAuthError(404, 'USER_NOT_FOUND', `User ${id} not found`);
-    }
-    if (actingUserId !== undefined && id === actingUserId) {
-      throw new DomainAuthError(409, 'CANNOT_DELETE_SELF', 'Cannot delete your own active account');
-    }
-    if (target.role === 'admin') {
-      const adminCount = await this.usersRepo.countAdmins();
-      if (adminCount <= 1) {
-        throw new DomainAuthError(
-          409,
-          'LAST_ADMIN_PROTECTED',
-          'Cannot delete the last remaining administrator',
-        );
+    await this.runWithLock('auth:users', async () => {
+      const target = await this.usersRepo.findById(id);
+      if (!target) {
+        throw new DomainAuthError(404, 'USER_NOT_FOUND', `User ${id} not found`);
       }
-    }
-    await this.usersRepo.deleteUser(id);
+      if (actingUserId !== undefined && id === actingUserId) {
+        throw new DomainAuthError(409, 'CANNOT_DELETE_SELF', 'Cannot delete your own active account');
+      }
+      if (target.role === 'admin') {
+        const adminCount = await this.usersRepo.countAdmins();
+        if (adminCount <= 1) {
+          throw new DomainAuthError(
+            409,
+            'LAST_ADMIN_PROTECTED',
+            'Cannot delete the last remaining administrator',
+          );
+        }
+      }
+      await this.usersRepo.revokeUserSessionsByUserId(id);
+      await this.usersRepo.deleteUser(id);
+    });
+    await this.onUserSessionRevoked?.({ userId: id });
   }
 
   toSummary(user: UserRecord): UserSummary {

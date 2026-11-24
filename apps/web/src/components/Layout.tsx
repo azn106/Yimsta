@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import type { UserSummary } from '@yimsta/contracts';
-import { apiRequest } from '../lib/api.js';
+import { apiRequest, queryClient } from '../lib/api.js';
 import { detectDeviceType, type DeviceType } from '../lib/deviceDetection.js';
 import { useJukeboxPlayback } from '../engines/jukebox/JukeboxAudioEngine.js';
 import NowPlayingOverlay from './NowPlayingOverlay.js';
@@ -89,7 +89,8 @@ export default function Layout() {
   const isBottomOverlayVisible = !isRightPanelVisible && hasActivePlayback;
 
   const handleLogout = async () => {
-    await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
+    queryClient.clear();
     navigate('/login');
   };
 

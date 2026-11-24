@@ -14,6 +14,7 @@ export const JoinSessionRequestSchema = z.object({
   clientType: z.enum(['singer', 'display']).default('singer'),
   audioOutput: z.boolean().default(false),
   controllerId: z.string().trim().min(6).max(64).optional(),
+  guestJwt: z.string().trim().min(10).max(4096).optional(),
 });
 export type JoinSessionRequest = z.infer<typeof JoinSessionRequestSchema>;
 

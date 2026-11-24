@@ -23,8 +23,9 @@ import type {
   SongRecord,
   SongVerifiedSourceRecord,
   UserRecord,
+  UserSessionRecord,
 } from '@yimsta/db';
-import type { UserRepositoryPort } from './auth-service.js';
+import { DomainAuthError, type UserRepositoryPort } from './auth-service.js';
 import { StaleReplacementError, type MediaAssetRepositoryPort } from './media-storage.js';
 import type { SessionRepositoryPort } from './session-coordinator.js';
 import type { CatalogRepositoryPort } from './catalog-service.js';
@@ -85,7 +86,64 @@ export class InMemoryUserRepository implements UserRepositoryPort {
     const idx = this.store.data.users.findIndex((u) => u.id === id);
     if (idx < 0) return false;
     this.store.data.users.splice(idx, 1);
+    this.store.data.userSessions = this.store.data.userSessions.filter((s) => s.userId !== id);
     return true;
+  }
+
+  async createUserSession(params: {
+    id: string;
+    userId: number;
+    tokenJti: string;
+    expiresAt: Date;
+    userAgent?: string | null;
+    ipHash?: string | null;
+  }): Promise<UserSessionRecord> {
+    const rec: UserSessionRecord = {
+      id: params.id,
+      userId: params.userId,
+      tokenJti: params.tokenJti,
+      createdAt: new Date(),
+      expiresAt: params.expiresAt,
+      revokedAt: null,
+      lastUsedAt: null,
+      userAgent: params.userAgent ?? null,
+      ipHash: params.ipHash ?? null,
+    };
+    this.store.data.userSessions.push(rec);
+    return rec;
+  }
+
+  async findUserSessionByJti(tokenJti: string): Promise<UserSessionRecord | null> {
+    return this.store.data.userSessions.find((s) => s.tokenJti === tokenJti) ?? null;
+  }
+
+  async touchUserSession(tokenJti: string, at: Date): Promise<void> {
+    const found = this.store.data.userSessions.find((s) => s.tokenJti === tokenJti);
+    if (found && !found.revokedAt) {
+      found.lastUsedAt = at;
+    }
+  }
+
+  async revokeUserSessionByJti(tokenJti: string, at = new Date()): Promise<boolean> {
+    const found = this.store.data.userSessions.find((s) => s.tokenJti === tokenJti);
+    if (!found || found.revokedAt) return false;
+    found.revokedAt = at;
+    return true;
+  }
+
+  async revokeUserSessionsByUserId(userId: number, at = new Date()): Promise<number> {
+    let count = 0;
+    for (const s of this.store.data.userSessions) {
+      if (s.userId === userId && !s.revokedAt) {
+        s.revokedAt = at;
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  async withLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {
+    return this.store.withLock(lockKey, () => this.store.withTransaction(() => fn()));
   }
 }
 
@@ -540,10 +598,12 @@ export class InMemorySessionRepository implements SessionRepositoryPort {
       (c) => c.sessionId === params.sessionId && c.controllerId === params.controllerId,
     );
     if (existing) {
+      if (existing.revoked) {
+        throw new DomainAuthError(403, 'GUEST_REVOKED', 'Guest session controller has been revoked');
+      }
       existing.displayName = params.displayName;
       existing.clientType = params.clientType;
       existing.tokenJti = params.tokenJti;
-      existing.revoked = false;
       existing.lastSeenAt = now;
       return existing;
     }

@@ -37,6 +37,7 @@ export class LyricsController {
         await this.ctx.sessionCoordinator.assertValidGuestController(
           claims.sessionId,
           claims.controllerId,
+          claims.jti,
         );
       }
     }

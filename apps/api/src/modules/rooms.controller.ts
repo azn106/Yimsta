@@ -25,7 +25,11 @@ import {
   ReorderQueueRequestSchema,
 } from '@yimsta/contracts';
 import { DomainAuthError } from '@yimsta/domain';
-import { requireUser, requireUserOrBoundGuest } from '../runtime/auth-guards.js';
+import {
+  extractJoinProofGuestToken,
+  requireUser,
+  requireUserOrBoundGuest,
+} from '../runtime/auth-guards.js';
 import { YIMSTA_CONTEXT, type YimstaContext } from '../runtime/yimsta-context.js';
 
 @Controller('api/karaoke')
@@ -81,7 +85,10 @@ export class RoomsController {
     }
 
     const input = JoinSessionRequestSchema.parse(body);
-    return this.ctx.sessionCoordinator.joinSession(input);
+    const headerOrCookieGuestJwt = extractJoinProofGuestToken(req);
+    return this.ctx.sessionCoordinator.joinSession(input, {
+      guestJwt: input.guestJwt ?? headerOrCookieGuestJwt ?? undefined,
+    });
   }
 
   @Post('sessions/:id/leave')
@@ -155,8 +162,10 @@ export class RoomsController {
         userId: actor.kind === 'user' ? actor.claims.sub : null,
         controllerId: actor.kind === 'guest' ? actor.claims.controllerId : null,
         singerName:
-          input.singerName ??
-          (actor.kind === 'guest' ? actor.claims.displayName : actor.claims.username),
+          actor.kind === 'guest'
+            ? actor.controller.displayName || actor.claims.displayName
+            : (input.singerName ?? actor.claims.username),
+        isGuest: actor.kind === 'guest',
       });
       await this.ctx.onSessionStateChanged?.(sessionId);
       return { state };
@@ -167,8 +176,9 @@ export class RoomsController {
     const libs = await this.ctx.catalogRepo.listLibraries();
     const defaultLibraryId = dlReq.libraryId ?? libs[0]?.id ?? 1;
     const singerName =
-      dlReq.singerName ??
-      (actor.kind === 'guest' ? actor.claims.displayName : actor.claims.username);
+      actor.kind === 'guest'
+        ? actor.controller.displayName || actor.claims.displayName
+        : (dlReq.singerName ?? actor.claims.username);
     const controllerId = actor.kind === 'guest' ? actor.claims.controllerId : null;
 
     const { job } = await this.ctx.pipelineService.createDownloadJob({
@@ -198,6 +208,7 @@ export class RoomsController {
       userId: actor.kind === 'user' ? actor.claims.sub : null,
       controllerId,
       singerName,
+      isGuest: actor.kind === 'guest',
     });
     await this.ctx.onSessionStateChanged?.(sessionId);
     return { state, downloadJobId: job.id };

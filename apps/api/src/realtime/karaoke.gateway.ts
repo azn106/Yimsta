@@ -20,7 +20,7 @@ import {
   type SessionStateDto,
   type SocketJoinRoomAck,
 } from '@yimsta/contracts';
-import { SlidingWindowRateLimiter } from '@yimsta/domain';
+import { DomainAuthError, SlidingWindowRateLimiter } from '@yimsta/domain';
 import { YIMSTA_CONTEXT, type YimstaContext } from '../runtime/yimsta-context.js';
 
 function readCookieValue(cookieHeader: string | undefined, name: string): string | null {
@@ -47,6 +47,7 @@ interface SocketIdentity {
   guestSessionId?: string;
   controllerId?: string;
   clientType?: 'singer' | 'display';
+  tokenJti?: string;
 }
 
 interface JoinedRoomContext {
@@ -61,6 +62,7 @@ export class KaraokeGateway implements OnGatewayConnection, OnGatewayDisconnect 
   @WebSocketServer()
   public server!: Server;
 
+  private readonly connectedSockets = new Map<string, Socket>();
   private readonly socketIdentity = new Map<string, SocketIdentity>();
   private readonly socketRoom = new Map<string, JoinedRoomContext>();
   private readonly socketRateLimiter = new SlidingWindowRateLimiter(120, 10_000);
@@ -69,10 +71,135 @@ export class KaraokeGateway implements OnGatewayConnection, OnGatewayDisconnect 
     this.ctx.onSessionStateChanged = async (sessionId: string) => {
       await this.broadcastRoomState(sessionId);
     };
+    this.ctx.onUserSessionRevoked = async (event) => {
+      await this.invalidateUserSockets(event);
+    };
+    this.ctx.onGuestControllerRevoked = async (sessionId, controllerId) => {
+      await this.invalidateGuestControllerSockets(sessionId, controllerId);
+    };
   }
 
   private roomChannel(sessionId: string): string {
     return `room:${sessionId}`;
+  }
+
+  private async disconnectSocketWithError(
+    client: Socket,
+    code: string,
+    message: string,
+  ): Promise<void> {
+    const joined = this.socketRoom.get(client.id);
+    if (joined && typeof client.leave === 'function') {
+      await Promise.resolve(client.leave(this.roomChannel(joined.sessionId))).catch(() => {});
+    }
+    this.socketRoom.delete(client.id);
+    this.socketIdentity.delete(client.id);
+    this.connectedSockets.delete(client.id);
+    client.emit('room:error', { code, message });
+    client.disconnect(true);
+  }
+
+  async invalidateUserSockets(event: { userId: number; tokenJti?: string }): Promise<void> {
+    const entries = Array.from(this.socketIdentity.entries());
+    for (const [clientId, identity] of entries) {
+      if (identity.kind !== 'user' || identity.userId !== event.userId) continue;
+      if (event.tokenJti && identity.tokenJti !== event.tokenJti) continue;
+      const client = this.connectedSockets.get(clientId);
+      if (client) {
+        await this.disconnectSocketWithError(
+          client,
+          'SESSION_REVOKED',
+          'User session has been revoked or invalidated',
+        );
+      } else {
+        this.socketRoom.delete(clientId);
+        this.socketIdentity.delete(clientId);
+      }
+    }
+  }
+
+  async invalidateGuestControllerSockets(sessionId: string, controllerId: string): Promise<void> {
+    const entries = Array.from(this.socketIdentity.entries());
+    for (const [clientId, identity] of entries) {
+      if (
+        identity.kind !== 'guest' ||
+        identity.guestSessionId !== sessionId ||
+        identity.controllerId !== controllerId
+      ) {
+        continue;
+      }
+      const client = this.connectedSockets.get(clientId);
+      if (client) {
+        await this.disconnectSocketWithError(
+          client,
+          'GUEST_REVOKED',
+          'Guest session controller has been revoked',
+        );
+      } else {
+        this.socketRoom.delete(clientId);
+        this.socketIdentity.delete(clientId);
+      }
+    }
+  }
+
+  private async validateLiveSocketIdentity(client: Socket): Promise<SocketIdentity | null> {
+    const identity = this.socketIdentity.get(client.id);
+    if (!identity) return null;
+
+    if (identity.kind === 'user') {
+      if (!identity.userId) {
+        await this.disconnectSocketWithError(client, 'UNAUTHORIZED', 'Invalid user socket identity');
+        return null;
+      }
+      if (
+        identity.tokenJti &&
+        this.ctx.usersRepo &&
+        typeof this.ctx.usersRepo.findUserSessionByJti === 'function'
+      ) {
+        const session = await this.ctx.usersRepo.findUserSessionByJti(identity.tokenJti);
+        if (!session || session.revokedAt !== null || session.expiresAt.getTime() <= Date.now()) {
+          await this.disconnectSocketWithError(
+            client,
+            'SESSION_REVOKED',
+            'User session has been revoked or expired',
+          );
+          return null;
+        }
+      }
+      const user = await this.ctx.usersRepo.findById(identity.userId);
+      if (!user) {
+        await this.disconnectSocketWithError(
+          client,
+          'USER_NOT_FOUND',
+          'User account no longer exists',
+        );
+        return null;
+      }
+      identity.username = user.username;
+      identity.userRole = user.role;
+      return identity;
+    }
+
+    if (!identity.guestSessionId || !identity.controllerId) {
+      await this.disconnectSocketWithError(client, 'UNAUTHORIZED', 'Invalid guest socket identity');
+      return null;
+    }
+
+    try {
+      await this.ctx.sessionCoordinator.assertValidGuestController(
+        identity.guestSessionId,
+        identity.controllerId,
+        identity.tokenJti,
+      );
+      return identity;
+    } catch (err) {
+      await this.disconnectSocketWithError(
+        client,
+        err instanceof DomainAuthError ? err.code : 'GUEST_REVOKED',
+        err instanceof Error ? err.message : 'Guest session is no longer valid',
+      );
+      return null;
+    }
   }
 
   async handleConnection(client: Socket): Promise<void> {
@@ -89,14 +216,37 @@ export class KaraokeGateway implements OnGatewayConnection, OnGatewayDisconnect 
 
       if (userToken) {
         try {
+          if (typeof this.ctx.authService.authenticateUserToken === 'function') {
+            const authenticated = await this.ctx.authService.authenticateUserToken(userToken);
+            this.connectedSockets.set(client.id, client);
+            this.socketIdentity.set(client.id, {
+              kind: 'user',
+              userId: authenticated.user.id,
+              username: authenticated.user.username,
+              userRole: authenticated.user.role,
+              tokenJti: authenticated.claims.jti,
+            });
+            return;
+          }
           const claims = this.ctx.authService.verifyUserToken(userToken);
           const user = await this.ctx.usersRepo.findById(claims.sub);
           if (user) {
+            if (
+              claims.jti &&
+              typeof this.ctx.usersRepo.findUserSessionByJti === 'function'
+            ) {
+              const session = await this.ctx.usersRepo.findUserSessionByJti(claims.jti);
+              if (!session || session.revokedAt !== null || session.expiresAt.getTime() <= Date.now()) {
+                throw new DomainAuthError(401, 'SESSION_REVOKED', 'User session is inactive');
+              }
+            }
+            this.connectedSockets.set(client.id, client);
             this.socketIdentity.set(client.id, {
               kind: 'user',
-              userId: claims.sub,
-              username: claims.username,
-              userRole: claims.role,
+              userId: user.id,
+              username: user.username,
+              userRole: user.role,
+              tokenJti: claims.jti,
             });
             return;
           }
@@ -120,13 +270,16 @@ export class KaraokeGateway implements OnGatewayConnection, OnGatewayDisconnect 
       await this.ctx.sessionCoordinator.assertValidGuestController(
         claims.sessionId,
         claims.controllerId,
+        claims.jti,
       );
 
+      this.connectedSockets.set(client.id, client);
       this.socketIdentity.set(client.id, {
         kind: 'guest',
         guestSessionId: claims.sessionId,
         controllerId: claims.controllerId,
         clientType: claims.clientType,
+        tokenJti: claims.jti,
       });
     } catch (err) {
       client.emit('room:error', {
@@ -138,6 +291,7 @@ export class KaraokeGateway implements OnGatewayConnection, OnGatewayDisconnect 
   }
 
   handleDisconnect(client: Socket): void {
+    this.connectedSockets.delete(client.id);
     this.socketIdentity.delete(client.id);
     this.socketRoom.delete(client.id);
   }
@@ -151,9 +305,9 @@ export class KaraokeGateway implements OnGatewayConnection, OnGatewayDisconnect 
     @ConnectedSocket() client: Socket,
     @MessageBody() payload: unknown,
   ): Promise<SocketJoinRoomAck> {
-    const identity = this.socketIdentity.get(client.id);
+    const identity = await this.validateLiveSocketIdentity(client);
     if (!identity) {
-      return { ok: false, error: 'Unauthenticated socket connection' };
+      return { ok: false, error: 'Unauthenticated or invalidated socket connection' };
     }
     if (!this.checkSocketRateLimit(client.id)) {
       return { ok: false, error: 'Socket rate limit exceeded' };
@@ -175,14 +329,6 @@ export class KaraokeGateway implements OnGatewayConnection, OnGatewayDisconnect 
           ok: false,
           error: 'Guests cannot join with TV Stage or Host Remote authority',
         };
-      }
-      try {
-        await this.ctx.sessionCoordinator.assertValidGuestController(
-          sessionId,
-          identity.controllerId!,
-        );
-      } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : 'Guest revoked' };
       }
     }
 
@@ -248,7 +394,7 @@ export class KaraokeGateway implements OnGatewayConnection, OnGatewayDisconnect 
     @ConnectedSocket() client: Socket,
     @MessageBody() payload: unknown,
   ): Promise<{ ok: boolean; fenceToken?: number; error?: string }> {
-    const identity = this.socketIdentity.get(client.id);
+    const identity = await this.validateLiveSocketIdentity(client);
     const joined = this.socketRoom.get(client.id);
     if (!identity || identity.kind !== 'user' || !joined || (joined.role !== 'stage' && joined.role !== 'host_remote')) {
       return { ok: false, error: 'Only TV Stage or Host Remote can send host heartbeats' };
@@ -286,7 +432,7 @@ export class KaraokeGateway implements OnGatewayConnection, OnGatewayDisconnect 
     @ConnectedSocket() client: Socket,
     @MessageBody() payload: unknown,
   ): Promise<{ ok: boolean; error?: string; state?: SessionStateDto }> {
-    const identity = this.socketIdentity.get(client.id);
+    const identity = await this.validateLiveSocketIdentity(client);
     const joined = this.socketRoom.get(client.id);
     if (!identity || !joined) {
       return { ok: false, error: 'Not joined to a room' };
@@ -330,7 +476,7 @@ export class KaraokeGateway implements OnGatewayConnection, OnGatewayDisconnect 
     @ConnectedSocket() client: Socket,
     @MessageBody() payload: unknown,
   ): Promise<{ ok: boolean; error?: string }> {
-    const identity = this.socketIdentity.get(client.id);
+    const identity = await this.validateLiveSocketIdentity(client);
     const joined = this.socketRoom.get(client.id);
     if (!identity || identity.kind !== 'user' || !joined || joined.role !== 'stage') {
       return { ok: false, error: 'Only TV Stage audio authority may emit playback:sync pulses' };
@@ -377,6 +523,24 @@ export class KaraokeGateway implements OnGatewayConnection, OnGatewayDisconnect 
         });
       }
       this.server.to(this.roomChannel(sessionId)).emit('room:state', state);
+
+      if (state.session.status === 'closed') {
+        const roomEntries = Array.from(this.socketRoom.entries());
+        for (const [clientId, joined] of roomEntries) {
+          if (joined.sessionId !== sessionId) continue;
+          const client = this.connectedSockets.get(clientId);
+          this.socketRoom.delete(clientId);
+          if (client && typeof client.leave === 'function') {
+            await Promise.resolve(client.leave(this.roomChannel(sessionId))).catch(() => {});
+          }
+          const identity = this.socketIdentity.get(clientId);
+          if (identity?.kind === 'guest') {
+            this.socketIdentity.delete(clientId);
+            this.connectedSockets.delete(clientId);
+            client?.disconnect(false);
+          }
+        }
+      }
     } catch {
       // Room may no longer exist
     }

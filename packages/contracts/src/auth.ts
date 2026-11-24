@@ -69,6 +69,8 @@ export const MediaTicketClaimsSchema = z.object({
   songId: z.number().int().positive(),
   sessionId: z.string().min(1).optional(),
   controllerId: z.string().min(1).optional(),
+  userSessionJti: z.string().min(8).optional(),
+  guestTokenJti: z.string().min(8).optional(),
   jti: z.string().min(8),
   iat: z.number().int(),
   exp: z.number().int(),

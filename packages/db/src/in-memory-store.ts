@@ -24,6 +24,18 @@ export interface UserRecord {
   updatedAt: Date;
 }
 
+export interface UserSessionRecord {
+  id: string;
+  userId: number;
+  tokenJti: string;
+  createdAt: Date;
+  expiresAt: Date;
+  revokedAt: Date | null;
+  lastUsedAt: Date | null;
+  userAgent: string | null;
+  ipHash: string | null;
+}
+
 export interface LibraryRecord {
   id: number;
   name: string;
@@ -283,6 +295,7 @@ export interface MediaActivationJournalRecord {
 
 interface SnapshotData {
   users: UserRecord[];
+  userSessions: UserSessionRecord[];
   settings: Map<string, unknown>;
   libraries: LibraryRecord[];
   artists: ArtistRecord[];
@@ -342,6 +355,7 @@ export class InMemoryYimstaStore implements OutboxStorePort {
   constructor() {
     this.data = {
       users: [],
+      userSessions: [],
       settings: new Map(),
       libraries: [],
       artists: [],
