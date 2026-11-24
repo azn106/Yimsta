@@ -85,6 +85,10 @@ jobs:
         run: docker compose build api worker web
       - name: Smoke-test PostgreSQL, Redis, API, web, and Caddy startup
         run: |
+          # The production Compose file expects this external network to be
+          # provisioned by the host's Cloudflare Tunnel setup. CI creates it
+          # explicitly because GitHub-hosted runners start without that network.
+          docker network create cloudflared_bridge
           docker compose up -d postgres redis api web caddy
           API_HEALTH=""
           CADDY_HEALTH=""
@@ -104,6 +108,7 @@ jobs:
           curl --fail --silent --show-error http://127.0.0.1:80/api/health
           curl --fail --silent --show-error http://127.0.0.1:80/ > /dev/null
           docker compose down --volumes --remove-orphans
+          docker network rm cloudflared_bridge
 
   audio-engine-image:
     runs-on: ubuntu-latest
