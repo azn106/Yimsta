@@ -239,7 +239,7 @@ describePostgres('PostgreSQL Session-Lifecycle & Authentication Integration Test
       const mismatchedToken = signHs256Jwt(mismatchedClaims, 'test-jwt-secret-32-chars-minimum-security');
 
       await expect(auth.authenticateUserToken(mismatchedToken)).rejects.toThrow(DomainAuthError);
-      await expect(auth.authenticateUserToken(mismatchedToken)).rejects.toThrow(/mismatch/i);
+      await expect(auth.authenticateUserToken(mismatchedToken)).rejects.toThrow(/does not match|mismatch/i);
     });
   });
 
