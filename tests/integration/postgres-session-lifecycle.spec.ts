@@ -216,4 +216,56 @@ describePostgres('PostgreSQL Session-Lifecycle & Authentication Integration Test
       await expect(auth.authenticateUserToken(issued2.token)).rejects.toThrow(/not found|exists/i);
     });
   });
+
+  it('10. Mismatched-user authentication is rejected when token subject does not match session owner', async () => {
+    await withIsolatedSchema(async (scoped) => {
+      const userRepo = new PgUserRepository(scoped);
+      const auth = new AuthService(userRepo, {
+        jwtSecret: 'test-jwt-secret-32-chars-minimum-security',
+        guestJwtSecret: 'test-guest-secret-32-chars-minimum-security',
+      });
+
+      const userA = await userRepo.createUser({ username: 'usera', passwordHash: 'hash', role: 'user' });
+      const userB = await userRepo.createUser({ username: 'userb', passwordHash: 'hash', role: 'user' });
+
+      const issuedA = await auth.issueAndPersistUserSession(userA);
+
+      // Construct a token with User B's sub but User A's session JTI
+      const mismatchedClaims = {
+        ...issuedA.claims,
+        sub: userB.id,
+        username: userB.username,
+      };
+      const mismatchedToken = signHs256Jwt(mismatchedClaims, 'test-jwt-secret-32-chars-minimum-security');
+
+      await expect(auth.authenticateUserToken(mismatchedToken)).rejects.toThrow(DomainAuthError);
+      await expect(auth.authenticateUserToken(mismatchedToken)).rejects.toThrow(/mismatch/i);
+    });
+  });
+
+  it('11. Stale JWT administrator privileges are rejected after database role change to non-admin', async () => {
+    await withIsolatedSchema(async (scoped) => {
+      const userRepo = new PgUserRepository(scoped);
+      const auth = new AuthService(userRepo, {
+        jwtSecret: 'test-jwt-secret-32-chars-minimum-security',
+        guestJwtSecret: 'test-guest-secret-32-chars-minimum-security',
+      });
+
+      const adminUser = await userRepo.createUser({ username: 'admin1', passwordHash: 'hash', role: 'admin' });
+
+      // Issue valid token while user is admin
+      const issuedAdmin = await auth.issueAndPersistUserSession(adminUser);
+      const initialAuth = await auth.authenticateUserToken(issuedAdmin.token);
+      expect(initialAuth.user.role).toBe('admin');
+      expect(initialAuth.claims.role).toBe('admin');
+
+      // Change role in PostgreSQL to 'user'
+      await userRepo.updateUser(adminUser.id, { role: 'user' });
+
+      // Authenticate using the original token
+      const updatedAuth = await auth.authenticateUserToken(issuedAdmin.token);
+      expect(updatedAuth.user.role).toBe('user');
+      expect(updatedAuth.claims.role).toBe('user');
+    });
+  });
 });
