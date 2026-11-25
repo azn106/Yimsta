@@ -137,6 +137,7 @@ export class YtDlpTrackExecutor implements TrackDownloadExecutor {
     private readonly previewMode = false,
     private readonly maxAttempts = 3,
     private readonly retryBaseDelayMs = 1200,
+    private readonly executablePrefixArgs: string[] = [],
   ) {}
 
   async downloadAudio(params: {
@@ -186,6 +187,7 @@ export class YtDlpTrackExecutor implements TrackDownloadExecutor {
         await execFileAsync(
           bin,
           [
+            ...this.executablePrefixArgs,
             '--no-playlist',
             '--max-filesize',
             '100M',

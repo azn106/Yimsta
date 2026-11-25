@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
@@ -287,7 +288,13 @@ fs.copyFileSync(${JSON.stringify(realSamplePath)}, target);
       { mode: 0o755 },
     );
 
-    const executor = new YtDlpTrackExecutor(fakeBin, false);
+    const executor = new YtDlpTrackExecutor(
+      process.platform === 'win32' ? process.execPath : fakeBin,
+      false,
+      3,
+      1200,
+      process.platform === 'win32' ? [fakeBin] : [],
+    );
     const targetAudio = path.join(execDir, 'downloaded.mp3');
     await executor.downloadAudio({
       track: {
@@ -935,5 +942,5 @@ fs.copyFileSync(${JSON.stringify(realSamplePath)}, target);
 });
 
 function fileURLToPathSafe(): string {
-  return new URL(import.meta.url).pathname;
+  return fileURLToPath(import.meta.url);
 }

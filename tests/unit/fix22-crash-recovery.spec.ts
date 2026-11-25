@@ -456,8 +456,8 @@ describe('Fix 2.2: Complete Replacement Crash-Recovery Integrity', () => {
       (a) => a.variant === 'original' && a.state === 'active',
     );
     expect(activeOrig?.version).toBe(2);
-    expect(h.mediaStorage.resolveActivePath(h.songId, 'original')).toContain('/v2/');
-    expect(h.mediaStorage.resolveActivePath(h.songId, 'instrumental')).toContain('/v2/');
+    expect(h.mediaStorage.resolveActivePath(h.songId, 'original')).toMatch(/[\\/]v2[\\/]/);
+    expect(h.mediaStorage.resolveActivePath(h.songId, 'instrumental')).toMatch(/[\\/]v2[\\/]/);
 
     // Post-commit errors recorded durably on journal
     const journals = await h.mediaRepo.listJournals({ replacementJobId: job.id });
@@ -494,7 +494,7 @@ describe('Fix 2.2: Complete Replacement Crash-Recovery Integrity', () => {
 
     // Original stays v1, instrumental committed at v2
     expect(h.mediaStorage.resolveActivePath(h.songId, 'original')).toBe(h.v1Orig.activePath);
-    expect(h.mediaStorage.resolveActivePath(h.songId, 'instrumental')).toContain('/v2/');
+    expect(h.mediaStorage.resolveActivePath(h.songId, 'instrumental')).toMatch(/[\\/]v2[\\/]/);
   });
 
   it('9. Replace Instrumental pre-commit failure rolls back only instrumental and leaves original intact', async () => {
