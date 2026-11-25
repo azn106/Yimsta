@@ -213,7 +213,7 @@ describePostgres('PostgreSQL Session-Lifecycle & Authentication Integration Test
       // 5. Deleted user rejected
       const issued2 = await auth.issueAndPersistUserSession(user);
       await userRepo.deleteUser(user.id);
-      await expect(auth.authenticateUserToken(issued2.token)).rejects.toThrow(/not found|exists/i);
+      await expect(auth.authenticateUserToken(issued2.token)).rejects.toThrow(/does not exist|invalidated/i);
     });
   });
 
