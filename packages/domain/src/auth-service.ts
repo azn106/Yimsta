@@ -507,6 +507,7 @@ export class AuthService {
         }
       }
 
+      const oldRole = target.role;
       const updated = await this.usersRepo.updateUser(id, {
         role: input.role,
         passwordHash,
@@ -516,7 +517,7 @@ export class AuthService {
       }
 
       const shouldRevokeSessions = Boolean(
-        passwordHash || (input.role && input.role !== target.role),
+        passwordHash || (input.role && input.role !== oldRole),
       );
       if (shouldRevokeSessions) {
         await this.usersRepo.revokeUserSessionsByUserId(id);
