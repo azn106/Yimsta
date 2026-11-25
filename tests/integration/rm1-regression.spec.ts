@@ -161,9 +161,10 @@ describePostgres('RM1 PostgreSQL Final Authentication & Guest Identity Regressio
 
     // Persistence assertion: all sessions for adminUserId have revoked_at not null
     const allSessions = await scopedDbHandle.query(
-      'SELECT * FROM sessions WHERE user_id = $1',
+      'SELECT * FROM user_sessions WHERE user_id = $1',
       [adminUserId],
     );
+    expect(allSessions.rows.length).toBeGreaterThanOrEqual(2);
     for (const row of allSessions.rows) {
       expect(row.revoked_at).not.toBeNull();
     }
@@ -299,7 +300,7 @@ describePostgres('RM1 PostgreSQL Final Authentication & Guest Identity Regressio
     expect(socketA.connected).toBe(true);
 
     const ackA = await new Promise<any>((resolve) => {
-      socketA.emit('room:join', { sessionId, role: 'singer' }, resolve);
+      socketA.emit('room:join', { sessionId, role: 'guest' }, resolve);
     });
     expect(ackA?.ok).toBe(true);
 
@@ -330,7 +331,20 @@ describePostgres('RM1 PostgreSQL Final Authentication & Guest Identity Regressio
     expect(ctrlRowPost.rows[0]?.token_jti).not.toBe(claimsA.jti);
 
     // 7. Verify active socket authenticated with tokenA is immediately disconnected
-    await disconnectPromiseA;
+    await Promise.race([
+      disconnectPromiseA,
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () =>
+            reject(
+              new Error(
+                'Expected active socket authenticated with tokenA to be immediately disconnected when tokenA was superseded',
+              ),
+            ),
+          3000,
+        ),
+      ),
+    ]);
     expect(socketA.connected).toBe(false);
 
     // 8. Attempt fresh Socket.IO connection using tokenA; must be rejected
@@ -341,19 +355,30 @@ describePostgres('RM1 PostgreSQL Final Authentication & Guest Identity Regressio
       timeout: 3000,
     });
 
-    await new Promise<void>((resolve) => {
-      rejectedSocket.once('connect_error', resolve);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error('Expected tokenA reconnection attempt to be rejected')),
+        3000,
+      );
+      rejectedSocket.once('connect', () => {
+        clearTimeout(timer);
+        reject(new Error('Expected tokenA reconnection attempt to be rejected, but it connected'));
+      });
+      rejectedSocket.once('connect_error', () => {
+        clearTimeout(timer);
+        resolve();
+      });
     });
     expect(rejectedSocket.connected).toBe(false);
     rejectedSocket.disconnect();
 
-    // 9. Attempt controller event using old socket A -> must not be accepted / disconnected
-    const ackOld = await new Promise<any>((resolve) => {
-      socketA.emit('room:join', { sessionId, role: 'singer' }, (res: any) => resolve(res));
-    });
-    expect(ackOld?.ok).toBeFalsy();
+    // 9. Verify superseded tokenA is also rejected by bound guest HTTP endpoint
+    await request(httpServer)
+      .get(`/api/karaoke/sessions/${sessionId}/state`)
+      .set('x-guest-token', tokenA)
+      .expect(401);
 
-    // 10. Connect using tokenB, join same room, verify replacement identity remains valid
+    // 10. Connect using tokenB, join same room, and verify replacement identity remains valid
     const socketB = ioClient(`${baseUrl}/karaoke`, {
       auth: { token: tokenB },
       transports: ['websocket'],
@@ -367,9 +392,15 @@ describePostgres('RM1 PostgreSQL Final Authentication & Guest Identity Regressio
     expect(socketB.connected).toBe(true);
 
     const ackB = await new Promise<any>((resolve) => {
-      socketB.emit('room:join', { sessionId, role: 'singer' }, resolve);
+      socketB.emit('room:join', { sessionId, role: 'guest' }, resolve);
     });
     expect(ackB?.ok).toBe(true);
+
+    const stateResB = await request(httpServer)
+      .get(`/api/karaoke/sessions/${sessionId}/state`)
+      .set('x-guest-token', tokenB)
+      .expect(200);
+    expect(stateResB.body.state?.session?.id).toBe(sessionId);
 
     socketB.disconnect();
   });
