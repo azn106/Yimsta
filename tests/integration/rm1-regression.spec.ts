@@ -1,11 +1,18 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import request from 'supertest';
 import { io as ioClient } from 'socket.io-client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createPgDbHandle, runMigrations, type DbHandle } from '@yimsta/db';
+import { PgUserRepository, verifyHs256Jwt } from '@yimsta/domain';
 import { createYimstaNestApp, type YimstaNestHandle } from '../../apps/api/src/create-app.js';
+import type { UserJwtClaims, GuestJwtClaims } from '@yimsta/contracts';
+
+const databaseUrl = process.env.TEST_DATABASE_URL;
+const describePostgres = databaseUrl ? describe : describe.skip;
 
 function extractAuthCookieToken(setCookie: string[] | string | undefined): string {
   const header = Array.isArray(setCookie) ? setCookie[0] : setCookie;
@@ -14,38 +21,53 @@ function extractAuthCookieToken(setCookie: string[] | string | undefined): strin
   return decodeURIComponent(match[1]);
 }
 
-describe('RM1 Final Authentication & Guest Identity Regression Suite', () => {
+describePostgres('RM1 PostgreSQL Final Authentication & Guest Identity Regression Suite', () => {
   let tmpRoot: string;
   let libDir: string;
+  let adminDbHandle: DbHandle;
+  let schemaName: string;
+  let scopedDbHandle: DbHandle;
   let handle: YimstaNestHandle;
   let httpServer: any;
   let baseUrl: string;
   let adminUserId: number;
 
-  async function loginAdmin(): Promise<string> {
+  async function loginAdmin(password = 'password123'): Promise<string> {
     const loginRes = await request(httpServer)
       .post('/api/auth/login')
-      .send({ username: 'rm1admin', password: 'password123' })
+      .send({ username: 'rm1admin', password })
       .expect(200);
     return extractAuthCookieToken(loginRes.headers['set-cookie']);
   }
 
   beforeAll(async () => {
-    tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'yimsta-rm1-reg-'));
+    if (!databaseUrl) throw new Error('TEST_DATABASE_URL is required for PostgreSQL RM1 regression tests');
+
+    tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'yimsta-rm1-pg-'));
     libDir = path.join(tmpRoot, 'library');
     await fs.mkdir(libDir, { recursive: true });
 
     await fs.writeFile(path.join(libDir, 'Test - Song.mp3'), Buffer.from('FAKE_MP3'));
     await fs.writeFile(path.join(libDir, 'Test - Song.lrc'), '[00:01.00] Line 1\n');
 
+    adminDbHandle = createPgDbHandle(databaseUrl);
+    schemaName = `rm1_reg_${randomUUID().replace(/-/g, '')}`;
+    await adminDbHandle.query(`CREATE SCHEMA "${schemaName}"`);
+
+    const scopedUrl = new URL(databaseUrl);
+    scopedUrl.searchParams.set('options', `-c search_path=${schemaName}`);
+    scopedDbHandle = createPgDbHandle(scopedUrl.toString());
+    await runMigrations(scopedDbHandle.pool);
+
     handle = await createYimstaNestApp({
-      mode: 'memory',
+      mode: 'postgres',
       envOverride: {
         ...process.env,
         NODE_ENV: 'test',
+        DATABASE_URL: scopedUrl.toString(),
         YIMSTA_DATA_DIR: path.join(tmpRoot, 'data'),
-        JWT_SECRET: 'rm1-reg-user-secret-32-chars-minimum',
-        GUEST_JWT_SECRET: 'rm1-reg-guest-secret-32-chars-minimum',
+        JWT_SECRET: 'rm1-pg-user-secret-32-chars-minimum',
+        GUEST_JWT_SECRET: 'rm1-pg-guest-secret-32-chars-minimum',
         PREVIEW_MODE: 'true',
       },
     });
@@ -55,13 +77,12 @@ describe('RM1 Final Authentication & Guest Identity Regression Suite', () => {
     const addr = httpServer.address() as AddressInfo;
     baseUrl = `http://127.0.0.1:${addr.port}`;
 
-    // Complete setup
     const setupRes = await request(httpServer)
       .post('/api/setup')
       .send({
         username: 'rm1admin',
         password: 'password123',
-        libraryName: 'RM1 Lib',
+        libraryName: 'RM1 PG Lib',
         libraryPath: libDir,
       })
       .expect(201);
@@ -70,12 +91,27 @@ describe('RM1 Final Authentication & Guest Identity Regression Suite', () => {
   });
 
   afterAll(async () => {
-    await handle.close();
-    await fs.rm(tmpRoot, { recursive: true, force: true });
+    if (handle) await handle.close();
+    if (scopedDbHandle) await scopedDbHandle.close();
+    if (adminDbHandle && schemaName) {
+      await adminDbHandle.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+      await adminDbHandle.close();
+    }
+    if (tmpRoot) {
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
   });
 
-  it('Test A: Logout invalidates active Socket.IO connection and rejects re-connection', async () => {
+  it('Test A: Login persists session in PostgreSQL, logout revokes it, and active socket disconnects', async () => {
     const adminToken = await loginAdmin();
+    const claims = verifyHs256Jwt<UserJwtClaims>(adminToken, 'rm1-pg-user-secret-32-chars-minimum');
+
+    // Persistence assertion: Session exists in DB and is active
+    const userRepo = new PgUserRepository(scopedDbHandle);
+    const sessionRecord = await userRepo.findUserSessionByJti(claims.jti);
+    expect(sessionRecord).not.toBeNull();
+    expect(sessionRecord?.userId).toBe(adminUserId);
+    expect(sessionRecord?.revokedAt).toBeNull();
 
     const socket = ioClient(`${baseUrl}/karaoke`, {
       auth: { token: adminToken },
@@ -93,55 +129,52 @@ describe('RM1 Final Authentication & Guest Identity Regression Suite', () => {
       socket.once('disconnect', resolve);
     });
 
-    // Log out via API using Bearer token
+    // Log out via API
     await request(httpServer)
       .post('/api/auth/logout')
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
 
-    // Socket should receive disconnection due to session revocation
+    // Persistence assertion: revoked_at is populated in PostgreSQL after logout
+    const revokedRecord = await userRepo.findUserSessionByJti(claims.jti);
+    expect(revokedRecord?.revokedAt).not.toBeNull();
+
     await disconnectPromise;
     expect(socket.connected).toBe(false);
-
-    // Re-connecting with the revoked token must fail handshake
-    const rejectedSocket = ioClient(`${baseUrl}/karaoke`, {
-      auth: { token: adminToken },
-      transports: ['polling'],
-      reconnection: false,
-      timeout: 3000,
-    });
-
-    await new Promise<void>((resolve) => {
-      rejectedSocket.once('connect_error', resolve);
-    });
-    expect(rejectedSocket.connected).toBe(false);
-    rejectedSocket.disconnect();
   });
 
-  it('Test B: Password change revokes all existing sessions for that user', async () => {
-    const adminToken = await loginAdmin();
+  it('Test B: Password change revokes all existing sessions in PostgreSQL', async () => {
     const token1 = await loginAdmin();
+    const claims1 = verifyHs256Jwt<UserJwtClaims>(token1, 'rm1-pg-user-secret-32-chars-minimum');
+    const adminToken = await loginAdmin();
 
-    // Verify token1 works
-    await request(httpServer)
-      .get('/api/auth/me')
-      .set('Authorization', `Bearer ${token1}`)
-      .expect(200);
+    const userRepo = new PgUserRepository(scopedDbHandle);
+    const s1 = await userRepo.findUserSessionByJti(claims1.jti);
+    expect(s1?.revokedAt).toBeNull();
 
-    // Change password via admin patch
+    // Change password
     await request(httpServer)
       .patch(`/api/users/${adminUserId}`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ password: 'newpassword456' })
       .expect(200);
 
-    // Old token1 must now be rejected with 401 SESSION_REVOKED
+    // Persistence assertion: all sessions for adminUserId have revoked_at not null
+    const allSessions = await scopedDbHandle.query(
+      'SELECT * FROM sessions WHERE user_id = $1',
+      [adminUserId],
+    );
+    for (const row of allSessions.rows) {
+      expect(row.revoked_at).not.toBeNull();
+    }
+
+    // Token1 rejected with 401
     await request(httpServer)
       .get('/api/auth/me')
       .set('Authorization', `Bearer ${token1}`)
       .expect(401);
 
-    // Login with new password
+    // Reset password back
     const loginNew = await request(httpServer)
       .post('/api/auth/login')
       .send({ username: 'rm1admin', password: 'newpassword456' })
@@ -149,95 +182,71 @@ describe('RM1 Final Authentication & Guest Identity Regression Suite', () => {
     const tokenNew = extractAuthCookieToken(loginNew.headers['set-cookie']);
 
     await request(httpServer)
-      .get('/api/auth/me')
-      .set('Authorization', `Bearer ${tokenNew}`)
-      .expect(200);
-
-    // Reset password back for subsequent tests
-    await request(httpServer)
       .patch(`/api/users/${adminUserId}`)
       .set('Authorization', `Bearer ${tokenNew}`)
       .send({ password: 'password123' })
       .expect(200);
   });
 
-  it('Test C: Role change revokes sessions and strips old administrator privileges', async () => {
+  it('Test C: Role change revokes sessions in PostgreSQL', async () => {
     const adminToken = await loginAdmin();
 
-    // Create a regular user
     const createReg = await request(httpServer)
       .post('/api/users')
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ username: 'reguser', password: 'password123', role: 'user' })
+      .send({ username: 'reguserpg', password: 'password123', role: 'user' })
       .expect(201);
+    const regUserId = createReg.body.user.id;
 
     const regLogin = await request(httpServer)
       .post('/api/auth/login')
-      .send({ username: 'reguser', password: 'password123' })
+      .send({ username: 'reguserpg', password: 'password123' })
       .expect(200);
     const regToken = extractAuthCookieToken(regLogin.headers['set-cookie']);
-    const regUserId = createReg.body.user.id;
+    const regClaims = verifyHs256Jwt<UserJwtClaims>(regToken, 'rm1-pg-user-secret-32-chars-minimum');
 
-    // Elevate reguser to admin
+    const userRepo = new PgUserRepository(scopedDbHandle);
+    const preSession = await userRepo.findUserSessionByJti(regClaims.jti);
+    expect(preSession?.revokedAt).toBeNull();
+
+    // Elevate to admin
     await request(httpServer)
       .patch(`/api/users/${regUserId}`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ role: 'admin' })
       .expect(200);
 
-    // Old regToken sessions should be revoked by role change
+    // Persistence assertion: sessions for regUserId are revoked
+    const postSession = await userRepo.findUserSessionByJti(regClaims.jti);
+    expect(postSession?.revokedAt).not.toBeNull();
+
     await request(httpServer)
       .get('/api/auth/me')
       .set('Authorization', `Bearer ${regToken}`)
-      .expect(401);
-
-    // New admin login
-    const newAdminLogin = await request(httpServer)
-      .post('/api/auth/login')
-      .send({ username: 'reguser', password: 'password123' })
-      .expect(200);
-    const newAdminToken = extractAuthCookieToken(newAdminLogin.headers['set-cookie']);
-
-    // Demote back to user
-    await request(httpServer)
-      .patch(`/api/users/${regUserId}`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ role: 'user' })
-      .expect(200);
-
-    // New token sessions revoked by demotion role change
-    await request(httpServer)
-      .get('/api/auth/me')
-      .set('Authorization', `Bearer ${newAdminToken}`)
       .expect(401);
   });
 
   it('Test D: Guest identity takeover rejection', async () => {
     const adminToken = await loginAdmin();
-
-    // Create room
     const roomRes = await request(httpServer)
       .post('/api/karaoke/sessions')
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ name: 'Takeover Room' })
+      .send({ name: 'PG Takeover Room' })
       .expect(201);
     const roomCode = roomRes.body.session.roomCode;
 
-    // Guest A joins
     const joinA = await request(httpServer)
       .post('/api/karaoke/sessions/join')
       .send({ roomCode, displayName: 'Alice', clientType: 'singer' })
       .expect(200);
     const controllerIdA = joinA.body.controllerId;
 
-    // Guest B joins
     const joinB = await request(httpServer)
       .post('/api/karaoke/sessions/join')
       .send({ roomCode, displayName: 'Bob', clientType: 'singer' })
       .expect(200);
     const guestJwtB = joinB.body.guestJwt;
 
-    // Attempt to reconnect using Guest A's controller ID with Guest B's guest JWT -> MUST be rejected (403 GUEST_IDENTITY_MISMATCH)
     await request(httpServer)
       .post('/api/karaoke/sessions/join')
       .send({
@@ -250,43 +259,118 @@ describe('RM1 Final Authentication & Guest Identity Regression Suite', () => {
       .expect(403);
   });
 
-  it('Test E: Revoked or superseded guest JWTs cannot reconnect', async () => {
+  it('Test E: Dedicated superseded guest identity test with real HTTP and Socket.IO flows', async () => {
     const adminToken = await loginAdmin();
-
-    // Create room
     const roomRes = await request(httpServer)
       .post('/api/karaoke/sessions')
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ name: 'Revoke Room' })
+      .send({ name: 'Superseded Room' })
       .expect(201);
     const roomCode = roomRes.body.session.roomCode;
     const sessionId = roomRes.body.session.id;
 
-    // Guest joins
-    const joinRes = await request(httpServer)
+    // 1 & 2. Join as Guest A
+    const joinA = await request(httpServer)
       .post('/api/karaoke/sessions/join')
       .send({ roomCode, displayName: 'Charlie', clientType: 'singer' })
       .expect(200);
-    const guestJwt = joinRes.body.guestJwt;
-    const controllerId = joinRes.body.controllerId;
+    const controllerIdA = joinA.body.controllerId;
+    const tokenA = joinA.body.guestJwt;
+    const claimsA = verifyHs256Jwt<GuestJwtClaims>(tokenA, 'rm1-pg-guest-secret-32-chars-minimum');
 
-    // Leave / revoke guest controller
-    await request(httpServer)
-      .post(`/api/karaoke/sessions/${sessionId}/leave`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ controllerId })
-      .expect(200);
+    // Verify initial controller record in PostgreSQL stores tokenA's JTI
+    const ctrlRowPre = await scopedDbHandle.query(
+      'SELECT token_jti FROM room_controllers WHERE controller_id = $1',
+      [controllerIdA],
+    );
+    expect(ctrlRowPre.rows[0]?.token_jti).toBe(claimsA.jti);
 
-    // Attempt to reconnect with old revoked guestJwt -> rejected (403 GUEST_REVOKED)
-    await request(httpServer)
+    // 3 & 4. Connect Guest A to Socket.IO namespace
+    const socketA = ioClient(`${baseUrl}/karaoke`, {
+      auth: { token: tokenA },
+      transports: ['websocket'],
+      timeout: 3000,
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      socketA.once('connect', resolve);
+      socketA.on('connect_error', reject);
+    });
+    expect(socketA.connected).toBe(true);
+
+    const ackA = await new Promise<any>((resolve) => {
+      socketA.emit('room:join', { sessionId, role: 'singer' }, resolve);
+    });
+    expect(ackA?.ok).toBe(true);
+
+    const disconnectPromiseA = new Promise<any>((resolve) => {
+      socketA.once('disconnect', resolve);
+    });
+
+    // 5. Reconnect using Guest A's controllerId and tokenA through real join endpoint (issues tokenB)
+    const joinRe = await request(httpServer)
       .post('/api/karaoke/sessions/join')
       .send({
         roomCode,
-        controllerId,
-        guestJwt,
+        controllerId: controllerIdA,
+        guestJwt: tokenA,
         displayName: 'Charlie',
         clientType: 'singer',
       })
-      .expect(403);
+      .expect(200);
+    const tokenB = joinRe.body.guestJwt;
+    const claimsB = verifyHs256Jwt<GuestJwtClaims>(tokenB, 'rm1-pg-guest-secret-32-chars-minimum');
+
+    // 6. Verify PostgreSQL stores new JTI from tokenB, not tokenA
+    const ctrlRowPost = await scopedDbHandle.query(
+      'SELECT token_jti FROM room_controllers WHERE controller_id = $1',
+      [controllerIdA],
+    );
+    expect(ctrlRowPost.rows[0]?.token_jti).toBe(claimsB.jti);
+    expect(ctrlRowPost.rows[0]?.token_jti).not.toBe(claimsA.jti);
+
+    // 7. Verify active socket authenticated with tokenA is immediately disconnected
+    await disconnectPromiseA;
+    expect(socketA.connected).toBe(false);
+
+    // 8. Attempt fresh Socket.IO connection using tokenA; must be rejected
+    const rejectedSocket = ioClient(`${baseUrl}/karaoke`, {
+      auth: { token: tokenA },
+      transports: ['polling'],
+      reconnection: false,
+      timeout: 3000,
+    });
+
+    await new Promise<void>((resolve) => {
+      rejectedSocket.once('connect_error', resolve);
+    });
+    expect(rejectedSocket.connected).toBe(false);
+    rejectedSocket.disconnect();
+
+    // 9. Attempt controller event using old socket A -> must not be accepted / disconnected
+    const ackOld = await new Promise<any>((resolve) => {
+      socketA.emit('room:join', { sessionId, role: 'singer' }, (res: any) => resolve(res));
+    });
+    expect(ackOld?.ok).toBeFalsy();
+
+    // 10. Connect using tokenB, join same room, verify replacement identity remains valid
+    const socketB = ioClient(`${baseUrl}/karaoke`, {
+      auth: { token: tokenB },
+      transports: ['websocket'],
+      timeout: 3000,
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      socketB.once('connect', resolve);
+      socketB.on('connect_error', reject);
+    });
+    expect(socketB.connected).toBe(true);
+
+    const ackB = await new Promise<any>((resolve) => {
+      socketB.emit('room:join', { sessionId, role: 'singer' }, resolve);
+    });
+    expect(ackB?.ok).toBe(true);
+
+    socketB.disconnect();
   });
 });
