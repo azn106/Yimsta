@@ -4,11 +4,12 @@ import {
   MessageBody,
   OnGatewayConnection,
   OnGatewayDisconnect,
+  OnGatewayInit,
   SubscribeMessage,
   WebSocketGateway,
   WebSocketServer,
 } from '@nestjs/websockets';
-import type { Server, Socket } from 'socket.io';
+import type { Namespace, Server, Socket } from 'socket.io';
 import {
   PlaybackCommandSchema,
   PlaybackSyncPulseSchema,
@@ -58,14 +59,15 @@ interface JoinedRoomContext {
 @WebSocketGateway({
   namespace: '/karaoke',
 })
-export class KaraokeGateway implements OnGatewayConnection, OnGatewayDisconnect {
+export class KaraokeGateway implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect {
   @WebSocketServer()
-  public server!: Server;
+  public server!: Namespace | Server;
 
   private readonly connectedSockets = new Map<string, Socket>();
   private readonly socketIdentity = new Map<string, SocketIdentity>();
   private readonly socketRoom = new Map<string, JoinedRoomContext>();
   private readonly socketRateLimiter = new SlidingWindowRateLimiter(120, 10_000);
+  private readonly authenticatedServers = new WeakSet<object>();
 
   constructor(@Inject(YIMSTA_CONTEXT) private readonly ctx: YimstaContext) {
     this.ctx.onSessionStateChanged = async (sessionId: string) => {
@@ -119,6 +121,20 @@ export class KaraokeGateway implements OnGatewayConnection, OnGatewayDisconnect 
   }
 
   async invalidateGuestControllerSockets(sessionId: string, controllerId: string): Promise<void> {
+    let activeTokenJti: string | null = null;
+    let revoked = true;
+    if (typeof this.ctx.sessionRepo?.findRoomController === 'function') {
+      try {
+        const ctrl = await this.ctx.sessionRepo.findRoomController(sessionId, controllerId);
+        if (ctrl && !ctrl.revoked) {
+          revoked = false;
+          activeTokenJti = ctrl.tokenJti;
+        }
+      } catch {
+        // Fail closed and disconnect all sockets for this controller if lookup fails
+      }
+    }
+
     const entries = Array.from(this.socketIdentity.entries());
     for (const [clientId, identity] of entries) {
       if (
@@ -128,12 +144,17 @@ export class KaraokeGateway implements OnGatewayConnection, OnGatewayDisconnect 
       ) {
         continue;
       }
+      if (!revoked && activeTokenJti && identity.tokenJti === activeTokenJti) {
+        continue;
+      }
       const client = this.connectedSockets.get(clientId);
       if (client) {
         await this.disconnectSocketWithError(
           client,
-          'GUEST_REVOKED',
-          'Guest session controller has been revoked',
+          revoked ? 'GUEST_REVOKED' : 'GUEST_TOKEN_SUPERSEDED',
+          revoked
+            ? 'Guest session controller has been revoked'
+            : 'Guest session token has been superseded by a newer session',
         );
       } else {
         this.socketRoom.delete(clientId);
@@ -143,7 +164,16 @@ export class KaraokeGateway implements OnGatewayConnection, OnGatewayDisconnect 
   }
 
   private async validateLiveSocketIdentity(client: Socket): Promise<SocketIdentity | null> {
-    const identity = this.socketIdentity.get(client.id);
+    let identity = this.socketIdentity.get(client.id);
+    if (!identity) {
+      const preAuthenticated = (client.data as { yimstaIdentity?: SocketIdentity } | undefined)
+        ?.yimstaIdentity;
+      if (preAuthenticated) {
+        identity = preAuthenticated;
+        this.connectedSockets.set(client.id, client);
+        this.socketIdentity.set(client.id, identity);
+      }
+    }
     if (!identity) return null;
 
     if (identity.kind === 'user') {
@@ -202,88 +232,119 @@ export class KaraokeGateway implements OnGatewayConnection, OnGatewayDisconnect 
     }
   }
 
-  async handleConnection(client: Socket): Promise<void> {
-    try {
-      const auth = (client.handshake.auth ?? {}) as Record<string, unknown>;
-      const authHeader = client.handshake.headers.authorization;
+  afterInit(server: Namespace | Server): void {
+    if (!server || typeof (server as { use?: unknown }).use !== 'function') return;
+    if (this.authenticatedServers.has(server)) return;
+    this.authenticatedServers.add(server);
 
-      const userToken =
-        (typeof auth.token === 'string' && auth.token) ||
-        (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
-          ? authHeader.slice(7).trim()
-          : null) ||
-        readCookieValue(client.handshake.headers.cookie, 'yimsta_token');
+    server.use((client: Socket, next: (err?: Error) => void) => {
+      void this.authenticateClient(client)
+        .then((identity) => {
+          const data = (client.data ??= {}) as Record<string, unknown>;
+          data.yimstaIdentity = identity;
+          next();
+        })
+        .catch((err) => {
+          const error = new Error(
+            err instanceof Error ? err.message : 'Socket authentication failed',
+          ) as Error & { data?: Record<string, unknown> };
+          error.data = {
+            code: err instanceof DomainAuthError ? err.code : 'UNAUTHORIZED',
+          };
+          next(error);
+        });
+    });
+  }
 
-      if (userToken) {
-        try {
-          if (typeof this.ctx.authService.authenticateUserToken === 'function') {
-            const authenticated = await this.ctx.authService.authenticateUserToken(userToken);
-            this.connectedSockets.set(client.id, client);
-            this.socketIdentity.set(client.id, {
-              kind: 'user',
-              userId: authenticated.user.id,
-              username: authenticated.user.username,
-              userRole: authenticated.user.role,
-              tokenJti: authenticated.claims.jti,
-            });
-            return;
-          }
-          const claims = this.ctx.authService.verifyUserToken(userToken);
-          const user = await this.ctx.usersRepo.findById(claims.sub);
-          if (user) {
-            if (
-              claims.jti &&
-              typeof this.ctx.usersRepo.findUserSessionByJti === 'function'
-            ) {
-              const session = await this.ctx.usersRepo.findUserSessionByJti(claims.jti);
-              if (!session || session.revokedAt !== null || session.expiresAt.getTime() <= Date.now()) {
-                throw new DomainAuthError(401, 'SESSION_REVOKED', 'User session is inactive');
-              }
-            }
-            this.connectedSockets.set(client.id, client);
-            this.socketIdentity.set(client.id, {
-              kind: 'user',
-              userId: user.id,
-              username: user.username,
-              userRole: user.role,
-              tokenJti: claims.jti,
-            });
-            return;
-          }
-        } catch {
-          // Check guestJwt next
+  private async authenticateClient(client: Socket): Promise<SocketIdentity> {
+    const auth = (client.handshake.auth ?? {}) as Record<string, unknown>;
+    const authHeader = client.handshake.headers.authorization;
+
+    const userToken =
+      (typeof auth.token === 'string' && auth.token) ||
+      (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : null) ||
+      readCookieValue(client.handshake.headers.cookie, 'yimsta_token');
+
+    if (userToken) {
+      try {
+        if (typeof this.ctx.authService.authenticateUserToken === 'function') {
+          const authenticated = await this.ctx.authService.authenticateUserToken(userToken);
+          return {
+            kind: 'user',
+            userId: authenticated.user.id,
+            username: authenticated.user.username,
+            userRole: authenticated.user.role,
+            tokenJti: authenticated.claims.jti,
+          };
         }
+        const claims = this.ctx.authService.verifyUserToken(userToken);
+        const user = await this.ctx.usersRepo.findById(claims.sub);
+        if (user) {
+          if (
+            claims.jti &&
+            typeof this.ctx.usersRepo.findUserSessionByJti === 'function'
+          ) {
+            const session = await this.ctx.usersRepo.findUserSessionByJti(claims.jti);
+            if (!session || session.revokedAt !== null || session.expiresAt.getTime() <= Date.now()) {
+              throw new DomainAuthError(401, 'SESSION_REVOKED', 'User session is inactive');
+            }
+          }
+          return {
+            kind: 'user',
+            userId: user.id,
+            username: user.username,
+            userRole: user.role,
+            tokenJti: claims.jti,
+          };
+        }
+      } catch {
+        // Check guestJwt next
       }
+    }
 
-      const guestToken =
-        (typeof auth.guestJwt === 'string' && auth.guestJwt) ||
-        (typeof auth.token === 'string' && auth.token) ||
-        null;
+    const guestToken =
+      (typeof auth.guestJwt === 'string' && auth.guestJwt) ||
+      (typeof auth.token === 'string' && auth.token) ||
+      null;
 
-      if (!guestToken) {
-        client.emit('room:error', { code: 'UNAUTHORIZED', message: 'Missing authentication token' });
-        client.disconnect(true);
-        return;
-      }
+    if (!guestToken) {
+      throw new DomainAuthError(401, 'UNAUTHORIZED', 'Missing authentication token');
+    }
 
-      const claims = this.ctx.authService.verifyGuestToken(guestToken);
-      await this.ctx.sessionCoordinator.assertValidGuestController(
-        claims.sessionId,
-        claims.controllerId,
-        claims.jti,
-      );
+    const claims = this.ctx.authService.verifyGuestToken(guestToken);
+    await this.ctx.sessionCoordinator.assertValidGuestController(
+      claims.sessionId,
+      claims.controllerId,
+      claims.jti,
+    );
 
+    return {
+      kind: 'guest',
+      guestSessionId: claims.sessionId,
+      controllerId: claims.controllerId,
+      clientType: claims.clientType,
+      tokenJti: claims.jti,
+    };
+  }
+
+  async handleConnection(client: Socket): Promise<void> {
+    const preAuthenticated = (client.data as { yimstaIdentity?: SocketIdentity } | undefined)
+      ?.yimstaIdentity;
+    if (preAuthenticated) {
       this.connectedSockets.set(client.id, client);
-      this.socketIdentity.set(client.id, {
-        kind: 'guest',
-        guestSessionId: claims.sessionId,
-        controllerId: claims.controllerId,
-        clientType: claims.clientType,
-        tokenJti: claims.jti,
-      });
+      this.socketIdentity.set(client.id, preAuthenticated);
+      return;
+    }
+
+    try {
+      const identity = await this.authenticateClient(client);
+      this.connectedSockets.set(client.id, client);
+      this.socketIdentity.set(client.id, identity);
     } catch (err) {
       client.emit('room:error', {
-        code: 'UNAUTHORIZED',
+        code: err instanceof DomainAuthError ? err.code : 'UNAUTHORIZED',
         message: err instanceof Error ? err.message : 'Socket authentication failed',
       });
       client.disconnect(true);

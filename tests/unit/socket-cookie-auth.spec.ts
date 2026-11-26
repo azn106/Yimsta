@@ -64,4 +64,132 @@ describe('KaraokeGateway HttpOnly cookie authentication', () => {
     );
     expect(client.disconnect).toHaveBeenCalledWith(true);
   });
+
+  it('registers handshake middleware in afterInit that sets client.data identity and rejects invalid auth before connect', async () => {
+    const token = 'signed.user.jwt';
+    const user = { id: 7, username: 'cookie-user', role: 'admin' };
+    const authService = {
+      verifyUserToken: vi.fn().mockReturnValue({
+        sub: user.id,
+        username: user.username,
+        role: user.role,
+        jti: 'user-jti-1',
+      }),
+      verifyGuestToken: vi.fn(),
+    };
+    const usersRepo = {
+      findById: vi.fn().mockResolvedValue(user),
+    };
+    const ctx = { authService, usersRepo, onSessionStateChanged: null };
+    const gateway = new KaraokeGateway(ctx as any);
+
+    let middleware: ((socket: any, next: (err?: Error) => void) => void) | undefined;
+    const fakeServer = {
+      use: vi.fn((fn) => {
+        middleware = fn;
+      }),
+    };
+    gateway.afterInit(fakeServer as any);
+    expect(middleware).toBeTypeOf('function');
+
+    // Valid cookie passes middleware and synchronizes identity onto client.data before handleConnection
+    const validSocket = {
+      id: 'mw-valid-socket',
+      data: {} as Record<string, unknown>,
+      handshake: {
+        auth: {},
+        headers: {
+          cookie: `yimsta_token=${encodeURIComponent(token)}`,
+        },
+      },
+      emit: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    await new Promise<void>((resolve, reject) => {
+      middleware!(validSocket, (err) => (err ? reject(err) : resolve()));
+    });
+    expect(validSocket.data.yimstaIdentity).toMatchObject({
+      kind: 'user',
+      userId: 7,
+      tokenJti: 'user-jti-1',
+    });
+
+    await gateway.handleConnection(validSocket as any);
+    expect(validSocket.emit).not.toHaveBeenCalled();
+    expect(validSocket.disconnect).not.toHaveBeenCalled();
+
+    // Unauthenticated socket fails middleware with Error (producing connect_error)
+    const badSocket = {
+      id: 'mw-bad-socket',
+      data: {},
+      handshake: { auth: {}, headers: {} },
+    };
+    const rejectedErr = await new Promise<Error | undefined>((resolve) => {
+      middleware!(badSocket, (err) => resolve(err));
+    });
+    expect(rejectedErr).toBeInstanceOf(Error);
+  });
+
+  it('disconnects only superseded guest sockets when controller remains active with a new tokenJti', async () => {
+    const authService = {
+      verifyUserToken: vi.fn(),
+      verifyGuestToken: vi
+        .fn()
+        .mockReturnValueOnce({
+          sessionId: 'sess-1',
+          controllerId: 'ctrl-1',
+          clientType: 'singer',
+          jti: 'jti-old',
+        })
+        .mockReturnValueOnce({
+          sessionId: 'sess-1',
+          controllerId: 'ctrl-1',
+          clientType: 'singer',
+          jti: 'jti-new',
+        }),
+    };
+    const sessionCoordinator = {
+      assertValidGuestController: vi.fn().mockResolvedValue(undefined),
+    };
+    const sessionRepo = {
+      findRoomController: vi.fn().mockResolvedValue({
+        sessionId: 'sess-1',
+        controllerId: 'ctrl-1',
+        revoked: false,
+        tokenJti: 'jti-new',
+      }),
+    };
+    const ctx = {
+      authService,
+      usersRepo: { findById: vi.fn() },
+      sessionCoordinator,
+      sessionRepo,
+      onSessionStateChanged: null,
+    };
+    const gateway = new KaraokeGateway(ctx as any);
+
+    const oldSocket = {
+      id: 'sock-old',
+      handshake: { auth: { token: 'token-old' }, headers: {} },
+      emit: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    const newSocket = {
+      id: 'sock-new',
+      handshake: { auth: { token: 'token-new' }, headers: {} },
+      emit: vi.fn(),
+      disconnect: vi.fn(),
+    };
+
+    await gateway.handleConnection(oldSocket as any);
+    await gateway.handleConnection(newSocket as any);
+    await gateway.invalidateGuestControllerSockets('sess-1', 'ctrl-1');
+
+    expect(oldSocket.emit).toHaveBeenCalledWith(
+      'room:error',
+      expect.objectContaining({ code: 'GUEST_TOKEN_SUPERSEDED' }),
+    );
+    expect(oldSocket.disconnect).toHaveBeenCalledWith(true);
+    expect(newSocket.disconnect).not.toHaveBeenCalled();
+  });
 });

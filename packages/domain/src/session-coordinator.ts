@@ -196,6 +196,7 @@ export class SessionCoordinatorService {
 
     const requestedControllerId = input.controllerId?.trim() || undefined;
     const candidateGuestJwt = proof?.guestJwt?.trim() || input.guestJwt?.trim() || undefined;
+    const isReclaim = Boolean(candidateGuestJwt);
 
     let controllerId: string;
     if (requestedControllerId && !candidateGuestJwt) {
@@ -255,6 +256,10 @@ export class SessionCoordinatorService {
       clientType: input.clientType,
       tokenJti: jti,
     });
+
+    if (isReclaim) {
+      await this.onGuestControllerRevoked?.(session.id, controllerId);
+    }
 
     return {
       sessionId: session.id,
