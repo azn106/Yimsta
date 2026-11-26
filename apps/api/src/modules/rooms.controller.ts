@@ -224,21 +224,24 @@ export class RoomsController {
       },
     });
 
+    let state;
     try {
-      const { state } = await this.ctx.sessionCoordinator.enqueueDownloadPlaceholder({
+      const res = await this.ctx.sessionCoordinator.enqueueDownloadPlaceholder({
         sessionId,
         input: dlReq,
         downloadJobId: job.id,
         actor: domainActor,
         singerName: actor.kind === 'user' ? (dlReq.singerName ?? actor.claims.username) : null,
       });
-      await this.ctx.pipelineService.dispatchDownloadTracks(tracks);
-      await this.ctx.onSessionStateChanged?.(sessionId);
-      return { state, downloadJobId: job.id };
+      state = res.state;
     } catch (err) {
       await this.ctx.pipelineService.abortUnqueuedDownloadJob(job.id).catch(() => {});
       throw err;
     }
+
+    await this.ctx.pipelineService.dispatchDownloadTracks(tracks);
+    await this.ctx.onSessionStateChanged?.(sessionId);
+    return { state, downloadJobId: job.id };
   }
 
   @Delete('sessions/:id/queue/:itemId')

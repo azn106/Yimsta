@@ -44,7 +44,7 @@ export type RoomQueueActor =
   | {
       kind: 'guest';
       controllerId: string;
-      tokenJti?: string;
+      tokenJti: string;
       displayName?: string;
       clientType?: 'singer' | 'display';
     };
@@ -540,14 +540,22 @@ export class SessionCoordinatorService {
     actor?: RoomQueueActor;
     userId?: number | null;
     controllerId?: string | null;
+    tokenJti?: string | null;
   }): RoomQueueActor {
     if (params.actor) {
+      if (params.actor.kind === 'guest' && !params.actor.tokenJti) {
+        throw new DomainAuthError(401, 'GUEST_TOKEN_REQUIRED', 'Guest actor requires a valid tokenJti');
+      }
       return params.actor;
     }
     if (params.controllerId) {
+      if (!params.tokenJti) {
+        throw new DomainAuthError(401, 'GUEST_TOKEN_REQUIRED', 'Guest controller requires a valid tokenJti');
+      }
       return {
         kind: 'guest',
         controllerId: params.controllerId,
+        tokenJti: params.tokenJti,
       };
     }
     if (params.userId !== undefined && params.userId !== null) {
@@ -605,11 +613,11 @@ export class SessionCoordinatorService {
         'Guest session controller has left or been revoked',
       );
     }
-    if (actor.tokenJti && ctrl.tokenJti !== actor.tokenJti) {
+    if (!actor.tokenJti || ctrl.tokenJti !== actor.tokenJti) {
       throw new DomainAuthError(
         401,
         'GUEST_TOKEN_SUPERSEDED',
-        'Guest token has been superseded by a newer session',
+        'Guest token has been superseded or missing required JTI',
       );
     }
     if (ctrl.clientType === 'display' || actor.clientType === 'display') {
