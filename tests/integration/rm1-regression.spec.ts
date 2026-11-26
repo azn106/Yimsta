@@ -45,7 +45,13 @@ describePostgres('RM1 PostgreSQL Final Authentication & Guest Identity Regressio
 
     tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'yimsta-rm1-pg-'));
     libDir = path.join(tmpRoot, 'library');
-    await fs.mkdir(libDir, { recursive: true });
+    const dataDir = path.join(tmpRoot, 'data');
+    const previewDataDir = path.join(tmpRoot, 'preview-data');
+    await Promise.all([
+      fs.mkdir(libDir, { recursive: true }),
+      fs.mkdir(dataDir, { recursive: true }),
+      fs.mkdir(previewDataDir, { recursive: true }),
+    ]);
 
     await fs.writeFile(path.join(libDir, 'Test - Song.mp3'), Buffer.from('FAKE_MP3'));
     await fs.writeFile(path.join(libDir, 'Test - Song.lrc'), '[00:01.00] Line 1\n');
@@ -61,11 +67,14 @@ describePostgres('RM1 PostgreSQL Final Authentication & Guest Identity Regressio
 
     handle = await createYimstaNestApp({
       mode: 'postgres',
+      redisUnavailable: true,
       envOverride: {
         ...process.env,
         NODE_ENV: 'test',
-        DATABASE_URL: scopedUrl.toString(),
-        YIMSTA_DATA_DIR: path.join(tmpRoot, 'data'),
+        DATABASE_URL: databaseUrl,
+        PREVIEW_DATABASE_URL: scopedUrl.toString(),
+        DATA_DIR: dataDir,
+        PREVIEW_DATA_DIR: previewDataDir,
         JWT_SECRET: 'rm1-pg-user-secret-32-chars-minimum',
         GUEST_JWT_SECRET: 'rm1-pg-guest-secret-32-chars-minimum',
         PREVIEW_MODE: 'true',
@@ -91,14 +100,23 @@ describePostgres('RM1 PostgreSQL Final Authentication & Guest Identity Regressio
   });
 
   afterAll(async () => {
-    if (handle) await handle.close();
-    if (scopedDbHandle) await scopedDbHandle.close();
-    if (adminDbHandle && schemaName) {
-      await adminDbHandle.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
-      await adminDbHandle.close();
-    }
-    if (tmpRoot) {
-      await fs.rm(tmpRoot, { recursive: true, force: true });
+    try {
+      if (handle) await handle.close();
+    } finally {
+      try {
+        if (scopedDbHandle) await scopedDbHandle.close();
+      } finally {
+        try {
+          if (adminDbHandle && schemaName) {
+            await adminDbHandle.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+            await adminDbHandle.close();
+          }
+        } finally {
+          if (tmpRoot) {
+            await fs.rm(tmpRoot, { recursive: true, force: true });
+          }
+        }
+      }
     }
   });
 
