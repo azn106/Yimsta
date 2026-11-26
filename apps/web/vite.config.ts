@@ -1,7 +1,6 @@
 import path from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import legacy from '@vitejs/plugin-legacy';
 import { defineConfig } from 'vite';
 import { legacyCssPlugin } from './vite-plugin-legacy-css.js';
 
@@ -34,12 +33,6 @@ export default defineConfig(() => ({
   plugins: [
     react(),
     tailwindcss(),
-    legacy({
-      targets: ['ios >= 10', 'safari >= 10', 'chrome >= 60'],
-      modernTargets: ['safari >= 14', 'ios >= 14', 'chrome >= 80', 'firefox >= 78', 'edge >= 80'],
-      modernPolyfills: true,
-      renderLegacyChunks: true,
-    }),
     fixSafari12LegacyDetector(),
     legacyCssPlugin(),
   ],

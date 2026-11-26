@@ -27,7 +27,6 @@
     "@types/jsdom": "^30.0.0",
     "@types/node": "^22.15.18",
     "@types/supertest": "^6.0.3",
-    "@vitejs/plugin-legacy": "^8.2.4",
     "@vitejs/plugin-react": "^4.4.1",
     "jsdom": "^31.0.1",
     "supertest": "^7.1.1",

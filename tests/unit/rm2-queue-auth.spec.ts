@@ -136,21 +136,55 @@ describe('RM2 Domain Room Queue Authorisation Unit Invariants', () => {
       userRole: f.otherUser.role,
       username: f.otherUser.username,
     };
+    const singerCtrl = await f.sessionRepo.findRoomController(f.roomAId, singerJoin.controllerId);
+    const singer2Ctrl = await f.sessionRepo.findRoomController(f.roomAId, singer2Join.controllerId);
+    const displayCtrl = await f.sessionRepo.findRoomController(f.roomAId, displayJoin.controllerId);
+
     const singerActor = {
       kind: 'guest' as const,
       controllerId: singerJoin.controllerId,
+      tokenJti: singerCtrl!.tokenJti,
       clientType: 'singer' as const,
     };
     const singer2Actor = {
       kind: 'guest' as const,
       controllerId: singer2Join.controllerId,
+      tokenJti: singer2Ctrl!.tokenJti,
       clientType: 'singer' as const,
     };
     const displayActor = {
       kind: 'guest' as const,
       controllerId: displayJoin.controllerId,
+      tokenJti: displayCtrl!.tokenJti,
       clientType: 'display' as const,
     };
+
+    // Explicit negative tests for guest JTI validation (missing, forged, cross-room, revoked)
+    await expect(
+      f.svc.enqueueSong({
+        sessionId: f.roomAId,
+        input: { songId: f.song1.id },
+        actor: { kind: 'guest', controllerId: singerJoin.controllerId, tokenJti: '', clientType: 'singer' },
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      f.svc.enqueueSong({
+        sessionId: f.roomAId,
+        input: { songId: f.song1.id },
+        actor: { kind: 'guest', controllerId: singerJoin.controllerId, tokenJti: 'forged_jti_999', clientType: 'singer' },
+      }),
+    ).rejects.toThrow(/superseded/i);
+
+    await expect(
+      f.svc.enqueueSong({
+        sessionId: f.roomBId,
+        input: { songId: f.song1.id },
+        actor: singerActor,
+      }),
+    ).rejects.toThrow(/not registered/i);
+
+
 
     // listActiveSessions scopes non-admins to rooms they host
     const hostSessions = await f.svc.listActiveSessions({ userId: f.hostA.id, role: 'user' });
@@ -320,6 +354,16 @@ describe('RM2 Domain Room Queue Authorisation Unit Invariants', () => {
       actor: adminActor,
     });
     expect(afterAdminRemove.queue).toHaveLength(0);
+
+    // Negative test: Revoked controller cannot mutate queue
+    await f.svc.leaveSession(f.roomAId, singer2Join.controllerId);
+    await expect(
+      f.svc.enqueueSong({
+        sessionId: f.roomAId,
+        input: { songId: f.song2.id },
+        actor: singer2Actor,
+      }),
+    ).rejects.toThrow(/revoked/i);
 
     // Closed room blocks queue mutations (RM2-03) and revoked controller blocks inside lock
     await f.svc.closeSession(f.roomAId, f.hostA.id, f.hostA.role);
