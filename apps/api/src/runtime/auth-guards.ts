@@ -86,17 +86,50 @@ export async function requireUserOrBoundGuest(
   sessionId: string,
 ): Promise<AuthenticatedActor> {
   const userToken = extractBearerOrCookieToken(req, 'yimsta_token');
+  const explicitGuestToken = extractJoinProofGuestToken(req);
+
   if (userToken) {
+    let authenticated:
+      | Awaited<ReturnType<typeof ctx.authService.authenticateUserToken>>
+      | null = null;
     try {
-      const authenticated = await ctx.authService.authenticateUserToken(userToken);
-      return {
-        kind: 'user',
-        claims: authenticated.claims,
-        user: authenticated.user,
-        session: authenticated.session,
-      };
+      authenticated = await ctx.authService.authenticateUserToken(userToken);
     } catch {
-      // May be a guest token passed via Authorization: Bearer or x-guest-token
+      // May be a guest token passed via Authorization: Bearer or stale user cookie
+    }
+
+    if (authenticated) {
+      const session = await ctx.sessionRepo.findSessionById(sessionId);
+      if (!session) {
+        throw new DomainAuthError(404, 'SESSION_NOT_FOUND', `Session ${sessionId} not found`);
+      }
+
+      if (session.hostUserId === authenticated.claims.sub || authenticated.claims.role === 'admin') {
+        return {
+          kind: 'user',
+          claims: authenticated.claims,
+          user: authenticated.user,
+          session: authenticated.session,
+        };
+      }
+
+      // Non-host, non-admin authenticated user accounts are NOT automatically room members.
+      // They must present an explicit, valid, room-bound guest identity for this session.
+      if (!explicitGuestToken) {
+        throw new DomainAuthError(
+          403,
+          'FORBIDDEN_ROOM_MEMBERSHIP',
+          'Only the room host, an administrator, or a joined room guest may access or modify this room',
+        );
+      }
+
+      const guestClaims = ctx.authService.verifyGuestToken(explicitGuestToken, sessionId);
+      const controller = await ctx.sessionCoordinator.assertValidGuestController(
+        sessionId,
+        guestClaims.controllerId,
+        guestClaims.jti,
+      );
+      return { kind: 'guest', claims: guestClaims, controller };
     }
   }
 

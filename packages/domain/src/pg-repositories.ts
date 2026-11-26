@@ -696,10 +696,16 @@ export class PgSessionRepository implements SessionRepositoryPort {
     return res.rows[0] ? this.mapSession(res.rows[0]) : null;
   }
 
-  async listActiveSessions(): Promise<SessionRecord[]> {
-    const res = await this.db.query(
-      `SELECT * FROM sessions WHERE status = 'active' ORDER BY created_at DESC`,
-    );
+  async listActiveSessions(filter?: { hostUserId?: number }): Promise<SessionRecord[]> {
+    const res =
+      filter?.hostUserId !== undefined
+        ? await this.db.query(
+            `SELECT * FROM sessions WHERE status = 'active' AND host_user_id = $1 ORDER BY created_at DESC`,
+            [filter.hostUserId],
+          )
+        : await this.db.query(
+            `SELECT * FROM sessions WHERE status = 'active' ORDER BY created_at DESC`,
+          );
     return res.rows.map((r) => this.mapSession(r));
   }
 
@@ -931,17 +937,32 @@ export class PgSessionRepository implements SessionRepositoryPort {
     return res.rows[0] ? this.mapQueueItem(res.rows[0]) : null;
   }
 
-  async deleteQueueItem(itemId: number): Promise<void> {
+  async deleteQueueItem(itemId: number, sessionId?: string): Promise<void> {
+    if (sessionId !== undefined) {
+      await this.db.query('DELETE FROM queue_items WHERE id = $1 AND session_id = $2', [
+        itemId,
+        sessionId,
+      ]);
+      return;
+    }
     await this.db.query('DELETE FROM queue_items WHERE id = $1', [itemId]);
   }
 
   async reorderQueueItems(sessionId: string, orderedIds: number[]): Promise<void> {
     await this.db.withTransaction(async (_tx, client) => {
       for (let i = 0; i < orderedIds.length; i++) {
-        await client.query(
-          'UPDATE queue_items SET position = $3 WHERE id = $1 AND session_id = $2',
+        const res = await client.query(
+          `UPDATE queue_items SET position = $3, updated_at = NOW()
+           WHERE id = $1 AND session_id = $2 AND status = 'queued'`,
           [orderedIds[i], sessionId, i],
         );
+        if ((res.rowCount ?? 0) !== 1) {
+          throw new SessionDomainError(
+            400,
+            'INVALID_REORDER_IDS',
+            'orderedItemIds may only reference upcoming queued items in this session',
+          );
+        }
       }
     });
   }
@@ -1730,6 +1751,14 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
       [jobId],
     );
     return (res.rowCount ?? 0) > 0;
+  }
+
+  async deleteDownloadJobArtifacts(jobId: string): Promise<void> {
+    await this.db.withTransaction(async (_tx, client) => {
+      await client.query(`DELETE FROM outbox_events WHERE trace_id = $1`, [jobId]);
+      await client.query(`DELETE FROM download_track_jobs WHERE download_job_id = $1`, [jobId]);
+      await client.query(`DELETE FROM download_jobs WHERE id = $1`, [jobId]);
+    });
   }
 
   async clearTerminalDownloadHistory(): Promise<number> {

@@ -260,6 +260,27 @@ export class KaraokeGateway implements OnGatewayInit, OnGatewayConnection, OnGat
     const auth = (client.handshake.auth ?? {}) as Record<string, unknown>;
     const authHeader = client.handshake.headers.authorization;
 
+    // When a client explicitly supplies auth.guestJwt (e.g., a logged-in non-host
+    // user joining someone else's room), authenticate strictly with that guestJwt
+    // rather than silently falling back to a background user cookie.
+    if (typeof auth.guestJwt === 'string' && auth.guestJwt.trim()) {
+      const explicitGuestJwt = auth.guestJwt.trim();
+      const claims = this.ctx.authService.verifyGuestToken(explicitGuestJwt);
+      await this.ctx.sessionCoordinator.assertValidGuestController(
+        claims.sessionId,
+        claims.controllerId,
+        claims.jti,
+      );
+
+      return {
+        kind: 'guest',
+        guestSessionId: claims.sessionId,
+        controllerId: claims.controllerId,
+        clientType: claims.clientType,
+        tokenJti: claims.jti,
+      };
+    }
+
     const userToken =
       (typeof auth.token === 'string' && auth.token) ||
       (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
@@ -300,14 +321,11 @@ export class KaraokeGateway implements OnGatewayInit, OnGatewayConnection, OnGat
           };
         }
       } catch {
-        // Check guestJwt next
+        // Check auth.token as guestJwt next
       }
     }
 
-    const guestToken =
-      (typeof auth.guestJwt === 'string' && auth.guestJwt) ||
-      (typeof auth.token === 'string' && auth.token) ||
-      null;
+    const guestToken = typeof auth.token === 'string' && auth.token ? auth.token : null;
 
     if (!guestToken) {
       throw new DomainAuthError(401, 'UNAUTHORIZED', 'Missing authentication token');
@@ -380,7 +398,8 @@ export class KaraokeGateway implements OnGatewayInit, OnGatewayConnection, OnGat
     }
     const { sessionId, role: requestedRole } = parsed.data;
 
-    // Enforce strict role security: guests CANNOT claim 'stage' or 'host_remote'
+    // Enforce strict role security: guests CANNOT claim 'stage' or 'host_remote',
+    // and read-only display guest tokens may only join as 'display'.
     if (identity.kind === 'guest') {
       if (identity.guestSessionId !== sessionId) {
         return { ok: false, error: 'guestJwt is bound to a different session' };
@@ -389,6 +408,12 @@ export class KaraokeGateway implements OnGatewayInit, OnGatewayConnection, OnGat
         return {
           ok: false,
           error: 'Guests cannot join with TV Stage or Host Remote authority',
+        };
+      }
+      if (identity.clientType === 'display' && requestedRole !== 'display') {
+        return {
+          ok: false,
+          error: 'Display controllers may only join with display role',
         };
       }
     }
@@ -404,13 +429,12 @@ export class KaraokeGateway implements OnGatewayInit, OnGatewayConnection, OnGat
 
       if (
         identity.kind === 'user' &&
-        (requestedRole === 'stage' || requestedRole === 'host_remote') &&
         state.session.hostUserId !== identity.userId &&
         identity.userRole !== 'admin'
       ) {
         return {
           ok: false,
-          error: 'Only the room host or an administrator can join with stage/host_remote authority',
+          error: 'Only the room host, an administrator, or a joined room guest may join this room',
         };
       }
 

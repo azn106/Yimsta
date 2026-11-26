@@ -27,7 +27,7 @@ import type {
 } from '@yimsta/db';
 import { DomainAuthError, type UserRepositoryPort } from './auth-service.js';
 import { StaleReplacementError, type MediaAssetRepositoryPort } from './media-storage.js';
-import type { SessionRepositoryPort } from './session-coordinator.js';
+import { SessionDomainError, type SessionRepositoryPort } from './session-coordinator.js';
 import type { CatalogRepositoryPort } from './catalog-service.js';
 import {
   ACTIVE_REPLACEMENT_STATUSES,
@@ -523,8 +523,12 @@ export class InMemorySessionRepository implements SessionRepositoryPort {
     return this.store.data.sessions.find((s) => s.id === sessionId) ?? null;
   }
 
-  async listActiveSessions(): Promise<SessionRecord[]> {
-    return this.store.data.sessions.filter((s) => s.status === 'active');
+  async listActiveSessions(filter?: { hostUserId?: number }): Promise<SessionRecord[]> {
+    return this.store.data.sessions.filter(
+      (s) =>
+        s.status === 'active' &&
+        (filter?.hostUserId === undefined || s.hostUserId === filter.hostUserId),
+    );
   }
 
   async listStaleActiveSessions(cutoff: Date): Promise<SessionRecord[]> {
@@ -714,15 +718,35 @@ export class InMemorySessionRepository implements SessionRepositoryPort {
     return item;
   }
 
-  async deleteQueueItem(itemId: number): Promise<void> {
-    const idx = this.store.data.queueItems.findIndex((q) => q.id === itemId);
+  async deleteQueueItem(itemId: number, sessionId?: string): Promise<void> {
+    const idx = this.store.data.queueItems.findIndex(
+      (q) => q.id === itemId && (sessionId === undefined || q.sessionId === sessionId),
+    );
     if (idx >= 0) this.store.data.queueItems.splice(idx, 1);
   }
 
   async reorderQueueItems(sessionId: string, orderedIds: number[]): Promise<void> {
+    for (const id of orderedIds) {
+      const item = this.store.data.queueItems.find(
+        (q) => q.id === id && q.sessionId === sessionId && q.status === 'queued',
+      );
+      if (!item) {
+        throw new SessionDomainError(
+          400,
+          'INVALID_REORDER_IDS',
+          'orderedItemIds may only reference upcoming queued items in this session',
+        );
+      }
+    }
+    const now = new Date();
     orderedIds.forEach((id, idx) => {
-      const item = this.store.data.queueItems.find((q) => q.id === id && q.sessionId === sessionId);
-      if (item) item.position = idx;
+      const item = this.store.data.queueItems.find(
+        (q) => q.id === id && q.sessionId === sessionId && q.status === 'queued',
+      );
+      if (item) {
+        item.position = idx;
+        item.updatedAt = now;
+      }
     });
   }
 
@@ -1191,6 +1215,23 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
       }
     }
     return true;
+  }
+
+  async deleteDownloadJobArtifacts(jobId: string): Promise<void> {
+    await this.store.withTransaction(async () => {
+      const trackIds = new Set(
+        this.store.data.downloadTrackJobs
+          .filter((t) => t.downloadJobId === jobId)
+          .map((t) => t.id),
+      );
+      this.store.data.outboxEvents = this.store.data.outboxEvents.filter(
+        (ev) => ev.traceId !== jobId && !trackIds.has(ev.aggregateId),
+      );
+      this.store.data.downloadTrackJobs = this.store.data.downloadTrackJobs.filter(
+        (t) => t.downloadJobId !== jobId,
+      );
+      this.store.data.downloadJobs = this.store.data.downloadJobs.filter((j) => j.id !== jobId);
+    });
   }
 
   async clearTerminalDownloadHistory(): Promise<number> {

@@ -24,13 +24,32 @@ import {
   PlaybackCommandSchema,
   ReorderQueueRequestSchema,
 } from '@yimsta/contracts';
-import { DomainAuthError } from '@yimsta/domain';
+import { DomainAuthError, type RoomQueueActor } from '@yimsta/domain';
 import {
+  type AuthenticatedActor,
   extractJoinProofGuestToken,
   requireUser,
   requireUserOrBoundGuest,
 } from '../runtime/auth-guards.js';
 import { YIMSTA_CONTEXT, type YimstaContext } from '../runtime/yimsta-context.js';
+
+function toDomainQueueActor(actor: AuthenticatedActor): RoomQueueActor {
+  if (actor.kind === 'guest') {
+    return {
+      kind: 'guest',
+      controllerId: actor.claims.controllerId,
+      tokenJti: actor.claims.jti,
+      displayName: actor.controller.displayName || actor.claims.displayName,
+      clientType: actor.controller.clientType,
+    };
+  }
+  return {
+    kind: 'user',
+    userId: actor.claims.sub,
+    userRole: actor.claims.role,
+    username: actor.claims.username,
+  };
+}
 
 @Controller('api/karaoke')
 export class RoomsController {
@@ -54,8 +73,11 @@ export class RoomsController {
 
   @Get('sessions')
   async listSessions(@Req() req: Request) {
-    await requireUser(this.ctx, req);
-    const sessions = await this.ctx.sessionCoordinator.listActiveSessions();
+    const user = await requireUser(this.ctx, req);
+    const sessions = await this.ctx.sessionCoordinator.listActiveSessions({
+      userId: user.sub,
+      role: user.role,
+    });
     return { sessions };
   }
 
@@ -150,6 +172,14 @@ export class RoomsController {
     @Body() body: Record<string, unknown>,
   ) {
     const actor = await requireUserOrBoundGuest(this.ctx, req, sessionId);
+    if (actor.kind === 'guest' && actor.controller.clientType === 'display') {
+      throw new DomainAuthError(
+        403,
+        'FORBIDDEN_DISPLAY_READONLY',
+        'Display controllers are read-only and cannot add songs to the queue',
+      );
+    }
+    const domainActor = toDomainQueueActor(actor);
 
     if (typeof body?.songId === 'number' || typeof body?.songId === 'string') {
       const input = EnqueueSongRequestSchema.parse({
@@ -159,31 +189,24 @@ export class RoomsController {
       const state = await this.ctx.sessionCoordinator.enqueueSong({
         sessionId,
         input,
-        userId: actor.kind === 'user' ? actor.claims.sub : null,
-        controllerId: actor.kind === 'guest' ? actor.claims.controllerId : null,
-        singerName:
-          actor.kind === 'guest'
-            ? actor.controller.displayName || actor.claims.displayName
-            : (input.singerName ?? actor.claims.username),
-        isGuest: actor.kind === 'guest',
+        actor: domainActor,
+        singerName: actor.kind === 'user' ? (input.singerName ?? actor.claims.username) : null,
       });
       await this.ctx.onSessionStateChanged?.(sessionId);
       return { state };
     }
 
-    // Download & queue on-demand flow
+    // Download & queue on-demand flow: authorize active room + actor before creating jobs
     const dlReq = EnqueueDownloadRequestSchema.parse(body);
+    await this.ctx.sessionCoordinator.assertCanMutateQueue(sessionId, domainActor);
+
     const libs = await this.ctx.catalogRepo.listLibraries();
     const defaultLibraryId = dlReq.libraryId ?? libs[0]?.id ?? 1;
-    const singerName =
-      actor.kind === 'guest'
-        ? actor.controller.displayName || actor.claims.displayName
-        : (dlReq.singerName ?? actor.claims.username);
-    const controllerId = actor.kind === 'guest' ? actor.claims.controllerId : null;
 
-    const { job } = await this.ctx.pipelineService.createDownloadJob({
+    const { job, tracks } = await this.ctx.pipelineService.createDownloadJob({
       userId: actor.kind === 'user' ? actor.claims.sub : null,
       defaultLibraryId,
+      deferQueueDispatch: true,
       request: {
         libraryId: defaultLibraryId,
         tracks: [
@@ -201,17 +224,21 @@ export class RoomsController {
       },
     });
 
-    const { state } = await this.ctx.sessionCoordinator.enqueueDownloadPlaceholder({
-      sessionId,
-      input: dlReq,
-      downloadJobId: job.id,
-      userId: actor.kind === 'user' ? actor.claims.sub : null,
-      controllerId,
-      singerName,
-      isGuest: actor.kind === 'guest',
-    });
-    await this.ctx.onSessionStateChanged?.(sessionId);
-    return { state, downloadJobId: job.id };
+    try {
+      const { state } = await this.ctx.sessionCoordinator.enqueueDownloadPlaceholder({
+        sessionId,
+        input: dlReq,
+        downloadJobId: job.id,
+        actor: domainActor,
+        singerName: actor.kind === 'user' ? (dlReq.singerName ?? actor.claims.username) : null,
+      });
+      await this.ctx.pipelineService.dispatchDownloadTracks(tracks);
+      await this.ctx.onSessionStateChanged?.(sessionId);
+      return { state, downloadJobId: job.id };
+    } catch (err) {
+      await this.ctx.pipelineService.abortUnqueuedDownloadJob(job.id).catch(() => {});
+      throw err;
+    }
   }
 
   @Delete('sessions/:id/queue/:itemId')
@@ -221,11 +248,17 @@ export class RoomsController {
     @Param('itemId', ParseIntPipe) itemId: number,
   ) {
     const actor = await requireUserOrBoundGuest(this.ctx, req, sessionId);
+    if (actor.kind === 'guest' && actor.controller.clientType === 'display') {
+      throw new DomainAuthError(
+        403,
+        'FORBIDDEN_DISPLAY_READONLY',
+        'Display controllers are read-only and cannot remove items from the queue',
+      );
+    }
     const state = await this.ctx.sessionCoordinator.removeQueueItem({
       sessionId,
       itemId,
-      actorRole: actor.kind === 'guest' ? 'guest' : actor.claims.role === 'admin' ? 'admin' : 'host',
-      actorControllerId: actor.kind === 'guest' ? actor.claims.controllerId : null,
+      actor: toDomainQueueActor(actor),
     });
     await this.ctx.onSessionStateChanged?.(sessionId);
     return { state };
@@ -237,9 +270,22 @@ export class RoomsController {
     @Param('id') sessionId: string,
     @Body() body: unknown,
   ) {
-    await this.requireHostOrAdmin(req, sessionId);
+    const actor = await requireUserOrBoundGuest(this.ctx, req, sessionId);
+    if (actor.kind === 'guest') {
+      throw new DomainAuthError(
+        403,
+        actor.controller.clientType === 'display'
+          ? 'FORBIDDEN_DISPLAY_READONLY'
+          : 'FORBIDDEN_HOST_OR_ADMIN',
+        'Only the room host or an administrator can reorder the queue',
+      );
+    }
     const input = ReorderQueueRequestSchema.parse(body);
-    const state = await this.ctx.sessionCoordinator.reorderQueue(sessionId, input.orderedItemIds);
+    const state = await this.ctx.sessionCoordinator.reorderQueue(
+      sessionId,
+      input.orderedItemIds,
+      toDomainQueueActor(actor),
+    );
     await this.ctx.onSessionStateChanged?.(sessionId);
     return { state };
   }

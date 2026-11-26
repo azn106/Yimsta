@@ -51,6 +51,7 @@ export interface PipelineRepositoryPort {
   listDownloadJobs(): Promise<Array<{ job: DownloadJobRecord; tracks: DownloadTrackJobRecord[] }>>;
   findDownloadJob(jobId: string): Promise<{ job: DownloadJobRecord; tracks: DownloadTrackJobRecord[] } | null>;
   cancelDownloadJob(jobId: string): Promise<boolean>;
+  deleteDownloadJobArtifacts(jobId: string): Promise<void>;
   clearTerminalDownloadHistory(): Promise<number>;
   updateDownloadTrackStatusWithOutbox(params: {
     trackJobId: string;
@@ -179,6 +180,7 @@ export class PipelineService {
     userId: number | null;
     defaultLibraryId: number;
     request: CreateDownloadJobRequest;
+    deferQueueDispatch?: boolean;
   }): Promise<{ job: DownloadJobRecord; tracks: DownloadTrackJobRecord[] }> {
     const libraryId = params.request.libraryId ?? params.defaultLibraryId;
     const jobId = `dl_${crypto.randomUUID()}`;
@@ -325,13 +327,24 @@ export class PipelineService {
 
     await this.repo.createDownloadJobWithTracksAndOutbox({ job, tracks, outboxEvents });
 
-    if (this.queuePort) {
+    if (!params.deferQueueDispatch && this.queuePort) {
       for (const t of tracks) {
         await this.queuePort.enqueueDownloadTrack(t.id);
       }
     }
 
     return { job, tracks };
+  }
+
+  async dispatchDownloadTracks(tracks: DownloadTrackJobRecord[]): Promise<void> {
+    if (!this.queuePort) return;
+    for (const t of tracks) {
+      await this.queuePort.enqueueDownloadTrack(t.id);
+    }
+  }
+
+  async abortUnqueuedDownloadJob(jobId: string): Promise<void> {
+    await this.repo.deleteDownloadJobArtifacts(jobId);
   }
 
   async scheduleReplacement(songId: number, req: ReplaceAudioRequest): Promise<ReplacementJobRecord> {

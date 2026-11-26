@@ -34,10 +34,25 @@ export class SessionDomainError extends Error {
   }
 }
 
+export type RoomQueueActor =
+  | {
+      kind: 'user';
+      userId: number;
+      userRole: 'admin' | 'user';
+      username?: string;
+    }
+  | {
+      kind: 'guest';
+      controllerId: string;
+      tokenJti?: string;
+      displayName?: string;
+      clientType?: 'singer' | 'display';
+    };
+
 export interface SessionRepositoryPort {
   findActiveSessionByCode(roomCode: string): Promise<SessionRecord | null>;
   findSessionById(sessionId: string): Promise<SessionRecord | null>;
-  listActiveSessions(): Promise<SessionRecord[]>;
+  listActiveSessions(filter?: { hostUserId?: number }): Promise<SessionRecord[]>;
   listStaleActiveSessions(cutoff: Date): Promise<SessionRecord[]>;
   createSession(params: {
     id: string;
@@ -82,7 +97,7 @@ export interface SessionRepositoryPort {
     status: 'queued' | 'playing';
   }): Promise<QueueItemRecord>;
   updateQueueItem(itemId: number, patch: Partial<QueueItemRecord>): Promise<QueueItemRecord | null>;
-  deleteQueueItem(itemId: number): Promise<void>;
+  deleteQueueItem(itemId: number, sessionId?: string): Promise<void>;
   reorderQueueItems(sessionId: string, orderedIds: number[]): Promise<void>;
   findSongSummary(songId: number): Promise<{ song: SongRecord; artistName: string } | null>;
   updateQueueItemsByDownloadJob(
@@ -173,7 +188,10 @@ export class SessionCoordinatorService {
     return this.getSessionState(id);
   }
 
-  async listActiveSessions(): Promise<SessionRecord[]> {
+  async listActiveSessions(actor?: { userId: number; role: 'admin' | 'user' }): Promise<SessionRecord[]> {
+    if (actor && actor.role !== 'admin') {
+      return this.repo.listActiveSessions({ hostUserId: actor.userId });
+    }
     return this.repo.listActiveSessions();
   }
 
@@ -487,7 +505,7 @@ export class SessionCoordinatorService {
       sessionId: session.id,
       queueItemId: currentItem?.id ?? state?.currentQueueItemId ?? null,
       songId: activeSongId,
-      playing: Boolean(state?.playing && activeSongId),
+      playing: session.status === 'active' && Boolean(state?.playing && activeSongId),
       positionSeconds: useCachedPos ? cachedSync!.pulse.positionSeconds : dbPositionSeconds,
       durationSeconds: useCachedPos ? cachedSync!.pulse.durationSeconds : (state?.durationSeconds ?? 0),
       variant: state?.variant ?? this.defaults.audioMode,
@@ -518,19 +536,117 @@ export class SessionCoordinatorService {
     };
   }
 
+  private resolveQueueActor(params: {
+    actor?: RoomQueueActor;
+    userId?: number | null;
+    controllerId?: string | null;
+  }): RoomQueueActor {
+    if (params.actor) {
+      return params.actor;
+    }
+    if (params.controllerId) {
+      return {
+        kind: 'guest',
+        controllerId: params.controllerId,
+      };
+    }
+    if (params.userId !== undefined && params.userId !== null) {
+      return {
+        kind: 'user',
+        userId: params.userId,
+        userRole: 'user',
+      };
+    }
+    throw new DomainAuthError(401, 'UNAUTHORIZED', 'Authenticated room host or bound guest required');
+  }
+
+  private async authorizeRoomMutationActor(
+    sessionId: string,
+    actor: RoomQueueActor,
+  ): Promise<{
+    session: SessionRecord;
+    userId: number | null;
+    controllerId: string | null;
+    verifiedDisplayName: string | null;
+    verifiedUsername: string | null;
+    isGuest: boolean;
+  }> {
+    const session = await this.repo.findSessionById(sessionId);
+    if (!session || session.status !== 'active') {
+      throw new SessionDomainError(404, 'SESSION_NOT_ACTIVE', 'Session not found or closed');
+    }
+
+    if (actor.kind === 'user') {
+      if (actor.userRole !== 'admin' && session.hostUserId !== actor.userId) {
+        throw new DomainAuthError(
+          403,
+          'FORBIDDEN_ROOM_MEMBERSHIP',
+          'Only the room host, an administrator, or a joined room guest may perform this action',
+        );
+      }
+      return {
+        session,
+        userId: actor.userId,
+        controllerId: null,
+        verifiedDisplayName: null,
+        verifiedUsername: actor.username ?? null,
+        isGuest: false,
+      };
+    }
+
+    const ctrl = await this.repo.findRoomController(sessionId, actor.controllerId);
+    if (!ctrl) {
+      throw new DomainAuthError(401, 'GUEST_NOT_FOUND', 'Guest session controller is not registered');
+    }
+    if (ctrl.revoked) {
+      throw new DomainAuthError(
+        403,
+        'GUEST_REVOKED',
+        'Guest session controller has left or been revoked',
+      );
+    }
+    if (actor.tokenJti && ctrl.tokenJti !== actor.tokenJti) {
+      throw new DomainAuthError(
+        401,
+        'GUEST_TOKEN_SUPERSEDED',
+        'Guest token has been superseded by a newer session',
+      );
+    }
+    if (ctrl.clientType === 'display' || actor.clientType === 'display') {
+      throw new DomainAuthError(
+        403,
+        'FORBIDDEN_DISPLAY_READONLY',
+        'Display controllers are read-only and cannot modify the room queue',
+      );
+    }
+
+    return {
+      session,
+      userId: null,
+      controllerId: ctrl.controllerId,
+      verifiedDisplayName: ctrl.displayName,
+      verifiedUsername: null,
+      isGuest: true,
+    };
+  }
+
+  async assertCanMutateQueue(sessionId: string, actor: RoomQueueActor): Promise<void> {
+    await this.coordinator.withRoomCoordination(sessionId, async () => {
+      await this.authorizeRoomMutationActor(sessionId, actor);
+    });
+  }
+
   async enqueueSong(params: {
     sessionId: string;
     input: EnqueueSongRequest;
+    actor?: RoomQueueActor;
     userId?: number | null;
     controllerId?: string | null;
     singerName?: string | null;
-    isGuest?: boolean;
   }): Promise<SessionStateDto> {
+    const actor = this.resolveQueueActor(params);
     const coordinated = await this.coordinator.withRoomCoordination(params.sessionId, async (ctx) => {
-      const session = await this.repo.findSessionById(params.sessionId);
-      if (!session || session.status !== 'active') {
-        throw new SessionDomainError(404, 'SESSION_NOT_ACTIVE', 'Session not found or closed');
-      }
+      const authz = await this.authorizeRoomMutationActor(params.sessionId, actor);
 
       const found = await this.repo.findSongSummary(params.input.songId);
       if (!found) {
@@ -540,9 +656,9 @@ export class SessionCoordinatorService {
       const queue = await this.repo.listQueue(params.sessionId);
       const hasPlaying = queue.some((q) => q.status === 'playing' && q.songId !== null);
 
-      const resolvedUserName = params.isGuest
-        ? (params.singerName ?? 'Guest')
-        : (params.singerName ?? params.input.singerName ?? 'Singer');
+      const resolvedUserName = authz.isGuest
+        ? (authz.verifiedDisplayName || 'Guest')
+        : (params.singerName ?? params.input.singerName ?? authz.verifiedUsername ?? 'Singer');
 
       const created = await this.repo.insertQueueItem({
         sessionId: params.sessionId,
@@ -551,8 +667,8 @@ export class SessionCoordinatorService {
         downloadStatus: 'ready',
         songTitle: found.song.title,
         artistName: found.artistName,
-        userId: params.userId ?? null,
-        controllerId: params.controllerId ?? null,
+        userId: authz.userId,
+        controllerId: authz.controllerId,
         userName: resolvedUserName,
         status: hasPlaying ? 'queued' : 'playing',
       });
@@ -587,20 +703,18 @@ export class SessionCoordinatorService {
     sessionId: string;
     input: EnqueueDownloadRequest;
     downloadJobId: string;
+    actor?: RoomQueueActor;
     userId?: number | null;
     controllerId?: string | null;
     singerName?: string | null;
-    isGuest?: boolean;
   }): Promise<{ queueItem: QueueItemRecord; state: SessionStateDto }> {
+    const actor = this.resolveQueueActor(params);
     const coordinated = await this.coordinator.withRoomCoordination(params.sessionId, async () => {
-      const session = await this.repo.findSessionById(params.sessionId);
-      if (!session || session.status !== 'active') {
-        throw new SessionDomainError(404, 'SESSION_NOT_ACTIVE', 'Session not found or closed');
-      }
+      const authz = await this.authorizeRoomMutationActor(params.sessionId, actor);
 
-      const resolvedUserName = params.isGuest
-        ? (params.singerName ?? 'Guest')
-        : (params.singerName ?? params.input.singerName ?? 'Guest');
+      const resolvedUserName = authz.isGuest
+        ? (authz.verifiedDisplayName || 'Guest')
+        : (params.singerName ?? params.input.singerName ?? authz.verifiedUsername ?? 'Guest');
 
       // Download placeholders ALWAYS enter queued (never playing) until media.track.ready
       return this.repo.insertQueueItem({
@@ -610,8 +724,8 @@ export class SessionCoordinatorService {
         downloadStatus: 'queued',
         songTitle: params.input.title,
         artistName: params.input.artist,
-        userId: params.userId ?? null,
-        controllerId: params.controllerId ?? null,
+        userId: authz.userId,
+        controllerId: authz.controllerId,
         userName: resolvedUserName,
         status: 'queued',
       });
@@ -626,27 +740,34 @@ export class SessionCoordinatorService {
   async removeQueueItem(params: {
     sessionId: string;
     itemId: number;
-    actorRole: 'host' | 'admin' | 'guest';
-    actorControllerId?: string | null;
+    actor: RoomQueueActor;
   }): Promise<SessionStateDto> {
     const coordinated = await this.coordinator.withRoomCoordination(params.sessionId, async (ctx) => {
+      const authz = await this.authorizeRoomMutationActor(params.sessionId, params.actor);
       const item = await this.repo.findQueueItemById(params.itemId);
       if (!item || item.sessionId !== params.sessionId) {
         throw new SessionDomainError(404, 'QUEUE_ITEM_NOT_FOUND', 'Queue item not found');
       }
 
-      if (params.actorRole === 'guest') {
-        if (!params.actorControllerId || item.controllerId !== params.actorControllerId) {
+      if (authz.isGuest) {
+        if (!authz.controllerId || item.controllerId !== authz.controllerId) {
           throw new DomainAuthError(
             403,
             'FORBIDDEN_QUEUE_REMOVE',
             'Guests may only remove songs they added to the queue',
           );
         }
+        if (item.status !== 'queued') {
+          throw new DomainAuthError(
+            403,
+            'FORBIDDEN_QUEUE_REMOVE_STATUS',
+            'Guests may only remove upcoming queued items before playback',
+          );
+        }
       }
 
       const wasPlaying = item.status === 'playing';
-      await this.repo.deleteQueueItem(item.id);
+      await this.repo.deleteQueueItem(item.id, params.sessionId);
       if (wasPlaying) {
         await this.promoteNextReadyInRoom(params.sessionId, ctx.fenceToken);
       }
@@ -654,8 +775,59 @@ export class SessionCoordinatorService {
     return this.getSessionState(params.sessionId, coordinated.degradedCoordination);
   }
 
-  async reorderQueue(sessionId: string, orderedIds: number[]): Promise<SessionStateDto> {
+  async reorderQueue(
+    sessionId: string,
+    orderedIds: number[],
+    actor: RoomQueueActor,
+  ): Promise<SessionStateDto> {
     const coordinated = await this.coordinator.withRoomCoordination(sessionId, async () => {
+      const authz = await this.authorizeRoomMutationActor(sessionId, actor);
+      if (authz.isGuest) {
+        throw new DomainAuthError(
+          403,
+          'FORBIDDEN_HOST_OR_ADMIN',
+          'Only the room host or an administrator can reorder the queue',
+        );
+      }
+
+      if (orderedIds.length === 0) {
+        throw new SessionDomainError(
+          400,
+          'INVALID_REORDER_IDS',
+          'orderedItemIds must contain at least one queue item ID',
+        );
+      }
+
+      const uniqueIds = new Set(orderedIds);
+      if (uniqueIds.size !== orderedIds.length) {
+        throw new SessionDomainError(
+          400,
+          'INVALID_REORDER_IDS',
+          'orderedItemIds must not contain duplicate queue item IDs',
+        );
+      }
+
+      const queue = await this.repo.listQueue(sessionId);
+      const queuedIdSet = new Set(queue.filter((q) => q.status === 'queued').map((q) => q.id));
+
+      for (const id of orderedIds) {
+        if (!queuedIdSet.has(id)) {
+          throw new SessionDomainError(
+            400,
+            'INVALID_REORDER_IDS',
+            'orderedItemIds may only reference upcoming queued items belonging to this session',
+          );
+        }
+      }
+
+      if (orderedIds.length !== queuedIdSet.size) {
+        throw new SessionDomainError(
+          400,
+          'INVALID_REORDER_IDS',
+          'orderedItemIds must include every upcoming queued item in the session',
+        );
+      }
+
       await this.repo.reorderQueueItems(sessionId, orderedIds);
     });
     return this.getSessionState(sessionId, coordinated.degradedCoordination);
