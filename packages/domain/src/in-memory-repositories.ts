@@ -1209,7 +1209,7 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
     job.status = 'cancelled';
     job.updatedAt = new Date();
     for (const t of this.store.data.downloadTrackJobs) {
-      if (t.downloadJobId === jobId && t.status !== 'ready') {
+      if (t.downloadJobId === jobId && t.status !== 'ready' && t.status !== 'failed') {
         t.status = 'cancelled';
         t.updatedAt = new Date();
       }

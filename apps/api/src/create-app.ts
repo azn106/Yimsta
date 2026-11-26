@@ -21,13 +21,24 @@ async function verifyOutboxDeadLetterConsistency(
   event: StoredOutboxEvent,
 ): Promise<ConsistencyVerificationResult> {
   if (event.aggregateType === 'download_track') {
-    const jobs = await ctx.pipelineRepo.listDownloadJobs();
+    const payload =
+      event.payload && typeof event.payload === 'object'
+        ? (event.payload as Record<string, unknown>)
+        : {};
+    const downloadJobId =
+      typeof payload.downloadJobId === 'string' ? payload.downloadJobId : null;
     let track = null as Awaited<ReturnType<typeof ctx.pipelineRepo.listDownloadJobs>>[number]['tracks'][number] | null;
-    for (const entry of jobs) {
-      const found = entry.tracks.find((t) => t.id === event.aggregateId);
-      if (found) {
-        track = found;
-        break;
+    if (downloadJobId) {
+      const foundJob = await ctx.pipelineRepo.findDownloadJob(downloadJobId);
+      track = foundJob?.tracks.find((t) => t.id === event.aggregateId) ?? null;
+    } else {
+      const jobs = await ctx.pipelineRepo.listDownloadJobs();
+      for (const entry of jobs) {
+        const found = entry.tracks.find((t) => t.id === event.aggregateId);
+        if (found) {
+          track = found;
+          break;
+        }
       }
     }
     if (!track) {
@@ -311,36 +322,101 @@ export async function createYimstaNestApp(
 
   const gateway = app.get(KaraokeGateway);
 
+  let dispatchQueue: Promise<unknown> = Promise.resolve();
+
   const dispatchOutboxOnce = async () => {
-    const affectedSessions = new Set<string>();
-    const dlUpdates: Array<{ jobId: string; status: string; songId?: number }> = [];
+    const run = dispatchQueue.catch(() => {}).then(async () => {
+      const affectedSessions = new Set<string>();
+      const dlUpdates: Array<{ jobId: string; status: string; songId?: number }> = [];
 
-    const summary = await ctx.outboxDispatcher.dispatchBatch(
-      async (event) => {
-        const sessions = await ctx.sessionCoordinator.handleOutboxEvent(event);
-        for (const s of sessions) affectedSessions.add(s);
+      const summary = await ctx.outboxDispatcher.dispatchBatch(
+        async (event) => {
+          if (event.eventType === 'download.track.queued') {
+            const payload =
+              event.payload && typeof event.payload === 'object'
+                ? (event.payload as Record<string, unknown>)
+                : {};
+            const downloadJobId =
+              typeof payload.downloadJobId === 'string' ? payload.downloadJobId : null;
+            const trackJobId =
+              typeof payload.trackJobId === 'string' ? payload.trackJobId : event.aggregateId;
 
-        if (event.payload && typeof event.payload === 'object') {
-          const p = event.payload as Record<string, unknown>;
-          if (typeof p.downloadJobId === 'string') {
-            dlUpdates.push({
-              jobId: p.downloadJobId,
-              status: String(p.status ?? event.eventType),
-              songId: typeof p.songId === 'number' ? p.songId : undefined,
-            });
+            if (downloadJobId && trackJobId) {
+              const found = await ctx.pipelineRepo.findDownloadJob(downloadJobId);
+              const track = found?.tracks.find((t) => t.id === trackJobId);
+              if (
+                found &&
+                track &&
+                found.job.status !== 'cancelled' &&
+                found.job.status !== 'ready' &&
+                found.job.status !== 'failed' &&
+                track.status === 'queued'
+              ) {
+                const effectiveSessionId =
+                  track.sessionId ??
+                  (typeof payload.sessionId === 'string' ? payload.sessionId : null);
+
+                let allowDispatch = true;
+                if (effectiveSessionId) {
+                  const session = await ctx.sessionRepo.findSessionById(effectiveSessionId);
+                  if (!session || session.status !== 'active') {
+                    allowDispatch = false;
+                  } else {
+                    const roomQueue = await ctx.sessionRepo.listQueue(effectiveSessionId);
+                    const hasPlaceholder = roomQueue.some((q) => q.downloadJobId === downloadJobId);
+                    if (!hasPlaceholder) {
+                      if (Date.now() - track.createdAt.getTime() < 5_000) {
+                        throw new Error(
+                          `Deferring outbox download dispatch for ${track.id} until room placeholder commits`,
+                        );
+                      }
+                      allowDispatch = false;
+                    }
+                  }
+                }
+
+                if (allowDispatch) {
+                  await ctx.pipelineService.ensureDownloadTrackDispatched({
+                    downloadJobId,
+                    trackJobId,
+                  });
+                }
+              }
+            }
           }
-        }
-      },
-      async (event) => verifyOutboxDeadLetterConsistency(ctx, event),
-    );
 
-    for (const s of affectedSessions) {
-      await gateway.broadcastRoomState(s);
-    }
-    for (const upd of dlUpdates) {
-      gateway.broadcastPipelineUpdate(upd);
-    }
-    return summary;
+          const sessions = await ctx.sessionCoordinator.handleOutboxEvent(event);
+          for (const s of sessions) affectedSessions.add(s);
+
+          if (event.payload && typeof event.payload === 'object') {
+            const p = event.payload as Record<string, unknown>;
+            if (typeof p.downloadJobId === 'string') {
+              dlUpdates.push({
+                jobId: p.downloadJobId,
+                status: String(p.status ?? event.eventType),
+                songId: typeof p.songId === 'number' ? p.songId : undefined,
+              });
+            }
+          }
+        },
+        async (event) => verifyOutboxDeadLetterConsistency(ctx, event),
+      );
+
+      for (const s of affectedSessions) {
+        await gateway.broadcastRoomState(s);
+      }
+      for (const upd of dlUpdates) {
+        gateway.broadcastPipelineUpdate(upd);
+      }
+      return summary;
+    });
+    dispatchQueue = run;
+    return run as Promise<{
+      published: number;
+      duplicates: number;
+      retried: number;
+      deadLettered: number;
+    }>;
   };
 
   const sweepStaleSessionsOnce = async (now = new Date()) => {

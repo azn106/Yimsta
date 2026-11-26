@@ -772,7 +772,7 @@ export class TrackPipelineProcessor {
 
   async processTrackJob(trackJobId: string): Promise<void> {
     const initial = await this.findTrackWithJob(trackJobId);
-    if (!initial || initial.track.status === 'cancelled' || initial.jobStatus === 'cancelled') {
+    if (!initial || initial.jobStatus === 'cancelled' || initial.track.status !== 'queued') {
       return;
     }
 

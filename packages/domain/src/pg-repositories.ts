@@ -1742,15 +1742,17 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
   }
 
   async cancelDownloadJob(jobId: string): Promise<boolean> {
-    const res = await this.db.query(
-      `UPDATE download_jobs SET status = 'cancelled', updated_at = NOW() WHERE id = $1`,
-      [jobId],
-    );
-    await this.db.query(
-      `UPDATE download_track_jobs SET status = 'cancelled', updated_at = NOW() WHERE download_job_id = $1 AND status <> 'ready'`,
-      [jobId],
-    );
-    return (res.rowCount ?? 0) > 0;
+    return this.db.withTransaction(async (_tx, client) => {
+      const res = await client.query(
+        `UPDATE download_jobs SET status = 'cancelled', updated_at = NOW() WHERE id = $1`,
+        [jobId],
+      );
+      await client.query(
+        `UPDATE download_track_jobs SET status = 'cancelled', updated_at = NOW() WHERE download_job_id = $1 AND status NOT IN ('ready', 'failed')`,
+        [jobId],
+      );
+      return (res.rowCount ?? 0) > 0;
+    });
   }
 
   async deleteDownloadJobArtifacts(jobId: string): Promise<void> {

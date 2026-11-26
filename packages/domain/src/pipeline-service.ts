@@ -96,7 +96,13 @@ export interface ExternalResolverPort {
 
 export interface JobQueueEnqueuePort {
   enqueueDownloadTrack(trackJobId: string): Promise<void>;
+  hasDownloadTrackJob?(trackJobId: string): Promise<boolean>;
   enqueueReplacement(replacementJobId: string, type?: ReplacementJobType): Promise<void>;
+}
+
+export interface DispatchDownloadTracksResult {
+  dispatchedTrackIds: string[];
+  failedTracks: Array<{ trackJobId: string; error: string }>;
 }
 
 export const ACTIVE_REPLACEMENT_STATUSES = new Set<ReplacementJobRecord['status']>([
@@ -328,19 +334,79 @@ export class PipelineService {
     await this.repo.createDownloadJobWithTracksAndOutbox({ job, tracks, outboxEvents });
 
     if (!params.deferQueueDispatch && this.queuePort) {
-      for (const t of tracks) {
-        await this.queuePort.enqueueDownloadTrack(t.id);
-      }
+      await this.dispatchDownloadTracks(tracks);
     }
 
     return { job, tracks };
   }
 
-  async dispatchDownloadTracks(tracks: DownloadTrackJobRecord[]): Promise<void> {
-    if (!this.queuePort) return;
-    for (const t of tracks) {
-      await this.queuePort.enqueueDownloadTrack(t.id);
+  async dispatchDownloadTracks(tracks: DownloadTrackJobRecord[]): Promise<DispatchDownloadTracksResult> {
+    const dispatchedTrackIds: string[] = [];
+    const failedTracks: Array<{ trackJobId: string; error: string }> = [];
+    if (!this.queuePort) {
+      return { dispatchedTrackIds, failedTracks };
     }
+    for (const t of tracks) {
+      try {
+        if (this.queuePort.hasDownloadTrackJob && (await this.queuePort.hasDownloadTrackJob(t.id))) {
+          dispatchedTrackIds.push(t.id);
+          continue;
+        }
+        await this.queuePort.enqueueDownloadTrack(t.id);
+        dispatchedTrackIds.push(t.id);
+      } catch (err) {
+        failedTracks.push({
+          trackJobId: t.id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    return { dispatchedTrackIds, failedTracks };
+  }
+
+  async ensureDownloadTrackDispatched(params: {
+    downloadJobId: string;
+    trackJobId: string;
+  }): Promise<'dispatched' | 'already_queued' | 'skipped'> {
+    if (!this.queuePort) return 'skipped';
+
+    const found = await this.repo.findDownloadJob(params.downloadJobId);
+    const track = found?.tracks.find((t) => t.id === params.trackJobId);
+    if (
+      !found ||
+      !track ||
+      found.job.status === 'cancelled' ||
+      found.job.status === 'ready' ||
+      found.job.status === 'failed' ||
+      track.status !== 'queued'
+    ) {
+      return 'skipped';
+    }
+
+    if (this.queuePort.hasDownloadTrackJob) {
+      const alreadyQueued = await this.queuePort.hasDownloadTrackJob(track.id);
+      if (alreadyQueued) {
+        return 'already_queued';
+      }
+    }
+
+    // Re-verify persisted state after the async BullMQ lookup so a concurrent
+    // cancellation or completion cannot enqueue superseded work.
+    const latest = await this.repo.findDownloadJob(params.downloadJobId);
+    const latestTrack = latest?.tracks.find((t) => t.id === params.trackJobId);
+    if (
+      !latest ||
+      !latestTrack ||
+      latest.job.status === 'cancelled' ||
+      latest.job.status === 'ready' ||
+      latest.job.status === 'failed' ||
+      latestTrack.status !== 'queued'
+    ) {
+      return 'skipped';
+    }
+
+    await this.queuePort.enqueueDownloadTrack(latestTrack.id);
+    return 'dispatched';
   }
 
   async abortUnqueuedDownloadJob(jobId: string): Promise<void> {

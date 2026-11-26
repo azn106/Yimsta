@@ -499,6 +499,9 @@ export async function createYimstaContext(
           async enqueueDownloadTrack(trackJobId: string) {
             await downloadQueue!.add('process-track', { trackJobId }, { jobId: trackJobId });
           },
+          async hasDownloadTrackJob(trackJobId: string) {
+            return Boolean(await downloadQueue!.getJob(trackJobId));
+          },
           async enqueueReplacement(replacementJobId: string, type = 'replace_audio') {
             const jobName =
               type === 'replace_instrumental' ? 'replace-instrumental' : 'replace-audio';

@@ -289,5 +289,66 @@ describePostgres('RM2 PostgreSQL Room Queue Authorisation Regression Suite', () 
     expect(afterTracks.rows[0].c).toBe(beforeTracks.rows[0].c);
     expect(afterOutbox.rows[0].c).toBe(beforeOutbox.rows[0].c);
     expect(enqueueTrackSpy).not.toHaveBeenCalled();
+
+    // Invalid x-guest-token alongside pgplain cookie never falls back
+    await request(httpServer)
+      .post(`/api/karaoke/sessions/${hostRoomId}/queue`)
+      .set('Origin', 'http://localhost:5173')
+      .set('Cookie', `yimsta_token=${encodeURIComponent(plainUserCookie)}`)
+      .set('x-guest-token', 'invalid.pg.guest.jwt')
+      .send({ songId: sampleSongId })
+      .expect(401);
+
+    // Post-commit BullMQ failure in PG preserves download_jobs, download_track_jobs, outbox_events, and queue_items,
+    // and live dispatchOutboxOnce recovers the queued track once BullMQ succeeds
+    enqueueTrackSpy.mockRejectedValueOnce(new Error('Simulated PG BullMQ outage'));
+    const pgDl = await request(httpServer)
+      .post(`/api/karaoke/sessions/${hostRoomId}/queue`)
+      .set('Authorization', `Bearer ${hostToken}`)
+      .send({
+        title: 'PG Recoverable DL',
+        artist: 'PG Artist',
+        youtubeUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      })
+      .expect(201);
+    const pgJobId: string = pgDl.body.downloadJobId;
+    expect(enqueueTrackSpy).toHaveBeenCalledTimes(1);
+
+    const committedPgJob = await handle.ctx.pipelineRepo.findDownloadJob(pgJobId);
+    expect(committedPgJob).not.toBeNull();
+    expect(committedPgJob!.tracks).toHaveLength(1);
+    const committedPgTrackId = committedPgJob!.tracks[0].id;
+    expect(pgDl.body.state.queue.some((q: any) => q.downloadJobId === pgJobId)).toBe(true);
+
+    const outboxRecovered = await handle.dispatchOutboxOnce();
+    expect(outboxRecovered.published).toBeGreaterThanOrEqual(1);
+    expect(enqueueTrackSpy).toHaveBeenLastCalledWith(committedPgTrackId);
+
+    // Reclaimed/superseded & revoked guest JWTs are rejected in PG
+    const pgReclaim = await request(httpServer)
+      .post('/api/karaoke/sessions/join')
+      .send({
+        roomCode: hostRoomCode,
+        controllerId: joinPlain.body.controllerId,
+        guestJwt,
+        displayName: 'PGMember',
+        clientType: 'singer',
+      })
+      .expect(200);
+    await request(httpServer)
+      .post(`/api/karaoke/sessions/${hostRoomId}/queue`)
+      .set('x-guest-token', guestJwt)
+      .send({ songId: sampleSongId })
+      .expect(401);
+    await request(httpServer)
+      .post(`/api/karaoke/sessions/${hostRoomId}/leave`)
+      .set('x-guest-token', pgReclaim.body.guestJwt)
+      .send({})
+      .expect(200);
+    await request(httpServer)
+      .post(`/api/karaoke/sessions/${hostRoomId}/queue`)
+      .set('x-guest-token', pgReclaim.body.guestJwt)
+      .send({ songId: sampleSongId })
+      .expect(403);
   });
 });

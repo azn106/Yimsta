@@ -159,7 +159,7 @@ describe('RM2 Domain Room Queue Authorisation Unit Invariants', () => {
       clientType: 'display' as const,
     };
 
-    // Explicit negative tests for guest JTI validation (missing, forged, cross-room, revoked)
+    // Explicit negative tests for guest JTI validation (missing, forged, cross-room, legacy bare controllerId)
     await expect(
       f.svc.enqueueSong({
         sessionId: f.roomAId,
@@ -172,9 +172,58 @@ describe('RM2 Domain Room Queue Authorisation Unit Invariants', () => {
       f.svc.enqueueSong({
         sessionId: f.roomAId,
         input: { songId: f.song1.id },
+        controllerId: singerJoin.controllerId,
+      }),
+    ).rejects.toThrow(/tokenJti/i);
+
+    await expect(
+      f.svc.enqueueDownloadPlaceholder({
+        sessionId: f.roomAId,
+        input: { title: 'DL', artist: 'Artist' },
+        downloadJobId: 'dl_legacy_missing_jti',
+        controllerId: singerJoin.controllerId,
+      }),
+    ).rejects.toThrow(/tokenJti/i);
+
+    await expect(
+      f.svc.enqueueSong({
+        sessionId: f.roomAId,
+        input: { songId: f.song1.id },
         actor: { kind: 'guest', controllerId: singerJoin.controllerId, tokenJti: 'forged_jti_999', clientType: 'singer' },
       }),
     ).rejects.toThrow(/superseded/i);
+
+    await expect(
+      f.svc.removeQueueItem({
+        sessionId: f.roomAId,
+        itemId: 1,
+        actor: { kind: 'guest', controllerId: singerJoin.controllerId, tokenJti: '', clientType: 'singer' },
+      }),
+    ).rejects.toThrow(/missing required JTI/i);
+
+    await expect(
+      f.svc.removeQueueItem({
+        sessionId: f.roomAId,
+        itemId: 1,
+        actor: { kind: 'guest', controllerId: singerJoin.controllerId, tokenJti: 'forged_jti_999', clientType: 'singer' },
+      }),
+    ).rejects.toThrow(/superseded/i);
+
+    await expect(
+      f.svc.reorderQueue(
+        f.roomAId,
+        [1],
+        { kind: 'guest', controllerId: singerJoin.controllerId, tokenJti: 'forged_jti_999', clientType: 'singer' },
+      ),
+    ).rejects.toThrow(/superseded/i);
+
+    await expect(
+      f.svc.enqueueSong({
+        sessionId: f.roomAId,
+        input: { songId: f.song1.id },
+        actor: { kind: 'guest', controllerId: 'ctrl_forged_nonexistent', tokenJti: 'jti_1', clientType: 'singer' },
+      }),
+    ).rejects.toThrow(/not registered/i);
 
     await expect(
       f.svc.enqueueSong({

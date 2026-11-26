@@ -448,6 +448,67 @@ describe('RM2 HTTP & Socket.IO Room Queue Authorisation Integration Suite', () =
     expect((await emitJoin(displaySocket, roomId, 'stage')).ok).toBe(false);
     expect((await emitJoin(displaySocket, roomId, 'host_remote')).ok).toBe(false);
     displaySocket.disconnect();
+
+    // 9) /api/downloader/resolve accepts valid bound guest, rejects invalid dual credentials & revoked/superseded guests
+    await request(httpServer)
+      .post('/api/downloader/resolve')
+      .set('x-guest-token', singerJwt)
+      .send({ query: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' })
+      .expect(201);
+
+    await request(httpServer)
+      .post('/api/downloader/resolve')
+      .set('x-guest-token', 'invalid.guest.token')
+      .send({ query: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' })
+      .expect(401);
+
+    // Invalid x-guest-token on enqueue alongside non-host user cookie never falls back to cookie
+    await request(httpServer)
+      .post(`/api/karaoke/sessions/${roomId}/queue`)
+      .set('Origin', 'http://localhost:5173')
+      .set('Cookie', `yimsta_token=${encodeURIComponent(plainUserCookie)}`)
+      .set('x-guest-token', 'invalid.guest.token')
+      .send({ songId: sampleSongId })
+      .expect(401);
+
+    // Reclaim RealGuest token -> old singerJwt is superseded across queue mutations and resolve
+    const reclaimed = await request(httpServer)
+      .post('/api/karaoke/sessions/join')
+      .send({
+        roomCode,
+        controllerId: singerCtrlId,
+        guestJwt: singerJwt,
+        displayName: 'RealGuest',
+        clientType: 'singer',
+      })
+      .expect(200);
+    await request(httpServer)
+      .post(`/api/karaoke/sessions/${roomId}/queue`)
+      .set('x-guest-token', singerJwt)
+      .send({ songId: sampleSongId })
+      .expect(401);
+    await request(httpServer)
+      .post('/api/downloader/resolve')
+      .set('x-guest-token', singerJwt)
+      .send({ query: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' })
+      .expect(401);
+
+    // Revoke controller via leave -> replacement token is also rejected
+    await request(httpServer)
+      .post(`/api/karaoke/sessions/${roomId}/leave`)
+      .set('x-guest-token', reclaimed.body.guestJwt)
+      .send({})
+      .expect(200);
+    await request(httpServer)
+      .post(`/api/karaoke/sessions/${roomId}/queue`)
+      .set('x-guest-token', reclaimed.body.guestJwt)
+      .send({ songId: sampleSongId })
+      .expect(403);
+    await request(httpServer)
+      .post('/api/downloader/resolve')
+      .set('x-guest-token', reclaimed.body.guestJwt)
+      .send({ query: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' })
+      .expect(403);
   });
 
   it('prevents closed-room mutations, enforces download guest singerName pinning, and rolls back mid-flight aborted download jobs with zero orphans', async () => {

@@ -43,26 +43,58 @@ export async function dispatchDownloadWorkerJob(
 }
 
 export async function reEnqueueQueuedJobs(params: {
-  pipelineRepo: Pick<PgPipelineRepository, 'listQueuedDownloadTracks' | 'listQueuedReplacementJobs'>;
+  pipelineRepo: Pick<PgPipelineRepository, 'listQueuedDownloadTracks' | 'listQueuedReplacementJobs'> &
+    Partial<Pick<PgPipelineRepository, 'findDownloadJob' | 'findReplacementJob'>>;
   downloadQueue: Pick<Queue, 'getJob' | 'add'>;
-  logger?: { info: (obj: unknown, msg: string) => void };
+  logger?: { info: (obj: unknown, msg: string) => void; warn?: (obj: unknown, msg: string) => void };
 }): Promise<{ reEnqueuedTracks: number; reEnqueuedReplacements: number }> {
   let reEnqueuedTracks = 0;
   let reEnqueuedReplacements = 0;
 
   const queuedTracks = await params.pipelineRepo.listQueuedDownloadTracks();
   for (const track of queuedTracks) {
-    const existing = await params.downloadQueue.getJob(track.id);
-    if (!existing) {
+    try {
+      const existing = await params.downloadQueue.getJob(track.id);
+      if (existing) continue;
+
+      if (typeof params.pipelineRepo.findDownloadJob === 'function') {
+        const latest = await params.pipelineRepo.findDownloadJob(track.downloadJobId);
+        const latestTrack = latest?.tracks.find((t) => t.id === track.id);
+        if (
+          !latest ||
+          !latestTrack ||
+          latest.job.status === 'cancelled' ||
+          latest.job.status === 'ready' ||
+          latest.job.status === 'failed' ||
+          latestTrack.status !== 'queued'
+        ) {
+          continue;
+        }
+      }
+
       await params.downloadQueue.add('process-track', { trackJobId: track.id }, { jobId: track.id });
       reEnqueuedTracks++;
+    } catch (err) {
+      params.logger?.warn?.(
+        { trackJobId: track.id, err },
+        'Failed to re-enqueue queued download track during recovery',
+      );
     }
   }
 
   const queuedReplacements = await params.pipelineRepo.listQueuedReplacementJobs();
   for (const rep of queuedReplacements) {
-    const existing = await params.downloadQueue.getJob(rep.id);
-    if (!existing) {
+    try {
+      const existing = await params.downloadQueue.getJob(rep.id);
+      if (existing) continue;
+
+      if (typeof params.pipelineRepo.findReplacementJob === 'function') {
+        const latestRep = await params.pipelineRepo.findReplacementJob(rep.id);
+        if (!latestRep || latestRep.status !== 'queued') {
+          continue;
+        }
+      }
+
       const jobName =
         rep.type === 'replace_instrumental' ? 'replace-instrumental' : 'replace-audio';
       await params.downloadQueue.add(
@@ -71,6 +103,11 @@ export async function reEnqueueQueuedJobs(params: {
         { jobId: rep.id },
       );
       reEnqueuedReplacements++;
+    } catch (err) {
+      params.logger?.warn?.(
+        { replacementJobId: rep.id, err },
+        'Failed to re-enqueue queued replacement job during recovery',
+      );
     }
   }
 
@@ -142,6 +179,19 @@ async function bootstrap(): Promise<void> {
   const downloadQueue = new Queue('yimsta-download', { connection: redis });
   await reEnqueueQueuedJobs({ pipelineRepo, downloadQueue, logger });
 
+  let recoveryRunning = false;
+  const recoveryInterval = setInterval(async () => {
+    if (recoveryRunning) return;
+    recoveryRunning = true;
+    try {
+      await reEnqueueQueuedJobs({ pipelineRepo, downloadQueue, logger });
+    } catch (err) {
+      logger.error({ err }, 'Periodic queued job live recovery error');
+    } finally {
+      recoveryRunning = false;
+    }
+  }, 15_000);
+
   // Strict BullMQ workers — sequential download/replacement processing (concurrency: 1)
   const downloadWorker = new Worker(
     'yimsta-download',
@@ -185,6 +235,7 @@ async function bootstrap(): Promise<void> {
 
   const shutdown = async () => {
     logger.info('Shutting down Yimsta Worker...');
+    clearInterval(recoveryInterval);
     watcher.stop();
     await downloadWorker.close();
     await separationWorker.close();

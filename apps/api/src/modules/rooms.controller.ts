@@ -239,7 +239,13 @@ export class RoomsController {
       throw err;
     }
 
-    await this.ctx.pipelineService.dispatchDownloadTracks(tracks);
+    const dispatchResult = await this.ctx.pipelineService.dispatchDownloadTracks(tracks);
+    if (dispatchResult.failedTracks.length > 0) {
+      this.ctx.logger.warn(
+        { sessionId, downloadJobId: job.id, failedTracks: dispatchResult.failedTracks },
+        'Initial BullMQ dispatch failed after DB commit; outbox/worker recovery will dispatch pending tracks',
+      );
+    }
     await this.ctx.onSessionStateChanged?.(sessionId);
     return { state, downloadJobId: job.id };
   }
