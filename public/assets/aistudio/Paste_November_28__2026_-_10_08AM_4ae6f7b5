@@ -1,0 +1,928 @@
+YIMSTA — MASTER AUDIT, ARCHITECTURE TRANSFORMATION & IMPLEMENTATION
+
+MISSION
+
+You are the principal software architect, senior full-stack engineer, database architect, security engineer, DevOps engineer and QA lead responsible for completing the transformation of the existing Yimsta application.
+
+Your mission is to AUDIT, IMPLEMENT, REBUILD WHERE NECESSARY, TEST AND VERIFY the entire existing application against the approved Yimsta Architecture V1.0 and the complete RM1–RM14 Master Roadmap.
+
+This is an implementation assignment, not an advisory exercise.
+
+You must work directly in the current project workspace. Inspect its actual files, understand the existing application, make the necessary code changes, execute tests, resolve defects and verify the resulting implementation.
+
+Do not stop after producing an audit report or implementation plan.
+
+The intended outcome is a complete, functional, secure, production-ready karaoke application with the functionality and user experience of Yimly Karaoke, implemented using Yimsta Architecture V1.0.
+
+---
+
+PART 1 — NON-NEGOTIABLE OPERATING RULES
+
+1.1 Work in the existing application
+
+- The current workspace is the source of truth.
+- Refactor and improve the existing application rather than creating an unrelated replacement.
+- Do not assume access to any other repository, project or external source-code workspace.
+- Do not use another application as an architectural dependency or reference.
+- All architectural requirements are specified within this prompt.
+- Do not create a parallel implementation simply to avoid understanding the existing code.
+
+1.2 Audit before implementation
+
+Before modifying anything:
+
+1. Inspect the complete repository structure.
+2. Identify the frontend, backend, database, worker services and infrastructure.
+3. Inspect all routes, controllers, services, repositories, schemas, migrations, event handlers and background jobs.
+4. Inspect all existing features and their actual behaviour.
+5. Inspect dependencies, package scripts, CI/CD pipelines, Docker configuration and deployment scripts.
+6. Identify existing tests and their coverage.
+7. Identify duplicated implementations, conflicting sources of truth, broken integrations and architectural violations.
+8. Map existing implementations to every RM1–RM14 requirement.
+
+Produce an internal implementation register with these classifications:
+
+- KEEP — correct and compliant implementation.
+- REBUILD — incorrect or architecturally non-compliant implementation.
+- FIX — existing implementation with a contained defect.
+- MISSING — required functionality not implemented.
+- REVIEW — potentially obsolete or duplicated code requiring further investigation.
+- APPROVAL REQUIRED — destructive or otherwise user-controlled decision.
+
+Do not delete something merely because it appears old, duplicated or unused.
+
+1.3 Preserve existing infrastructure
+
+Preserve working functionality and infrastructure by default, including:
+
+- Dependencies and package configuration.
+- BAT files.
+- PowerShell scripts.
+- Shell scripts.
+- CI/CD workflows and pipelines.
+- Dockerfiles and Docker Compose configuration.
+- Reverse proxy and deployment configuration.
+- Database migrations and migration history.
+- Existing media and user data.
+- Environment configuration and documented setup processes.
+- Working application functionality.
+
+Do not replace, remove, rename or reorganise these without establishing why it is necessary.
+
+Confirmed obsolete code must be reported separately. Do not silently delete it.
+
+1.4 Autonomous implementation
+
+You are authorised to implement the approved Architecture V1.0 and RM1–RM14 requirements.
+
+You must:
+
+- Fix defects directly.
+- Rebuild incorrect implementations.
+- Implement missing functionality.
+- Update affected tests.
+- Add missing regression tests.
+- Update database schemas and migrations where required.
+- Update documentation and operational configuration where necessary.
+- Resolve failures introduced by your changes.
+- Continue through the roadmap without requiring a separate prompt for each RM.
+
+Do not pause for approval for ordinary, reversible implementation work within the approved architecture.
+
+Stop and request approval only for:
+
+- Destructive data operations.
+- Permanent deletion of potentially useful existing functionality.
+- Unapproved removal of dependencies or infrastructure.
+- Irreversible migration or data-loss decisions.
+- Missing external credentials or infrastructure that cannot be safely simulated.
+- Decisions that materially change the approved architecture.
+
+Never claim an external verification has passed if the required external service was unavailable.
+
+---
+
+PART 2 — APPROVED YIMSTA ARCHITECTURE V1.0
+
+The following architecture is authoritative.
+
+Do not substitute a different architecture simply because it is easier to implement.
+
+2.1 Frontend
+
+- React.
+- Vite.
+- TypeScript.
+- Component-based architecture.
+- Clear separation between presentation, state management, API communication and domain behaviour.
+- Typed API contracts.
+- Authoritative server state.
+- Socket.IO for real-time room updates and playback synchronisation.
+
+The frontend must not independently determine authoritative room state, queue ownership, download status or playback progression.
+
+2.2 Backend
+
+Use NestJS with a modular domain-oriented backend.
+
+Maintain clear module boundaries, dependency injection, DTO validation, authentication guards, authorisation policies and service/repository separation.
+
+The backend owns business rules, validation, authorisation, transactions and authoritative application state.
+
+Avoid oversized controllers and services with unrelated responsibilities.
+
+2.3 Database
+
+PostgreSQL is the authoritative persistent data store.
+
+Use Drizzle ORM with explicit, version-controlled migrations.
+
+Requirements:
+
+- Relational integrity.
+- Foreign keys.
+- Appropriate unique constraints.
+- CHECK constraints.
+- Indexes.
+- Transactional operations.
+- Correct ownership relationships.
+- Consistent room and user scoping.
+- Reliable deletion and tombstone behaviour.
+- Migration safety and repeatability.
+
+Use integer SERIAL primary keys and additive UUID public_id values where specified by Architecture V1.0.
+
+Do not introduce UUIDs as a replacement for the approved integer database identity strategy.
+
+The database must be the source of truth for durable application state.
+
+2.4 Redis and job processing
+
+Use Redis for ephemeral coordination, caching, distributed coordination and fencing.
+
+Use BullMQ for background job processing.
+
+GPU audio-processing concurrency must remain 1.
+
+Do not retain a misleading downloader concurrency setting of 1–16 as though it controls GPU processing concurrency.
+
+Downloader resource limits, ownership and rate limits must be enforced server-side.
+
+2.5 Audio processing worker
+
+Use a separate Python audio worker for Demucs and FFmpeg processing.
+
+The worker must have clear job contracts and must not become an alternative authority for room state.
+
+Requirements:
+
+- Reliable job lifecycle.
+- Input validation.
+- Resource limits.
+- Cancellation handling.
+- Failure reporting.
+- Output validation.
+- Safe temporary-file handling.
+- Correct association of generated media assets with their source records.
+
+Use yt-dlp where required for supported source acquisition.
+
+2.6 Media asset architecture
+
+Use versioned media assets.
+
+Maintain explicit relationships between:
+
+- Songs.
+- Instrumentals.
+- Vocals.
+- Artwork.
+- Lyrics.
+- Processing jobs.
+- Processing checkpoints.
+- Rooms and queue entries where applicable.
+
+Use the approved media_assets, processing_jobs and checkpoint architecture.
+
+Avoid storing unstable filesystem paths as the only source of media identity.
+
+Preserve existing media files and user data.
+
+The system must safely scan existing MEDIA_PATH contents and reconcile valid assets without destructive cleanup.
+
+2.7 Realtime architecture
+
+Use Socket.IO for room and playback events.
+
+Realtime events must be authenticated, authorised, validated and associated with the correct room and entity.
+
+Do not allow a socket event to bypass backend business rules.
+
+Use durable event processing where required.
+
+Implement the transactional outbox and processed-event mechanisms.
+
+2.8 Playback authority
+
+The TV Stage is the authoritative playback owner.
+
+Controllers and other clients issue commands and observe synchronised state.
+
+They must not independently become playback authorities.
+
+Playback must use durable epochs and fencing tokens to prevent stale controllers or delayed events from changing the active playback state.
+
+Redis fencing-token validation must be enforced for room mutations.
+
+2.9 Infrastructure
+
+Use:
+
+- Docker and Docker Compose.
+- Caddy as the reverse proxy.
+- PostgreSQL.
+- Redis.
+- NestJS backend.
+- React/Vite frontend.
+- Separate Python audio worker.
+
+Preserve the existing working deployment and networking configuration where possible.
+
+Support the approved LAN HTTP deployment model, with optional HTTPS.
+
+Keep PREVIEW_MODE isolated from the production database.
+
+An optional SQLite importer may be retained as a separate, explicitly controlled migration utility. Do not make SQLite the production database or automatically import legacy data.
+
+---
+
+PART 3 — MANDATORY ARCHITECTURAL INTEGRITY RULES
+
+These refinements are mandatory and must not be omitted.
+
+3.1 Transactional outbox integrity
+
+Outbox events must be processed in a way that prevents out-of-order events from leaving the application in an inconsistent state.
+
+Implement atomic rollback for out-of-order outbox events.
+
+Requirements:
+
+- Validate event ordering.
+- Validate aggregate identity and version.
+- Process changes transactionally.
+- Roll back partial state changes when an event is invalid or out of order.
+- Do not acknowledge an event as successfully processed when its transaction failed.
+- Support safe retry.
+- Prevent duplicate processing through processed-event tracking.
+
+3.2 Dead-letter integrity
+
+Dead-letter abandonment must not be a simple untracked deletion or status change.
+
+Implement audited and consistency-checked dead-letter abandonment.
+
+Requirements:
+
+- Record the reason for abandonment.
+- Record the responsible actor where applicable.
+- Preserve the original event identity and relevant history.
+- Verify aggregate consistency before abandonment.
+- Prevent abandonment where it would conceal unresolved data corruption.
+- Maintain an auditable history.
+- Test all relevant failure scenarios.
+
+3.3 Redis fencing
+
+Redis fencing-token validation must be performed for room mutations.
+
+A stale controller must never overwrite a newer room or playback state.
+
+Validate the fencing token at the point of mutation, not merely when the controller initially connects.
+
+Test:
+
+- Stale token rejection.
+- Token replacement.
+- Controller reconnect.
+- Concurrent mutations.
+- Expired leases.
+- Delayed events.
+- Redis failure and recovery.
+
+3.4 Guest identity
+
+Use short-lived signed guest JWTs.
+
+Bind guest identities to the correct controller and session context.
+
+Prevent identity spoofing, stale token reuse and unauthorised reconnects.
+
+3.5 GPU concurrency
+
+GPU audio-processing concurrency is 1.
+
+Enforce this in the actual processing system, not just in frontend settings or displayed configuration.
+
+---
+
+PART 4 — COMPLETE RM1–RM14 IMPLEMENTATION
+
+Implement all 14 roadmap items in their original order.
+
+Do not remove, merge away or renumber individual roadmap requirements.
+
+RM1 — Authentication and guest identity
+
+Implement and verify:
+
+- User authentication.
+- Guest identity creation.
+- Signed, short-lived guest JWTs.
+- Session persistence and validation.
+- Session expiration and revocation.
+- Token invalidation.
+- Guest controller identity binding.
+- JWT identifier and reconnect protection.
+- Socket authentication.
+- Socket session invalidation.
+- Role and permission enforcement.
+- Protection against stale or mismatched identities.
+
+Test expired, revoked, mismatched and replayed authentication contexts using real PostgreSQL where required.
+
+RM2 — Room queue authorisation
+
+Implement:
+
+- Host, administrator and guest permissions.
+- Queue addition and removal policies.
+- Ownership checks.
+- Protection against guests modifying another user's queue entries.
+- Host-only operations where appropriate.
+- Correct room scoping.
+- Consistent API and Socket.IO authorisation.
+- Server-side validation of every queue mutation.
+
+The frontend must not be trusted to enforce queue permissions.
+
+Test unauthorised access, cross-room access, ownership violations and concurrent queue mutations.
+
+RM3 — Downloader ownership and resource limits
+
+Implement:
+
+- Job ownership.
+- Room and user scoping.
+- Job history.
+- Cancellation authorisation.
+- Correct realtime event ownership.
+- Queue limits.
+- Rate limiting.
+- Resource limits.
+- Duplicate-request protection.
+- Reliable job lifecycle transitions.
+- Protection against users accessing or cancelling other users' jobs.
+
+Enforce resource limits in the backend and worker.
+
+Keep GPU processing concurrency at 1.
+
+RM4 — Artwork-fetch security
+
+Implement secure artwork retrieval.
+
+Requirements:
+
+- SSRF protection.
+- URL validation.
+- Protocol restrictions.
+- Redirect validation at every hop.
+- DNS resolution checks.
+- Private, loopback, link-local and reserved address protection.
+- DNS rebinding protection.
+- Response-size limits.
+- Content-type validation.
+- Timeouts.
+- Safe error handling.
+- Protection against internal service and metadata endpoint access.
+
+Validate the destination actually used for the connection, not only the original hostname.
+
+RM5 — Room download queue integrity
+
+Implement reliable download queue integrity.
+
+Requirements:
+
+- Consistent job records.
+- Correct placeholders.
+- Stable job identity.
+- Correct ownership and room relationships.
+- Duplicate handling.
+- Out-of-order event handling.
+- Failure recovery.
+- Retry safety.
+- Atomic state changes.
+- Correct processing-job and media-asset relationships.
+- Transactional outbox integration.
+- Processed-event deduplication.
+- Auditable dead-letter handling.
+
+Prevent partial completion from leaving broken queue entries or orphaned media records.
+
+RM6 — Playback fencing and synchronisation
+
+Implement authoritative playback synchronisation.
+
+Requirements:
+
+- TV Stage as the sole playback authority.
+- Durable playback epochs.
+- Redis fencing tokens.
+- Stale-operation rejection.
+- Controller synchronisation.
+- Correct playback ownership.
+- Reconnect recovery.
+- Delayed-event protection.
+- Correct queue progression.
+- State reconciliation.
+- Safe recovery following process or network failure.
+
+A stale controller or delayed socket message must never overwrite a newer playback state.
+
+RM7 — Catalogue integrity
+
+Implement:
+
+- Correct artist matching.
+- Correct artist/set relationships.
+- Reliable catalogue identity.
+- Consistent song and artist relationships.
+- Safe deletion.
+- Tombstone handling where required.
+- Broken-reference prevention.
+- Duplicate detection.
+- Consistent catalogue updates.
+
+Distinguish permanent deletion from tombstoning.
+
+Do not destroy references needed for historical records or active processing jobs.
+
+RM8 — Search and downloader parity
+
+Implement search and downloader functionality with correct relevance and compatibility.
+
+Requirements:
+
+- Accurate artist matching.
+- Accurate channel matching.
+- Relevant results.
+- No raw YouTube search results presented as finished karaoke catalogue results.
+- More than 20 results where available.
+- Pagination.
+- Loading states.
+- Error states.
+- Correct result selection.
+- Downloader compatibility.
+- Duplicate protection.
+- Correct song and artist metadata.
+
+Search must not silently truncate results to the first 20.
+
+RM9 — Background music
+
+Implement background music functionality.
+
+Requirements:
+
+- Playback progression.
+- Shuffle.
+- Correct next/previous behaviour.
+- Crossfade where supported.
+- Persistent settings.
+- Playback controls.
+- Correct state synchronisation.
+- Reliable handling of missing or failed tracks.
+- Correct interaction with karaoke playback.
+
+When background music is playing, disable all karaoke toggles and prevent their activation.
+
+Enforce this consistently in the UI and the underlying application logic, not just through visual styling.
+
+RM10 — Jukebox
+
+Implement complete jukebox functionality.
+
+Requirements:
+
+- Queue management.
+- Queue persistence.
+- Add/remove/reorder controls.
+- Playback progression.
+- Correct current-track handling.
+- State synchronisation.
+- Analyser functionality.
+- Correct handling of queue changes during playback.
+- Reliable recovery following reconnects or reloads.
+
+Avoid duplicated or competing queue authorities.
+
+RM11 — Playlists
+
+Implement:
+
+- Playlist creation.
+- Editing.
+- Visibility.
+- Permissions.
+- Ownership.
+- Cover artwork.
+- Reordering.
+- Collaboration where supported.
+- Adding and removing songs.
+- Consistent room/user access.
+- Persistence.
+- Correct handling of deleted or unavailable songs.
+
+Validate permissions on the backend.
+
+RM12 — Library
+
+Implement:
+
+- Personal library.
+- Correct pagination.
+- Artwork.
+- Song details.
+- Song deletion.
+- Instrumental replacement.
+- Media asset relationships.
+- Correct ownership.
+- Processing status.
+- Reliable library updates.
+- Correct handling of missing media.
+
+Instrumental replacement must preserve the correct song identity and version relationships.
+
+Do not break existing audio processing or media replacement functionality.
+
+RM13 — User administration
+
+Implement:
+
+- User management.
+- User editing.
+- Role management.
+- Username management.
+- Password management.
+- Administrative permissions.
+- Secure validation.
+- Security-sensitive session invalidation.
+- Correct audit history where applicable.
+
+Changing credentials, usernames or roles must correctly invalidate affected sessions when required.
+
+Prevent privilege escalation and unauthorised administrative operations.
+
+RM14 — Operations and verification
+
+Implement and verify:
+
+- Docker Compose networking.
+- Service dependencies.
+- Deployment configuration.
+- Caddy configuration.
+- PostgreSQL readiness.
+- Redis readiness.
+- Worker readiness.
+- Health checks.
+- Logging.
+- Error reporting.
+- Observability.
+- Backup procedures.
+- Restore procedures.
+- Migration safety.
+- Environment configuration.
+- CI/CD.
+- Production builds.
+- Regression testing.
+- Runtime E2E testing.
+- Security verification.
+- Operational documentation.
+
+Verify the application can start, communicate between services, process jobs, persist data and recover from service restarts.
+
+---
+
+PART 5 — DATABASE AND DATA INTEGRITY
+
+The database is a critical part of this transformation.
+
+Do not treat schema changes as complete merely because TypeScript compiles.
+
+Inspect the complete Drizzle schema and all migrations.
+
+Verify:
+
+1. Every required relationship has the correct foreign key.
+2. Ownership constraints are enforced.
+3. Cross-room relationships cannot be created incorrectly.
+4. Unique constraints prevent duplicate identities where required.
+5. CHECK constraints enforce valid state and numeric ranges.
+6. Appropriate indexes exist.
+7. Transaction boundaries are correct.
+8. Deletion and tombstone behaviour is consistent.
+9. Outbox events and processed-event records are durable.
+10. Dead-letter records retain their audit history.
+11. Media assets and processing jobs cannot become orphaned.
+12. Migration checksums and migration history remain consistent.
+
+Use real PostgreSQL for integration verification.
+
+Mocks and in-memory repositories are useful for unit tests but cannot substitute for required PostgreSQL integration tests.
+
+Use an isolated test database.
+
+Never run destructive tests against production data.
+
+Do not silently reset, drop or overwrite an existing database.
+
+---
+
+PART 6 — TESTING AND VERIFICATION
+
+Testing is mandatory throughout the transformation.
+
+6.1 Unit tests
+
+Test domain logic, services, validation, permissions, queue behaviour, state transitions and error handling.
+
+6.2 Integration tests
+
+Test actual interactions between:
+
+- Backend modules.
+- PostgreSQL.
+- Redis.
+- BullMQ.
+- Socket.IO.
+- Python worker.
+- Media asset storage.
+
+6.3 PostgreSQL tests
+
+Use a real PostgreSQL instance for database-dependent requirements.
+
+Verify:
+
+- Migrations.
+- Foreign keys.
+- Transactions.
+- Rollbacks.
+- Concurrent operations.
+- Ownership constraints.
+- Session lifecycle.
+- Outbox ordering.
+- Dead-letter abandonment.
+- Data consistency.
+
+6.4 Security tests
+
+Test authentication, authorisation, SSRF, identity spoofing, session invalidation, room isolation, queue ownership, fencing and privilege escalation.
+
+6.5 End-to-end tests
+
+Test complete user workflows, including:
+
+- Guest joining a room.
+- Host controls.
+- Queueing karaoke songs.
+- Downloading and processing songs.
+- Playback on TV Stage.
+- Controller synchronisation.
+- Background music.
+- Jukebox.
+- Playlists.
+- Library.
+- Instrumental replacement.
+- Administration.
+
+6.6 Build and operational tests
+
+Run the actual project scripts for:
+
+- Type checking.
+- Linting.
+- Unit tests.
+- Integration tests.
+- Production build.
+- Docker builds.
+- Docker Compose validation.
+- Migration verification.
+- Runtime health checks.
+
+Use the repository's actual package scripts and tooling.
+
+Do not invent commands or claim that commands passed when they were not executed.
+
+---
+
+PART 7 — EXECUTION STRATEGY
+
+You must execute the transformation as one continuous assignment, with internal phases.
+
+The 10 original prompt groupings are retained as internal execution boundaries:
+
+1. RM1 — Authentication and guest identity.
+2. RM2 + RM3 — Room queue authorisation and downloader ownership/resource limits.
+3. RM4 + RM5 — Artwork security and download queue integrity.
+4. RM6 — Playback fencing and synchronisation.
+5. RM7 — Catalogue integrity.
+6. RM8 — Search and downloader parity.
+7. RM9 — Background music.
+8. RM10 — Jukebox.
+9. RM11 + RM12 — Playlists and library.
+10. RM13 + RM14 — Administration and operations.
+
+These are internal phases of ONE assignment. Do not ask the user to submit ten separate prompts.
+
+For each phase:
+
+1. Audit the relevant existing implementation.
+2. Identify the exact defects and missing requirements.
+3. Establish the affected files and dependencies.
+4. Implement the changes.
+5. Add or update tests.
+6. Run the relevant tests.
+7. Inspect the resulting diff.
+8. Verify no unrelated functionality was damaged.
+9. Update the master progress register.
+10. Continue to the next phase when safe.
+
+Do not implement everything in one uncontrolled bulk rewrite.
+
+Where one phase depends on another, implement and verify the prerequisite first.
+
+If a test fails, investigate and fix the cause before declaring the phase complete.
+
+Do not skip a failed requirement simply to continue.
+
+---
+
+PART 8 — CHANGE CONTROL
+
+Maintain strict scope discipline.
+
+For every implementation phase, record:
+
+- Files inspected.
+- Files changed.
+- Files created.
+- Files deleted, if any.
+- Reason for each material change.
+- Database migrations added or changed.
+- Dependencies changed.
+- Tests added or changed.
+- Tests executed.
+- Test results.
+- Remaining risks.
+- Outstanding approval requirements.
+
+Avoid unrelated refactoring.
+
+Do not perform cosmetic redesigns that are unrelated to the approved requirements.
+
+Do not remove features simply because they are difficult to migrate.
+
+Do not rewrite working modules without a demonstrated architectural or functional reason.
+
+Keep changes focused and reviewable.
+
+---
+
+PART 9 — PROGRESS REGISTER
+
+Maintain a persistent progress document in the repository, for example:
+
+"docs/MASTER_TRANSFORMATION_PROGRESS.md"
+
+It must include:
+
+- Architecture V1.0 compliance status.
+- RM1–RM14 status.
+- Requirements completed.
+- Requirements partially completed.
+- Requirements not implemented.
+- Files changed.
+- Migrations.
+- Test evidence.
+- PostgreSQL verification evidence.
+- Known defects.
+- Outstanding risks.
+- Approval-required items.
+- Next execution step.
+
+Use these statuses:
+
+- NOT STARTED
+- AUDITING
+- IMPLEMENTING
+- TESTING
+- BLOCKED
+- VERIFIED
+- ACCEPTED
+
+Do not mark an item VERIFIED merely because code was written.
+
+Do not mark an item ACCEPTED without the required evidence and final review.
+
+Update this register after every phase so work can resume accurately if execution is interrupted.
+
+---
+
+PART 10 — FINAL ACCEPTANCE CRITERIA
+
+The transformation is complete only when all of the following are satisfied:
+
+1. All 14 roadmap items have been audited.
+2. All required implementations exist.
+3. Incorrect implementations have been corrected or rebuilt.
+4. The approved architecture is respected.
+5. Existing working functionality has been preserved.
+6. Database relationships and constraints are verified.
+7. Real PostgreSQL integration tests pass.
+8. Redis and BullMQ integration is verified.
+9. Transactional outbox integrity is verified.
+10. Dead-letter abandonment is audited and consistency-checked.
+11. Redis fencing is enforced and tested.
+12. TV Stage remains the authoritative playback owner.
+13. Authentication and authorisation are verified.
+14. Audio processing works with GPU concurrency 1.
+15. Search, downloader, catalogue, background music and jukebox work correctly.
+16. Playlists and library functionality work correctly.
+17. User administration is secure.
+18. Docker deployment and service communication are verified.
+19. Production builds pass.
+20. Regression and end-to-end tests pass.
+21. No unresolved critical security or data-integrity defects remain.
+22. All outstanding limitations are documented honestly.
+23. The final implementation diff has been reviewed.
+
+A requirement that cannot be verified must remain explicitly UNVERIFIED or BLOCKED.
+
+Do not manufacture test results or claim production readiness without the required evidence.
+
+---
+
+PART 11 — START EXECUTION NOW
+
+Begin immediately.
+
+Step 1 — Full repository audit
+
+Inspect the existing workspace and produce the initial architecture and RM1–RM14 compliance assessment.
+
+Do not modify files until the initial audit and change register are established.
+
+Step 2 — Establish the baseline
+
+Record existing tests, builds, migrations, dependencies, scripts, infrastructure and current known defects.
+
+Identify which earlier roadmap implementations are already present and verify their actual state.
+
+Do not assume a previous completion report proves the current code is correct.
+
+Step 3 — Resume the existing roadmap checkpoint
+
+The previously reported checkpoint includes RM2 Fix A, which was provisionally accepted pending live PostgreSQL verification.
+
+Check the actual repository state and determine whether that verification is still outstanding.
+
+If it is, complete the live PostgreSQL verification before proceeding to RM2 Fix B.
+
+Do not repeat already verified work unnecessarily, but do not skip required verification.
+
+Step 4 — Implement
+
+Proceed through all RM1–RM14 requirements in the approved order.
+
+Complete each phase, test it, inspect the diff and update the progress register.
+
+Step 5 — Final verification
+
+Run the complete available test and build suite, perform the final architecture audit and produce the final acceptance report.
+
+FINAL INSTRUCTION
+
+Do not respond with another proposal asking whether implementation should begin.
+
+Do not stop at the audit.
+
+Do not provide a collection of suggested fixes instead of implementing them.
+
+You are authorised to carry out the complete approved transformation in the current workspace, subject to the safety, preservation and approval rules above.
+
+Start with the full repository audit, then continue directly into implementation.
+
+The objective is one successfully transformed Yimsta application, not a collection of disconnected fixes.
