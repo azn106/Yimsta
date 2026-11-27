@@ -172,7 +172,7 @@ export class SessionCoordinatorService {
     previousFenceToken: number,
     message = 'Mutation rejected due to stale fenceToken',
   ): void {
-    if (suppliedFenceToken !== undefined && suppliedFenceToken < previousFenceToken) {
+    if (suppliedFenceToken !== undefined && suppliedFenceToken !== previousFenceToken) {
       throw new SessionDomainError(409, 'STALE_FENCE_TOKEN', message);
     }
   }
