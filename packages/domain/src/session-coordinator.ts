@@ -532,7 +532,7 @@ export class SessionCoordinatorService {
       if (!session || session.status !== 'active') {
         throw new SessionDomainError(404, 'SESSION_NOT_ACTIVE', 'Session is not active');
       }
-      if (pulse.fenceToken < session.fenceToken) {
+      if (pulse.fenceToken !== session.fenceToken) {
         throw new SessionDomainError(
           409,
           'STALE_FENCE_TOKEN',
