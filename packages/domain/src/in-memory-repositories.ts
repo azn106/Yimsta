@@ -875,11 +875,33 @@ export class InMemorySessionRepository implements SessionRepositoryPort {
     return { song, artistName: artist?.name ?? 'Unknown Artist' };
   }
 
+  async listQueueSessionIdsByDownloadJob(downloadJobId: string): Promise<string[]> {
+    return Array.from(
+      new Set(
+        this.store.data.queueItems
+          .filter((q) => q.downloadJobId === downloadJobId && (q.status === 'queued' || q.status === 'playing'))
+          .map((q) => q.sessionId),
+      ),
+    ).sort();
+  }
+
   async updateQueueItemsByDownloadJob(
     downloadJobId: string,
     patch: Partial<QueueItemRecord>,
+    options?: { sessionId?: string; expectedFenceToken?: number },
   ): Promise<QueueItemRecord[]> {
-    const matched = this.store.data.queueItems.filter((q) => q.downloadJobId === downloadJobId);
+    if (options?.sessionId !== undefined && options.expectedFenceToken !== undefined) {
+      const session = this.assertExpectedFence(options.sessionId, options.expectedFenceToken);
+      if (!session || session.status !== 'active') {
+        throw new SessionDomainError(404, 'SESSION_NOT_ACTIVE', 'Session not active');
+      }
+    }
+    const matched = this.store.data.queueItems.filter(
+      (q) =>
+        q.downloadJobId === downloadJobId &&
+        (options?.sessionId === undefined || q.sessionId === options.sessionId) &&
+        (q.status === 'queued' || q.status === 'playing'),
+    );
     for (const item of matched) {
       Object.assign(item, patch, { updatedAt: new Date() });
     }
