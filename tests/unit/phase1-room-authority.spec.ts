@@ -614,6 +614,23 @@ describe('Phase 1 — Room Authority, Redis Leases, Fencing & Transactional Muta
         }),
       ).rejects.toMatchObject({ statusCode: 409, code: 'STALE_FENCE_TOKEN' });
 
+      await expect(
+        f.svc.recordPlaybackSyncPulse({
+          sessionId: f.sessionId,
+          queueItemId: afterSong2.playback.queueItemId,
+          songId: f.song1.id,
+          playing: true,
+          positionSeconds: 10,
+          durationSeconds: 201,
+          variant: 'instrumental',
+          lyricsFormat: 'elrc',
+          lrcOffsetMs: 0,
+          elrcOffsetMs: 0,
+          fenceToken: currentFence + 1000,
+          sentAtMs: Date.now(),
+        }),
+      ).rejects.toMatchObject({ statusCode: 409, code: 'STALE_FENCE_TOKEN' });
+
       // Transfer host ownership -> invalidates prior owner's fenceToken & playbackEpoch
       const latestBeforeTransfer = await f.svc.getSessionState(f.sessionId);
       const transferred = await f.svc.transferHost({
