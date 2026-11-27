@@ -546,6 +546,15 @@ describe('Phase 1 — Room Authority, Redis Leases, Fencing & Transactional Muta
       const staleFence = 1;
       const queuedItemId = afterSong2.queue[1].id;
 
+      // Future tokens are invalid too: clients must present the exact current token.
+      await expect(
+        f.svc.enqueueSong({
+          sessionId: f.sessionId,
+          input: { songId: f.song2.id, fenceToken: currentFence + 1000 },
+          actor: hostActor,
+        }),
+      ).rejects.toMatchObject({ statusCode: 409, code: 'STALE_FENCE_TOKEN' });
+
       // Every room/queue mutation rejects stale fenceToken with 409 STALE_FENCE_TOKEN
       await expect(
         f.svc.enqueueSong({
