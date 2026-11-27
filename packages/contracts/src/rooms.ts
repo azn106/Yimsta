@@ -22,6 +22,7 @@ export const EnqueueSongRequestSchema = z.object({
   songId: z.number().int().positive(),
   singerName: z.string().trim().min(1).max(40).optional(),
   controllerId: z.string().trim().min(6).max(64).optional(),
+  fenceToken: z.number().int().nonnegative().optional(),
 });
 export type EnqueueSongRequest = z.infer<typeof EnqueueSongRequestSchema>;
 
@@ -35,11 +36,13 @@ export const EnqueueDownloadRequestSchema = z.object({
   artworkUrl: z.string().trim().optional(),
   singerName: z.string().trim().min(1).max(40).optional(),
   libraryId: z.number().int().positive().optional(),
+  fenceToken: z.number().int().nonnegative().optional(),
 });
 export type EnqueueDownloadRequest = z.infer<typeof EnqueueDownloadRequestSchema>;
 
 export const ReorderQueueRequestSchema = z.object({
   orderedItemIds: z.array(z.number().int().positive()).min(1),
+  fenceToken: z.number().int().nonnegative().optional(),
 });
 export type ReorderQueueRequest = z.infer<typeof ReorderQueueRequestSchema>;
 

@@ -255,6 +255,7 @@ export class RoomsController {
     @Req() req: Request,
     @Param('id') sessionId: string,
     @Param('itemId', ParseIntPipe) itemId: number,
+    @Body() body?: unknown,
   ) {
     const actor = await requireUserOrBoundGuest(this.ctx, req, sessionId);
     if (actor.kind === 'guest' && actor.controller.clientType === 'display') {
@@ -264,10 +265,15 @@ export class RoomsController {
         'Display controllers are read-only and cannot remove items from the queue',
       );
     }
+    const parsedBody = z
+      .object({ fenceToken: z.number().int().nonnegative().optional() })
+      .optional()
+      .parse(body ?? undefined);
     const state = await this.ctx.sessionCoordinator.removeQueueItem({
       sessionId,
       itemId,
       actor: toDomainQueueActor(actor),
+      expectedFenceToken: parsedBody?.fenceToken,
     });
     await this.ctx.onSessionStateChanged?.(sessionId);
     return { state };
@@ -294,6 +300,7 @@ export class RoomsController {
       sessionId,
       input.orderedItemIds,
       toDomainQueueActor(actor),
+      input.fenceToken,
     );
     await this.ctx.onSessionStateChanged?.(sessionId);
     return { state };
@@ -337,11 +344,15 @@ export class RoomsController {
 
   @Post('sessions/:id/play')
   @HttpCode(200)
-  async play(@Req() req: Request, @Param('id') sessionId: string) {
+  async play(@Req() req: Request, @Param('id') sessionId: string, @Body() body?: unknown) {
     await this.requireHostOrAdmin(req, sessionId);
+    const parsed = z
+      .object({ fenceToken: z.number().int().nonnegative().optional() })
+      .optional()
+      .parse(body ?? undefined);
     const state = await this.ctx.sessionCoordinator.applyPlaybackCommand({
       sessionId,
-      command: { command: 'PLAY' },
+      command: { command: 'PLAY', fenceToken: parsed?.fenceToken },
       actorRole: 'host_remote',
     });
     await this.ctx.onSessionStateChanged?.(sessionId);
@@ -350,11 +361,15 @@ export class RoomsController {
 
   @Post('sessions/:id/pause')
   @HttpCode(200)
-  async pause(@Req() req: Request, @Param('id') sessionId: string) {
+  async pause(@Req() req: Request, @Param('id') sessionId: string, @Body() body?: unknown) {
     await this.requireHostOrAdmin(req, sessionId);
+    const parsed = z
+      .object({ fenceToken: z.number().int().nonnegative().optional() })
+      .optional()
+      .parse(body ?? undefined);
     const state = await this.ctx.sessionCoordinator.applyPlaybackCommand({
       sessionId,
-      command: { command: 'PAUSE' },
+      command: { command: 'PAUSE', fenceToken: parsed?.fenceToken },
       actorRole: 'host_remote',
     });
     await this.ctx.onSessionStateChanged?.(sessionId);
@@ -363,11 +378,15 @@ export class RoomsController {
 
   @Post('sessions/:id/skip')
   @HttpCode(200)
-  async skip(@Req() req: Request, @Param('id') sessionId: string) {
+  async skip(@Req() req: Request, @Param('id') sessionId: string, @Body() body?: unknown) {
     await this.requireHostOrAdmin(req, sessionId);
+    const parsed = z
+      .object({ fenceToken: z.number().int().nonnegative().optional() })
+      .optional()
+      .parse(body ?? undefined);
     const state = await this.ctx.sessionCoordinator.applyPlaybackCommand({
       sessionId,
-      command: { command: 'SKIP' },
+      command: { command: 'SKIP', fenceToken: parsed?.fenceToken },
       actorRole: 'host_remote',
     });
     await this.ctx.onSessionStateChanged?.(sessionId);
@@ -376,11 +395,15 @@ export class RoomsController {
 
   @Post('sessions/:id/restart')
   @HttpCode(200)
-  async restart(@Req() req: Request, @Param('id') sessionId: string) {
+  async restart(@Req() req: Request, @Param('id') sessionId: string, @Body() body?: unknown) {
     await this.requireHostOrAdmin(req, sessionId);
+    const parsed = z
+      .object({ fenceToken: z.number().int().nonnegative().optional() })
+      .optional()
+      .parse(body ?? undefined);
     const state = await this.ctx.sessionCoordinator.applyPlaybackCommand({
       sessionId,
-      command: { command: 'RESTART' },
+      command: { command: 'RESTART', fenceToken: parsed?.fenceToken },
       actorRole: 'host_remote',
     });
     await this.ctx.onSessionStateChanged?.(sessionId);
@@ -400,6 +423,7 @@ export class RoomsController {
         variant: z.enum(['original', 'instrumental']).default('instrumental'),
         positionSeconds: z.number().min(0).optional(),
         playing: z.boolean().optional(),
+        fenceToken: z.number().int().nonnegative().optional(),
       })
       .parse(body);
     const state = await this.ctx.sessionCoordinator.applyPlaybackCommand({
@@ -409,6 +433,7 @@ export class RoomsController {
         variant: parsed.variant,
         positionSeconds: parsed.positionSeconds,
         playing: parsed.playing,
+        fenceToken: parsed.fenceToken,
       },
       actorRole: 'host_remote',
     });
@@ -420,22 +445,39 @@ export class RoomsController {
   async updateRoomLyricsSettings(
     @Req() req: Request,
     @Param('id') sessionId: string,
-    @Body() body: { settings?: Record<string, unknown> },
+    @Body() body: { settings?: Record<string, unknown>; fenceToken?: number },
   ) {
     await this.requireHostOrAdmin(req, sessionId);
     if (!body?.settings || typeof body.settings !== 'object') {
       throw new BadRequestException('settings object required');
     }
-    const state = await this.ctx.sessionCoordinator.updateLyricsSettings(sessionId, body.settings);
+    const fenceToken =
+      body.fenceToken !== undefined
+        ? z.number().int().nonnegative().parse(body.fenceToken)
+        : undefined;
+    const state = await this.ctx.sessionCoordinator.updateLyricsSettings(
+      sessionId,
+      body.settings,
+      fenceToken,
+    );
     await this.ctx.onSessionStateChanged?.(sessionId);
     return { state };
   }
 
   @Post('sessions/:id/close')
   @HttpCode(200)
-  async closeSession(@Req() req: Request, @Param('id') sessionId: string) {
+  async closeSession(@Req() req: Request, @Param('id') sessionId: string, @Body() body?: unknown) {
     const user = await this.requireHostOrAdmin(req, sessionId);
-    const closed = await this.ctx.sessionCoordinator.closeSession(sessionId, user.sub, user.role);
+    const parsed = z
+      .object({ fenceToken: z.number().int().nonnegative().optional() })
+      .optional()
+      .parse(body ?? undefined);
+    const closed = await this.ctx.sessionCoordinator.closeSession(
+      sessionId,
+      user.sub,
+      user.role,
+      parsed?.fenceToken,
+    );
     await this.ctx.onSessionStateChanged?.(sessionId);
     return { session: closed };
   }

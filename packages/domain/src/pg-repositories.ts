@@ -32,6 +32,7 @@ import { SessionDomainError, type SessionRepositoryPort } from './session-coordi
 import type { CatalogRepositoryPort } from './catalog-service.js';
 import {
   DEFAULT_RUNTIME_PIPELINE_SETTINGS,
+  getAllowedDownloadTrackSourceStatuses,
   type PipelineRepositoryPort,
   type RuntimePipelineSettings,
 } from './pipeline-service.js';
@@ -681,6 +682,10 @@ export class PgMediaAssetRepository implements MediaAssetRepositoryPort {
 export class PgSessionRepository implements SessionRepositoryPort {
   constructor(private readonly db: DbHandle) {}
 
+  async withTransaction<T>(fn: () => Promise<T>): Promise<T> {
+    return this.db.withTransaction(() => fn());
+  }
+
   async findActiveSessionByCode(roomCode: string): Promise<SessionRecord | null> {
     const res = await this.db.query(
       `SELECT * FROM sessions WHERE UPPER(room_code) = UPPER($1) AND status = 'active' LIMIT 1`,
@@ -689,10 +694,15 @@ export class PgSessionRepository implements SessionRepositoryPort {
     return res.rows[0] ? this.mapSession(res.rows[0]) : null;
   }
 
-  async findSessionById(sessionId: string): Promise<SessionRecord | null> {
-    const res = await this.db.query('SELECT * FROM sessions WHERE id = $1 LIMIT 1', [
-      sessionId,
-    ]);
+  async findSessionById(
+    sessionId: string,
+    options?: { forUpdate?: boolean },
+  ): Promise<SessionRecord | null> {
+    const lockClause = options?.forUpdate ? ' FOR UPDATE' : '';
+    const res = await this.db.query(
+      `SELECT * FROM sessions WHERE id = $1 LIMIT 1${lockClause}`,
+      [sessionId],
+    );
     return res.rows[0] ? this.mapSession(res.rows[0]) : null;
   }
 
@@ -738,19 +748,111 @@ export class PgSessionRepository implements SessionRepositoryPort {
     });
   }
 
-  async closeSession(sessionId: string, closedAt: Date): Promise<SessionRecord | null> {
-    const res = await this.db.query(
-      `UPDATE sessions SET status = 'closed', closed_at = $2 WHERE id = $1 RETURNING *`,
-      [sessionId, closedAt],
+  private async throwIfStaleSessionFence(
+    sessionId: string,
+    expectedFenceToken: number,
+  ): Promise<void> {
+    const check = await this.db.query(
+      'SELECT status, fence_token FROM sessions WHERE id = $1 LIMIT 1',
+      [sessionId],
     );
+    if (check.rows[0] && Number(check.rows[0].fence_token) !== expectedFenceToken) {
+      throw new SessionDomainError(
+        409,
+        'STALE_FENCE_TOKEN',
+        'Stale fence token detected at session mutation boundary',
+      );
+    }
+  }
+
+  async advanceSessionFenceToken(
+    sessionId: string,
+    nextFenceToken: number,
+  ): Promise<SessionRecord> {
+    const res = await this.db.query(
+      `UPDATE sessions
+       SET fence_token = $2
+       WHERE id = $1 AND status = 'active' AND fence_token < $2
+       RETURNING *`,
+      [sessionId, nextFenceToken],
+    );
+    if (res.rows[0]) {
+      return this.mapSession(res.rows[0]);
+    }
+    const check = await this.db.query(
+      'SELECT status, fence_token FROM sessions WHERE id = $1 LIMIT 1',
+      [sessionId],
+    );
+    if (!check.rows[0] || check.rows[0].status !== 'active') {
+      throw new SessionDomainError(404, 'SESSION_NOT_ACTIVE', 'Session not active');
+    }
+    throw new SessionDomainError(
+      409,
+      'STALE_FENCE_TOKEN',
+      `Stale fence token ${nextFenceToken} rejected by database (persisted=${Number(check.rows[0].fence_token)})`,
+    );
+  }
+
+  async closeSession(
+    sessionId: string,
+    closedAt: Date,
+    options?: { expectedFenceToken?: number },
+  ): Promise<SessionRecord | null> {
+    const params: unknown[] = [sessionId, closedAt];
+    let fenceClause = '';
+    if (options?.expectedFenceToken !== undefined) {
+      params.push(options.expectedFenceToken);
+      fenceClause = ` AND fence_token = $${params.length}`;
+    }
+    const res = await this.db.query(
+      `UPDATE sessions SET status = 'closed', closed_at = $2 WHERE id = $1${fenceClause} RETURNING *`,
+      params,
+    );
+    if (res.rows.length === 0 && options?.expectedFenceToken !== undefined) {
+      await this.throwIfStaleSessionFence(sessionId, options.expectedFenceToken);
+    }
     return res.rows[0] ? this.mapSession(res.rows[0]) : null;
   }
 
-  async updateHostHeartbeat(sessionId: string, at: Date): Promise<void> {
-    await this.db.query(
-      `UPDATE sessions SET last_host_heartbeat_at = $2 WHERE id = $1`,
-      [sessionId, at],
+  async updateHostHeartbeat(
+    sessionId: string,
+    at: Date,
+    options?: { expectedFenceToken?: number },
+  ): Promise<void> {
+    const params: unknown[] = [sessionId, at];
+    let fenceClause = '';
+    if (options?.expectedFenceToken !== undefined) {
+      params.push(options.expectedFenceToken);
+      fenceClause = ` AND status = 'active' AND fence_token = $${params.length}`;
+    }
+    const res = await this.db.query(
+      `UPDATE sessions SET last_host_heartbeat_at = $2 WHERE id = $1${fenceClause} RETURNING id`,
+      params,
     );
+    if (res.rows.length === 0 && options?.expectedFenceToken !== undefined) {
+      await this.throwIfStaleSessionFence(sessionId, options.expectedFenceToken);
+    }
+  }
+
+  async updateSessionHost(
+    sessionId: string,
+    hostUserId: number,
+    options?: { expectedFenceToken?: number },
+  ): Promise<SessionRecord | null> {
+    const params: unknown[] = [sessionId, hostUserId];
+    let fenceClause = '';
+    if (options?.expectedFenceToken !== undefined) {
+      params.push(options.expectedFenceToken);
+      fenceClause = ` AND fence_token = $${params.length}`;
+    }
+    const res = await this.db.query(
+      `UPDATE sessions SET host_user_id = $2 WHERE id = $1 AND status = 'active'${fenceClause} RETURNING *`,
+      params,
+    );
+    if (res.rows.length === 0 && options?.expectedFenceToken !== undefined) {
+      await this.throwIfStaleSessionFence(sessionId, options.expectedFenceToken);
+    }
+    return res.rows[0] ? this.mapSession(res.rows[0]) : null;
   }
 
   async upsertRoomController(params: {
@@ -833,45 +935,56 @@ export class PgSessionRepository implements SessionRepositoryPort {
     patch: Partial<RoomStateRecord>,
     options?: { expectedFenceToken?: number },
   ): Promise<RoomStateRecord> {
-    const cur = await this.getRoomState(sessionId);
-    if (!cur) throw new Error(`Room state missing for ${sessionId}`);
-    const next = { ...cur, ...patch };
-    const params: unknown[] = [
-      sessionId,
-      next.currentQueueItemId,
-      next.currentSongId,
-      next.playing,
-      next.positionSeconds,
-      next.positionMs,
-      next.durationSeconds,
-      next.variant,
-      next.lyricsFormat,
-      next.lrcOffsetMs,
-      next.elrcOffsetMs,
-      next.lyricsSettings ? JSON.stringify(next.lyricsSettings) : null,
-    ];
-    let fenceClause = '';
-    if (options?.expectedFenceToken !== undefined) {
-      params.push(options.expectedFenceToken);
-      fenceClause = ` AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = $1 AND s.fence_token = $${params.length})`;
-    }
-    const res = await this.db.query(
-      `UPDATE room_states SET
-        current_queue_item_id = $2, current_song_id = $3, playing = $4,
-        position_seconds = $5, position_ms = $6, duration_seconds = $7,
-        variant = $8, lyrics_format = $9, lrc_offset_ms = $10, elrc_offset_ms = $11,
-        lyrics_settings = $12, updated_at = NOW()
-       WHERE session_id = $1${fenceClause} RETURNING *`,
-      params,
-    );
-    if (res.rows.length === 0) {
-      throw new SessionDomainError(
-        409,
-        'STALE_FENCE_TOKEN',
-        'Stale fence token detected at room state mutation boundary',
+    return this.db.withTransaction(async () => {
+      const curRes = await this.db.query(
+        'SELECT * FROM room_states WHERE session_id = $1 FOR UPDATE',
+        [sessionId],
       );
-    }
-    return this.mapState(res.rows[0]);
+      const curRow = curRes.rows[0];
+      if (!curRow) throw new Error(`Room state missing for ${sessionId}`);
+      const cur = this.mapState(curRow);
+      const next = { ...cur, ...patch };
+      const params: unknown[] = [
+        sessionId,
+        next.currentQueueItemId,
+        next.currentSongId,
+        next.playing,
+        next.positionSeconds,
+        next.positionMs,
+        next.durationSeconds,
+        next.variant,
+        next.lyricsFormat,
+        next.lrcOffsetMs,
+        next.elrcOffsetMs,
+        next.lyricsSettings ? JSON.stringify(next.lyricsSettings) : null,
+        next.playbackEpoch ?? 0,
+        next.seekEpoch ?? 0,
+        next.queueVersion ?? 0,
+      ];
+      let fenceClause = '';
+      if (options?.expectedFenceToken !== undefined) {
+        params.push(options.expectedFenceToken);
+        fenceClause = ` AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = $1 AND s.fence_token = $${params.length})`;
+      }
+      const res = await this.db.query(
+        `UPDATE room_states SET
+          current_queue_item_id = $2, current_song_id = $3, playing = $4,
+          position_seconds = $5, position_ms = $6, duration_seconds = $7,
+          variant = $8, lyrics_format = $9, lrc_offset_ms = $10, elrc_offset_ms = $11,
+          lyrics_settings = $12, playback_epoch = $13, seek_epoch = $14, queue_version = $15,
+          updated_at = NOW()
+         WHERE session_id = $1${fenceClause} RETURNING *`,
+        params,
+      );
+      if (res.rows.length === 0) {
+        throw new SessionDomainError(
+          409,
+          'STALE_FENCE_TOKEN',
+          'Stale fence token detected at room state mutation boundary',
+        );
+      }
+      return this.mapState(res.rows[0]);
+    });
   }
 
   async listQueue(sessionId: string): Promise<QueueItemRecord[]> {
@@ -900,11 +1013,39 @@ export class PgSessionRepository implements SessionRepositoryPort {
     controllerId: string | null;
     userName: string | null;
     status: 'queued' | 'playing';
+    expectedFenceToken?: number;
   }): Promise<QueueItemRecord> {
+    if (params.expectedFenceToken === undefined) {
+      const res = await this.db.query(
+        `INSERT INTO queue_items
+          (session_id, song_id, download_job_id, download_status, song_title, artist_name, user_id, controller_id, user_name, position, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE((SELECT MAX(position) + 1 FROM queue_items WHERE session_id = $1), 0), $10)
+         RETURNING *`,
+        [
+          params.sessionId,
+          params.songId,
+          params.downloadJobId,
+          params.downloadStatus,
+          params.songTitle,
+          params.artistName,
+          params.userId,
+          params.controllerId,
+          params.userName,
+          params.status,
+        ],
+      );
+      return this.mapQueueItem(res.rows[0]);
+    }
+
     const res = await this.db.query(
       `INSERT INTO queue_items
         (session_id, song_id, download_job_id, download_status, song_title, artist_name, user_id, controller_id, user_name, position, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE((SELECT MAX(position) + 1 FROM queue_items WHERE session_id = $1), 0), $10)
+       SELECT
+        $1, $2, $3, $4, $5, $6, $7, $8, $9,
+        COALESCE((SELECT MAX(position) + 1 FROM queue_items WHERE session_id = $1), 0),
+        $10
+       FROM sessions s
+       WHERE s.id = $1 AND s.status = 'active' AND s.fence_token = $11
        RETURNING *`,
       [
         params.sessionId,
@@ -917,46 +1058,146 @@ export class PgSessionRepository implements SessionRepositoryPort {
         params.controllerId,
         params.userName,
         params.status,
+        params.expectedFenceToken,
       ],
     );
+    if (res.rows.length === 0) {
+      await this.throwIfStaleSessionFence(params.sessionId, params.expectedFenceToken);
+      throw new SessionDomainError(404, 'SESSION_NOT_ACTIVE', 'Session not found or closed');
+    }
     return this.mapQueueItem(res.rows[0]);
   }
 
   async updateQueueItem(
     itemId: number,
     patch: Partial<QueueItemRecord>,
+    options?: { expectedFenceToken?: number; sessionId?: string },
   ): Promise<QueueItemRecord | null> {
-    const cur = await this.findQueueItemById(itemId);
-    if (!cur) return null;
-    const next = { ...cur, ...patch };
-    const res = await this.db.query(
-      `UPDATE queue_items SET song_id = $2, download_status = $3, status = $4, position = $5, updated_at = NOW()
-       WHERE id = $1 RETURNING *`,
-      [itemId, next.songId, next.downloadStatus, next.status, next.position],
-    );
-    return res.rows[0] ? this.mapQueueItem(res.rows[0]) : null;
+    return this.db.withTransaction(async () => {
+      const curRes = await this.db.query('SELECT * FROM queue_items WHERE id = $1 FOR UPDATE', [
+        itemId,
+      ]);
+      const curRow = curRes.rows[0];
+      if (!curRow) return null;
+      const cur = this.mapQueueItem(curRow);
+      if (options?.sessionId !== undefined && cur.sessionId !== options.sessionId) {
+        return null;
+      }
+      const next = { ...cur, ...patch };
+      const params: unknown[] = [itemId, next.songId, next.downloadStatus, next.status, next.position];
+      let extraWhere = '';
+      if (options?.sessionId !== undefined) {
+        params.push(options.sessionId);
+        extraWhere += ` AND q.session_id = $${params.length}`;
+      }
+      if (options?.expectedFenceToken !== undefined) {
+        params.push(options.expectedFenceToken);
+        extraWhere += ` AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = q.session_id AND s.fence_token = $${params.length})`;
+      }
+      const res = await this.db.query(
+        `UPDATE queue_items q SET song_id = $2, download_status = $3, status = $4, position = $5, updated_at = NOW()
+         WHERE q.id = $1${extraWhere} RETURNING *`,
+        params,
+      );
+      if (res.rows.length === 0 && options?.expectedFenceToken !== undefined) {
+        throw new SessionDomainError(
+          409,
+          'STALE_FENCE_TOKEN',
+          'Stale fence token detected at queue item update boundary',
+        );
+      }
+      return res.rows[0] ? this.mapQueueItem(res.rows[0]) : null;
+    });
   }
 
-  async deleteQueueItem(itemId: number, sessionId?: string): Promise<void> {
-    if (sessionId !== undefined) {
-      await this.db.query('DELETE FROM queue_items WHERE id = $1 AND session_id = $2', [
-        itemId,
-        sessionId,
-      ]);
+  async deleteQueueItem(
+    itemId: number,
+    sessionId?: string,
+    options?: { expectedFenceToken?: number },
+  ): Promise<void> {
+    if (options?.expectedFenceToken === undefined) {
+      if (sessionId !== undefined) {
+        await this.db.query('DELETE FROM queue_items WHERE id = $1 AND session_id = $2', [
+          itemId,
+          sessionId,
+        ]);
+        return;
+      }
+      await this.db.query('DELETE FROM queue_items WHERE id = $1', [itemId]);
       return;
     }
-    await this.db.query('DELETE FROM queue_items WHERE id = $1', [itemId]);
+
+    const params: unknown[] = [itemId];
+    let sessionClause = '';
+    if (sessionId !== undefined) {
+      params.push(sessionId);
+      sessionClause = ` AND q.session_id = $${params.length}`;
+    }
+    params.push(options.expectedFenceToken);
+    const res = await this.db.query(
+      `DELETE FROM queue_items q
+       WHERE q.id = $1${sessionClause}
+         AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = q.session_id AND s.fence_token = $${params.length})
+       RETURNING q.id`,
+      params,
+    );
+    if (res.rows.length === 0) {
+      const checkRes = await this.db.query(
+        sessionId !== undefined
+          ? 'SELECT id FROM queue_items WHERE id = $1 AND session_id = $2 LIMIT 1'
+          : 'SELECT id FROM queue_items WHERE id = $1 LIMIT 1',
+        sessionId !== undefined ? [itemId, sessionId] : [itemId],
+      );
+      if (checkRes.rows.length > 0) {
+        throw new SessionDomainError(
+          409,
+          'STALE_FENCE_TOKEN',
+          'Stale fence token detected at queue item delete boundary',
+        );
+      }
+    }
   }
 
-  async reorderQueueItems(sessionId: string, orderedIds: number[]): Promise<void> {
+  async reorderQueueItems(
+    sessionId: string,
+    orderedIds: number[],
+    options?: { expectedFenceToken?: number },
+  ): Promise<void> {
     await this.db.withTransaction(async (_tx, client) => {
+      if (options?.expectedFenceToken !== undefined) {
+        const sRes = await client.query(
+          'SELECT status, fence_token FROM sessions WHERE id = $1 FOR UPDATE',
+          [sessionId],
+        );
+        const row = sRes.rows[0];
+        if (!row || row.status !== 'active') {
+          throw new SessionDomainError(404, 'SESSION_NOT_ACTIVE', 'Session not found or closed');
+        }
+        if (Number(row.fence_token) !== options.expectedFenceToken) {
+          throw new SessionDomainError(
+            409,
+            'STALE_FENCE_TOKEN',
+            'Stale fence token detected at queue reorder boundary',
+          );
+        }
+      }
+
       for (let i = 0; i < orderedIds.length; i++) {
+        const params: unknown[] = [orderedIds[i], sessionId, i];
+        let fenceClause = '';
+        if (options?.expectedFenceToken !== undefined) {
+          params.push(options.expectedFenceToken);
+          fenceClause = ` AND EXISTS (SELECT 1 FROM sessions s WHERE s.id = queue_items.session_id AND s.fence_token = $${params.length})`;
+        }
         const res = await client.query(
           `UPDATE queue_items SET position = $3, updated_at = NOW()
-           WHERE id = $1 AND session_id = $2 AND status = 'queued'`,
-          [orderedIds[i], sessionId, i],
+           WHERE id = $1 AND session_id = $2 AND status = 'queued'${fenceClause}`,
+          params,
         );
         if ((res.rowCount ?? 0) !== 1) {
+          if (options?.expectedFenceToken !== undefined) {
+            await this.throwIfStaleSessionFence(sessionId, options.expectedFenceToken);
+          }
           throw new SessionDomainError(
             400,
             'INVALID_REORDER_IDS',
@@ -1045,6 +1286,9 @@ export class PgSessionRepository implements SessionRepositoryPort {
       sessionId: r.session_id,
       currentQueueItemId: r.current_queue_item_id,
       currentSongId: r.current_song_id,
+      playbackEpoch: Number(r.playback_epoch ?? 0),
+      queueVersion: Number(r.queue_version ?? 0),
+      seekEpoch: Number(r.seek_epoch ?? 0),
       playing: r.playing,
       positionSeconds: r.position_seconds,
       positionMs: r.position_ms,
@@ -1779,27 +2023,78 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
     error?: string | null;
     outboxEvent: OutboxEventEnvelope;
   }): Promise<DownloadTrackJobRecord | null> {
+    const allowedSources = getAllowedDownloadTrackSourceStatuses(params.status);
+    if (allowedSources.length === 0) {
+      return null;
+    }
+
     return this.db.withTransaction(async (_tx, client) => {
+      // Acquire parent download_jobs lock before updating download_track_jobs
+      // (matching cancelDownloadJob lock order) to avoid deadlocks and serialize
+      // visibility of parent job cancellation.
+      const parentRes = await client.query(
+        `SELECT dj.id, dj.status
+         FROM download_jobs dj
+         INNER JOIN download_track_jobs dtj ON dtj.download_job_id = dj.id
+         WHERE dtj.id = $1
+         FOR UPDATE OF dj`,
+        [params.trackJobId],
+      );
+      const parent = parentRes.rows[0];
+      if (!parent || parent.status === 'cancelled') {
+        return null;
+      }
+
       const upd = await client.query(
-        `UPDATE download_track_jobs SET status = $2, song_id = COALESCE($3, song_id), error = $4, aggregate_version = $5, updated_at = NOW()
-         WHERE id = $1 RETURNING *`,
+        `UPDATE download_track_jobs
+         SET status = $2,
+             song_id = COALESCE($3, song_id),
+             error = $4,
+             aggregate_version = $5,
+             updated_at = NOW()
+         WHERE id = $1
+           AND status = ANY($6::text[])
+           AND EXISTS (
+             SELECT 1 FROM download_jobs dj
+             WHERE dj.id = download_track_jobs.download_job_id
+               AND dj.status <> 'cancelled'
+           )
+         RETURNING *`,
         [
           params.trackJobId,
           params.status,
           params.songId ?? null,
           params.error ?? null,
           params.outboxEvent.aggregateVersion,
+          [...allowedSources],
         ],
       );
       if (!upd.rows[0]) return null;
       const track = this.mapTrack(upd.rows[0]);
       await client.query(
-        `UPDATE download_jobs dj SET
-          completed_tracks = (SELECT COUNT(*)::int FROM download_track_jobs WHERE download_job_id = dj.id AND status = 'ready'),
-          failed_tracks = (SELECT COUNT(*)::int FROM download_track_jobs WHERE download_job_id = dj.id AND status = 'failed'),
-          status = $2, updated_at = NOW()
-         WHERE dj.id = $1`,
-        [track.downloadJobId, params.status],
+        `UPDATE download_jobs dj
+         SET completed_tracks = agg.completed_tracks,
+             failed_tracks = agg.failed_tracks,
+             status = CASE
+               WHEN agg.has_processing THEN 'processing'
+               WHEN agg.has_downloading THEN 'downloading'
+               WHEN agg.has_queued THEN 'queued'
+               WHEN agg.completed_tracks > 0 THEN 'ready'
+               ELSE 'failed'
+             END,
+             updated_at = NOW()
+         FROM (
+           SELECT
+             COUNT(*) FILTER (WHERE status = 'ready')::int AS completed_tracks,
+             COUNT(*) FILTER (WHERE status = 'failed')::int AS failed_tracks,
+             COALESCE(BOOL_OR(status = 'processing'), FALSE) AS has_processing,
+             COALESCE(BOOL_OR(status = 'downloading'), FALSE) AS has_downloading,
+             COALESCE(BOOL_OR(status = 'queued'), FALSE) AS has_queued
+           FROM download_track_jobs
+           WHERE download_job_id = $1
+         ) agg
+         WHERE dj.id = $1 AND dj.status <> 'cancelled'`,
+        [track.downloadJobId],
       );
       await this.outboxStore.appendOutboxEvent(params.outboxEvent, client);
       return track;

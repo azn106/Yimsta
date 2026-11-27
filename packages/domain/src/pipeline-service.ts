@@ -113,6 +113,24 @@ export const ACTIVE_REPLACEMENT_STATUSES = new Set<ReplacementJobRecord['status'
   'finalising',
 ]);
 
+export const ALLOWED_DOWNLOAD_TRACK_SOURCE_STATUSES: Record<
+  DownloadTrackJobRecord['status'],
+  readonly DownloadTrackJobRecord['status'][]
+> = {
+  queued: [],
+  downloading: ['queued'],
+  processing: ['queued', 'downloading'],
+  ready: ['queued', 'downloading', 'processing'],
+  failed: ['queued', 'downloading', 'processing'],
+  cancelled: [],
+};
+
+export function getAllowedDownloadTrackSourceStatuses(
+  targetStatus: DownloadTrackJobRecord['status'],
+): readonly DownloadTrackJobRecord['status'][] {
+  return ALLOWED_DOWNLOAD_TRACK_SOURCE_STATUSES[targetStatus] ?? [];
+}
+
 export const DEFAULT_RUNTIME_PIPELINE_SETTINGS: RuntimePipelineSettings = {
   downloader: DownloaderSettingsSchema.parse({}),
   lyricProviders: {

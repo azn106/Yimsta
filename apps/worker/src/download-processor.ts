@@ -245,6 +245,30 @@ class JobCancelledError extends Error {
   }
 }
 
+class TrackTransitionConflictError extends Error {
+  constructor(
+    public readonly trackJobId: string,
+    public readonly requestedStatus: DownloadTrackJobRecord['status'],
+    public readonly rejectionReason: 'missing' | 'conflict',
+    public readonly persistedJobStatus: string | null,
+    public readonly persistedTrackStatus: string | null,
+  ) {
+    super(
+      `Track ${trackJobId} transition to '${requestedStatus}' rejected (${rejectionReason}): persisted job=${persistedJobStatus ?? 'null'}, track=${persistedTrackStatus ?? 'null'}`,
+    );
+    this.name = 'TrackTransitionConflictError';
+  }
+}
+
+type TrackEventEmitResult =
+  | { emitted: true }
+  | {
+      emitted: false;
+      reason: 'cancelled' | 'missing' | 'conflict';
+      persistedJobStatus: string | null;
+      persistedTrackStatus: string | null;
+    };
+
 interface FileBackupEntry {
   originalPath: string;
   backupPath: string | null;
@@ -691,10 +715,11 @@ export class TrackPipelineProcessor {
 
     const jobs = await this.deps.pipelineRepo.listDownloadJobs();
     for (const entry of jobs) {
+      if (entry.job.status === 'cancelled') continue;
       for (const track of entry.tracks) {
         if (track.status === 'downloading' || track.status === 'processing') {
           const reason = 'Worker restarted while track pipeline was in progress';
-          await this.emitTrackEvent(
+          const emitted = await this.emitTrackEvent(
             track,
             'download.track.failed',
             'failed',
@@ -709,7 +734,9 @@ export class TrackPipelineProcessor {
             null,
             reason,
           );
-          reconciledTracks++;
+          if (emitted.emitted) {
+            reconciledTracks++;
+          }
         }
       }
     }
@@ -853,13 +880,31 @@ export class TrackPipelineProcessor {
         : null;
 
       // 1. Downloading state -> Outbox
-      await this.emitTrackEvent(track, 'download.track.downloading', 'downloading', nextVersion, {
-        downloadJobId: track.downloadJobId,
-        trackJobId: track.id,
-        sessionId: track.sessionId,
-        queueItemId: track.queueItemId,
-        status: 'downloading',
-      } satisfies DownloadTrackProcessingPayload);
+      const downloadingRes = await this.emitTrackEvent(
+        track,
+        'download.track.downloading',
+        'downloading',
+        nextVersion,
+        {
+          downloadJobId: track.downloadJobId,
+          trackJobId: track.id,
+          sessionId: track.sessionId,
+          queueItemId: track.queueItemId,
+          status: 'downloading',
+        } satisfies DownloadTrackProcessingPayload,
+      );
+      if (!downloadingRes.emitted) {
+        if (downloadingRes.reason === 'cancelled') {
+          throw new JobCancelledError(track.id);
+        }
+        throw new TrackTransitionConflictError(
+          track.id,
+          'downloading',
+          downloadingRes.reason,
+          downloadingRes.persistedJobStatus,
+          downloadingRes.persistedTrackStatus,
+        );
+      }
       nextVersion++;
 
       await this.assertNotCancelled(track.id, abortController.signal);
@@ -919,13 +964,31 @@ export class TrackPipelineProcessor {
       }
 
       // 2. Processing state -> Outbox
-      await this.emitTrackEvent(track, 'download.track.processing', 'processing', nextVersion, {
-        downloadJobId: track.downloadJobId,
-        trackJobId: track.id,
-        sessionId: track.sessionId,
-        queueItemId: track.queueItemId,
-        status: 'processing',
-      } satisfies DownloadTrackProcessingPayload);
+      const processingRes = await this.emitTrackEvent(
+        track,
+        'download.track.processing',
+        'processing',
+        nextVersion,
+        {
+          downloadJobId: track.downloadJobId,
+          trackJobId: track.id,
+          sessionId: track.sessionId,
+          queueItemId: track.queueItemId,
+          status: 'processing',
+        } satisfies DownloadTrackProcessingPayload,
+      );
+      if (!processingRes.emitted) {
+        if (processingRes.reason === 'cancelled') {
+          throw new JobCancelledError(track.id);
+        }
+        throw new TrackTransitionConflictError(
+          track.id,
+          'processing',
+          processingRes.reason,
+          processingRes.persistedJobStatus,
+          processingRes.persistedTrackStatus,
+        );
+      }
       nextVersion++;
 
       await this.assertNotCancelled(track.id, abortController.signal);
@@ -1203,7 +1266,7 @@ export class TrackPipelineProcessor {
       await this.assertNotCancelled(track.id, abortController.signal);
 
       // 3. Emit ready outbox event atomically with track ready status
-      await this.emitTrackEvent(
+      const readyRes = await this.emitTrackEvent(
         track,
         'media.track.ready',
         'ready',
@@ -1221,9 +1284,24 @@ export class TrackPipelineProcessor {
         } satisfies MediaTrackReadyPayload,
         song.id,
       );
+      if (!readyRes.emitted) {
+        if (readyRes.reason === 'cancelled') {
+          throw new JobCancelledError(track.id);
+        }
+        throw new TrackTransitionConflictError(
+          track.id,
+          'ready',
+          readyRes.reason,
+          readyRes.persistedJobStatus,
+          readyRes.persistedTrackStatus,
+        );
+      }
       nextVersion++;
       terminalEventEmitted = true;
     } catch (err) {
+      if (err instanceof TrackTransitionConflictError) {
+        throw err;
+      }
       if (
         err instanceof JobCancelledError ||
         (await this.isTrackCancelled(track.id, abortController.signal).catch(() => false))
@@ -1233,7 +1311,7 @@ export class TrackPipelineProcessor {
       }
       if (!terminalEventEmitted) {
         const reason = err instanceof Error ? err.message : String(err);
-        await this.emitTrackEvent(
+        const failedRes = await this.emitTrackEvent(
           track,
           'download.track.failed',
           'failed',
@@ -1248,8 +1326,21 @@ export class TrackPipelineProcessor {
           null,
           reason,
         );
-        nextVersion++;
-        terminalEventEmitted = true;
+        if (failedRes.emitted) {
+          nextVersion++;
+          terminalEventEmitted = true;
+        } else if (failedRes.reason === 'cancelled') {
+          this.deps.logger.info({ trackJobId: track.id }, 'Cancelled track pipeline stopped cleanly');
+          return;
+        } else {
+          throw new TrackTransitionConflictError(
+            track.id,
+            'failed',
+            failedRes.reason,
+            failedRes.persistedJobStatus,
+            failedRes.persistedTrackStatus,
+          );
+        }
       }
     } finally {
       clearInterval(cancelWatch);
@@ -2113,7 +2204,7 @@ export class TrackPipelineProcessor {
     payload: Record<string, unknown>,
     songId?: number | null,
     error?: string | null,
-  ): Promise<void> {
+  ): Promise<TrackEventEmitResult> {
     const envelope = createOutboxEnvelope({
       eventId: crypto.randomUUID(),
       eventType,
@@ -2124,13 +2215,52 @@ export class TrackPipelineProcessor {
       payload,
     });
 
-    await this.deps.pipelineRepo.updateDownloadTrackStatusWithOutbox({
+    const updated = await this.deps.pipelineRepo.updateDownloadTrackStatusWithOutbox({
       trackJobId: track.id,
       status,
       songId,
       error,
       outboxEvent: envelope,
     });
+    if (!updated) {
+      const latest = await this.deps.pipelineRepo
+        .findDownloadJob(track.downloadJobId)
+        .catch(() => null);
+      const latestTrack = latest?.tracks.find((t) => t.id === track.id) ?? null;
+      const persistedJobStatus = latest?.job.status ?? null;
+      const persistedTrackStatus = latestTrack?.status ?? null;
+
+      if (persistedJobStatus === 'cancelled' || persistedTrackStatus === 'cancelled') {
+        return {
+          emitted: false,
+          reason: 'cancelled',
+          persistedJobStatus,
+          persistedTrackStatus,
+        };
+      }
+
+      const rejectionReason: 'missing' | 'conflict' =
+        !latest || !latestTrack ? 'missing' : 'conflict';
+      this.deps.logger.error(
+        {
+          trackJobId: track.id,
+          downloadJobId: track.downloadJobId,
+          requestedStatus: status,
+          eventType,
+          persistedJobStatus,
+          persistedTrackStatus,
+          rejectionReason,
+          postMediaActivation: status === 'ready',
+        },
+        'Download track status transition rejected for non-cancellation reason',
+      );
+      return {
+        emitted: false,
+        reason: rejectionReason,
+        persistedJobStatus,
+        persistedTrackStatus,
+      };
+    }
 
     if (this.deps.notifyOutbox) {
       try {
@@ -2142,5 +2272,6 @@ export class TrackPipelineProcessor {
         );
       }
     }
+    return { emitted: true };
   }
 }

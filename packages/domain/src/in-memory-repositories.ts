@@ -32,6 +32,7 @@ import type { CatalogRepositoryPort } from './catalog-service.js';
 import {
   ACTIVE_REPLACEMENT_STATUSES,
   DEFAULT_RUNTIME_PIPELINE_SETTINGS,
+  getAllowedDownloadTrackSourceStatuses,
   type PipelineRepositoryPort,
   type RuntimePipelineSettings,
 } from './pipeline-service.js';
@@ -511,6 +512,10 @@ export class InMemoryMediaAssetRepository implements MediaAssetRepositoryPort {
 export class InMemorySessionRepository implements SessionRepositoryPort {
   constructor(private readonly store: InMemoryYimstaStore) {}
 
+  async withTransaction<T>(fn: () => Promise<T>): Promise<T> {
+    return this.store.withTransaction(() => fn());
+  }
+
   async findActiveSessionByCode(roomCode: string): Promise<SessionRecord | null> {
     return (
       this.store.data.sessions.find(
@@ -519,7 +524,10 @@ export class InMemorySessionRepository implements SessionRepositoryPort {
     );
   }
 
-  async findSessionById(sessionId: string): Promise<SessionRecord | null> {
+  async findSessionById(
+    sessionId: string,
+    _options?: { forUpdate?: boolean },
+  ): Promise<SessionRecord | null> {
     return this.store.data.sessions.find((s) => s.id === sessionId) ?? null;
   }
 
@@ -561,6 +569,9 @@ export class InMemorySessionRepository implements SessionRepositoryPort {
       sessionId: params.id,
       currentQueueItemId: null,
       currentSongId: null,
+      playbackEpoch: 0,
+      queueVersion: 0,
+      seekEpoch: 0,
       playing: false,
       positionSeconds: 0,
       positionMs: 0,
@@ -577,17 +588,73 @@ export class InMemorySessionRepository implements SessionRepositoryPort {
     return { session, state };
   }
 
-  async closeSession(sessionId: string, closedAt: Date): Promise<SessionRecord | null> {
-    const s = this.store.data.sessions.find((row) => row.id === sessionId);
+  private assertExpectedFence(sessionId: string, expectedFenceToken?: number): SessionRecord | null {
+    const session = this.store.data.sessions.find((row) => row.id === sessionId) ?? null;
+    if (expectedFenceToken !== undefined) {
+      if (session && session.fenceToken !== expectedFenceToken) {
+        throw new SessionDomainError(
+          409,
+          'STALE_FENCE_TOKEN',
+          'Stale fence token detected at repository mutation boundary',
+        );
+      }
+    }
+    return session;
+  }
+
+  async advanceSessionFenceToken(
+    sessionId: string,
+    nextFenceToken: number,
+  ): Promise<SessionRecord> {
+    const session = this.store.data.sessions.find((row) => row.id === sessionId);
+    if (!session || session.status !== 'active') {
+      throw new SessionDomainError(404, 'SESSION_NOT_ACTIVE', 'Session not active');
+    }
+    if (session.fenceToken >= nextFenceToken) {
+      throw new SessionDomainError(
+        409,
+        'STALE_FENCE_TOKEN',
+        `Stale fence token ${nextFenceToken} rejected (persisted=${session.fenceToken})`,
+      );
+    }
+    session.fenceToken = nextFenceToken;
+    return { ...session };
+  }
+
+  async closeSession(
+    sessionId: string,
+    closedAt: Date,
+    options?: { expectedFenceToken?: number },
+  ): Promise<SessionRecord | null> {
+    const s = this.assertExpectedFence(sessionId, options?.expectedFenceToken);
     if (!s) return null;
     s.status = 'closed';
     s.closedAt = closedAt;
     return s;
   }
 
-  async updateHostHeartbeat(sessionId: string, at: Date): Promise<void> {
-    const s = this.store.data.sessions.find((row) => row.id === sessionId);
-    if (s) s.lastHostHeartbeatAt = at;
+  async updateHostHeartbeat(
+    sessionId: string,
+    at: Date,
+    options?: { expectedFenceToken?: number },
+  ): Promise<void> {
+    const s = this.assertExpectedFence(sessionId, options?.expectedFenceToken);
+    if (!s) return;
+    if (options?.expectedFenceToken !== undefined && s.status !== 'active') {
+      return;
+    }
+    s.lastHostHeartbeatAt = at;
+  }
+
+  async updateSessionHost(
+    sessionId: string,
+    hostUserId: number,
+    options?: { expectedFenceToken?: number },
+  ): Promise<SessionRecord | null> {
+    const s = this.assertExpectedFence(sessionId, options?.expectedFenceToken);
+    if (!s || s.status !== 'active') return null;
+    s.hostUserId = hostUserId;
+    return s;
   }
 
   async upsertRoomController(params: {
@@ -653,10 +720,11 @@ export class InMemorySessionRepository implements SessionRepositoryPort {
     if (options?.expectedFenceToken !== undefined) {
       const session = this.store.data.sessions.find((s) => s.id === sessionId);
       if (!session || session.fenceToken !== options.expectedFenceToken) {
-        const err = new Error('Stale fence token detected at room state mutation boundary');
-        (err as any).statusCode = 409;
-        (err as any).code = 'STALE_FENCE_TOKEN';
-        throw err;
+        throw new SessionDomainError(
+          409,
+          'STALE_FENCE_TOKEN',
+          'Stale fence token detected at room state mutation boundary',
+        );
       }
     }
     Object.assign(st, patch, { updatedAt: new Date() });
@@ -684,7 +752,14 @@ export class InMemorySessionRepository implements SessionRepositoryPort {
     controllerId: string | null;
     userName: string | null;
     status: 'queued' | 'playing';
+    expectedFenceToken?: number;
   }): Promise<QueueItemRecord> {
+    if (params.expectedFenceToken !== undefined) {
+      const session = this.assertExpectedFence(params.sessionId, params.expectedFenceToken);
+      if (!session || session.status !== 'active') {
+        throw new SessionDomainError(404, 'SESSION_NOT_ACTIVE', 'Session not found or closed');
+      }
+    }
     const now = new Date();
     const existingPositions = this.store.data.queueItems
       .filter((q) => q.sessionId === params.sessionId)
@@ -711,21 +786,64 @@ export class InMemorySessionRepository implements SessionRepositoryPort {
     return item;
   }
 
-  async updateQueueItem(itemId: number, patch: Partial<QueueItemRecord>): Promise<QueueItemRecord | null> {
+  async updateQueueItem(
+    itemId: number,
+    patch: Partial<QueueItemRecord>,
+    options?: { expectedFenceToken?: number; sessionId?: string },
+  ): Promise<QueueItemRecord | null> {
     const item = this.store.data.queueItems.find((q) => q.id === itemId);
     if (!item) return null;
+    if (options?.sessionId !== undefined && item.sessionId !== options.sessionId) {
+      return null;
+    }
+    if (options?.expectedFenceToken !== undefined) {
+      const session = this.store.data.sessions.find((s) => s.id === item.sessionId);
+      if (!session || session.fenceToken !== options.expectedFenceToken) {
+        throw new SessionDomainError(
+          409,
+          'STALE_FENCE_TOKEN',
+          'Stale fence token detected at queue item update boundary',
+        );
+      }
+    }
     Object.assign(item, patch, { updatedAt: new Date() });
     return item;
   }
 
-  async deleteQueueItem(itemId: number, sessionId?: string): Promise<void> {
+  async deleteQueueItem(
+    itemId: number,
+    sessionId?: string,
+    options?: { expectedFenceToken?: number },
+  ): Promise<void> {
     const idx = this.store.data.queueItems.findIndex(
       (q) => q.id === itemId && (sessionId === undefined || q.sessionId === sessionId),
     );
-    if (idx >= 0) this.store.data.queueItems.splice(idx, 1);
+    if (idx < 0) return;
+    if (options?.expectedFenceToken !== undefined) {
+      const targetSessionId = this.store.data.queueItems[idx].sessionId;
+      const session = this.store.data.sessions.find((s) => s.id === targetSessionId);
+      if (!session || session.fenceToken !== options.expectedFenceToken) {
+        throw new SessionDomainError(
+          409,
+          'STALE_FENCE_TOKEN',
+          'Stale fence token detected at queue item delete boundary',
+        );
+      }
+    }
+    this.store.data.queueItems.splice(idx, 1);
   }
 
-  async reorderQueueItems(sessionId: string, orderedIds: number[]): Promise<void> {
+  async reorderQueueItems(
+    sessionId: string,
+    orderedIds: number[],
+    options?: { expectedFenceToken?: number },
+  ): Promise<void> {
+    if (options?.expectedFenceToken !== undefined) {
+      const session = this.assertExpectedFence(sessionId, options.expectedFenceToken);
+      if (!session || session.status !== 'active') {
+        throw new SessionDomainError(404, 'SESSION_NOT_ACTIVE', 'Session not found or closed');
+      }
+    }
     for (const id of orderedIds) {
       const item = this.store.data.queueItems.find(
         (q) => q.id === id && q.sessionId === sessionId && q.status === 'queued',
@@ -1204,17 +1322,19 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
   }
 
   async cancelDownloadJob(jobId: string): Promise<boolean> {
-    const job = this.store.data.downloadJobs.find((j) => j.id === jobId);
-    if (!job) return false;
-    job.status = 'cancelled';
-    job.updatedAt = new Date();
-    for (const t of this.store.data.downloadTrackJobs) {
-      if (t.downloadJobId === jobId && t.status !== 'ready' && t.status !== 'failed') {
-        t.status = 'cancelled';
-        t.updatedAt = new Date();
+    return this.store.withTransaction(async () => {
+      const job = this.store.data.downloadJobs.find((j) => j.id === jobId);
+      if (!job) return false;
+      job.status = 'cancelled';
+      job.updatedAt = new Date();
+      for (const t of this.store.data.downloadTrackJobs) {
+        if (t.downloadJobId === jobId && t.status !== 'ready' && t.status !== 'failed') {
+          t.status = 'cancelled';
+          t.updatedAt = new Date();
+        }
       }
-    }
-    return true;
+      return true;
+    });
   }
 
   async deleteDownloadJobArtifacts(jobId: string): Promise<void> {
@@ -1259,24 +1379,36 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
     error?: string | null;
     outboxEvent: OutboxEventEnvelope;
   }): Promise<DownloadTrackJobRecord | null> {
+    const allowedSources = getAllowedDownloadTrackSourceStatuses(params.status);
+    if (allowedSources.length === 0) {
+      return null;
+    }
+
     return this.store.withTransaction(async () => {
       const track = this.store.data.downloadTrackJobs.find((t) => t.id === params.trackJobId);
-      if (!track) return null;
+      if (!track || !allowedSources.includes(track.status)) return null;
+
+      const job = this.store.data.downloadJobs.find((j) => j.id === track.downloadJobId);
+      if (job && job.status === 'cancelled') return null;
+
       track.status = params.status;
       if (params.songId !== undefined) track.songId = params.songId;
-      if (params.error !== undefined) track.error = params.error;
+      track.error = params.error ?? null;
       track.aggregateVersion = params.outboxEvent.aggregateVersion;
       track.updatedAt = new Date();
 
-      const job = this.store.data.downloadJobs.find((j) => j.id === track.downloadJobId);
-      if (job) {
+      if (job && job.status !== 'cancelled') {
         const sibs = this.store.data.downloadTrackJobs.filter((t) => t.downloadJobId === job.id);
         job.completedTracks = sibs.filter((s) => s.status === 'ready').length;
         job.failedTracks = sibs.filter((s) => s.status === 'failed').length;
-        if (job.completedTracks + job.failedTracks >= job.totalTracks) {
-          job.status = job.completedTracks > 0 ? 'ready' : 'failed';
+        if (sibs.some((s) => s.status === 'processing')) {
+          job.status = 'processing';
+        } else if (sibs.some((s) => s.status === 'downloading')) {
+          job.status = 'downloading';
+        } else if (sibs.some((s) => s.status === 'queued')) {
+          job.status = 'queued';
         } else {
-          job.status = params.status;
+          job.status = job.completedTracks > 0 ? 'ready' : 'failed';
         }
         job.updatedAt = new Date();
       }

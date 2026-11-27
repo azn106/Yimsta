@@ -11,6 +11,7 @@ import { CoordinationUnavailableError } from '@yimsta/db';
 import {
   DomainAuthError,
   PipelineValidationError,
+  RoomCoordinationError,
   SessionDomainError,
 } from '@yimsta/domain';
 
@@ -32,6 +33,15 @@ export class YimstaExceptionFilter implements ExceptionFilter {
       res.status(exception.statusCode).json({
         error: exception.message,
         code: exception.code,
+      });
+      return;
+    }
+
+    if (exception instanceof RoomCoordinationError) {
+      res.status(exception.statusCode).json({
+        error: exception.message,
+        code: exception.code,
+        state: exception.state,
       });
       return;
     }

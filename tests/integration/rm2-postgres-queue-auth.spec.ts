@@ -4,7 +4,8 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createPgDbHandle, runMigrations, type DbHandle } from '@yimsta/db';
+import { createOutboxEnvelope, createPgDbHandle, runMigrations, type DbHandle } from '@yimsta/db';
+import { PgPipelineRepository } from '@yimsta/domain';
 import { createYimstaNestApp, type YimstaNestHandle } from '../../apps/api/src/create-app.js';
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
@@ -350,5 +351,421 @@ describePostgres('RM2 PostgreSQL Room Queue Authorisation Regression Suite', () 
       .set('x-guest-token', pgReclaim.body.guestJwt)
       .send({ songId: sampleSongId })
       .expect(403);
+  });
+
+  it('RM2 Fix A (PostgreSQL): enforces atomic cancellation-safe worker transitions, concurrent lock ordering, and outbox rollback', async () => {
+    const pgRepo = new PgPipelineRepository(scopedDbHandle);
+    const created = await handle.ctx.pipelineService.createDownloadJob({
+      userId: null,
+      defaultLibraryId: 1,
+      deferQueueDispatch: true,
+      request: {
+        libraryId: 1,
+        tracks: [
+          {
+            title: 'PG FixA Cancelled Track',
+            artist: 'PG Artist',
+            youtubeUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+          },
+        ],
+      },
+    });
+    const cancelledTrackId = created.tracks[0].id;
+    expect(await pgRepo.cancelDownloadJob(created.job.id)).toBe(true);
+
+    for (const targetStatus of ['downloading', 'processing', 'ready', 'failed'] as const) {
+      const upd = await pgRepo.updateDownloadTrackStatusWithOutbox({
+        trackJobId: cancelledTrackId,
+        status: targetStatus,
+        songId: targetStatus === 'ready' ? sampleSongId : null,
+        error: targetStatus === 'failed' ? 'pg err' : null,
+        outboxEvent: createOutboxEnvelope({
+          eventId: randomUUID(),
+          eventType:
+            targetStatus === 'ready'
+              ? 'media.track.ready'
+              : (`download.track.${targetStatus}` as any),
+          aggregateType: 'download_track',
+          aggregateId: cancelledTrackId,
+          aggregateVersion: 2,
+          traceId: created.job.id,
+          payload: { downloadJobId: created.job.id, trackJobId: cancelledTrackId, status: targetStatus },
+        }),
+      });
+      expect(upd).toBeNull();
+    }
+
+    const pgOutboxAfterCancel = await scopedDbHandle.query(
+      'SELECT event_type FROM outbox_events WHERE aggregate_id = $1 ORDER BY aggregate_version ASC',
+      [cancelledTrackId],
+    );
+    expect(pgOutboxAfterCancel.rows.map((r) => r.event_type)).toEqual(['download.track.queued']);
+    const afterCancelled = await pgRepo.findDownloadJob(created.job.id);
+    expect(afterCancelled?.job.status).toBe('cancelled');
+    expect(afterCancelled?.tracks[0].status).toBe('cancelled');
+
+    // Concurrent PostgreSQL transaction race: cancel holds download_jobs lock while worker waits -> worker returns null cleanly without deadlock
+    const raceJob = await handle.ctx.pipelineService.createDownloadJob({
+      userId: null,
+      defaultLibraryId: 1,
+      deferQueueDispatch: true,
+      request: {
+        libraryId: 1,
+        tracks: [
+          {
+            title: 'PG FixA Concurrent Race',
+            artist: 'PG Artist',
+            youtubeUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+          },
+        ],
+      },
+    });
+    const raceTrackId = raceJob.tracks[0].id;
+
+    let releaseCancelTx!: () => void;
+    const cancelLocked = new Promise<void>((resolve) => {
+      releaseCancelTx = resolve;
+    });
+    let signalLockHeld!: () => void;
+    const waitLockHeld = new Promise<void>((resolve) => {
+      signalLockHeld = resolve;
+    });
+
+    const cancelTx = scopedDbHandle.withTransaction(async (_tx, client) => {
+      await client.query(`UPDATE download_jobs SET status = 'cancelled', updated_at = NOW() WHERE id = $1`, [
+        raceJob.job.id,
+      ]);
+      signalLockHeld();
+      await cancelLocked;
+      await client.query(
+        `UPDATE download_track_jobs SET status = 'cancelled', updated_at = NOW() WHERE download_job_id = $1 AND status NOT IN ('ready', 'failed')`,
+        [raceJob.job.id],
+      );
+    });
+
+    await waitLockHeld;
+    const workerAttempt = pgRepo.updateDownloadTrackStatusWithOutbox({
+      trackJobId: raceTrackId,
+      status: 'downloading',
+      outboxEvent: createOutboxEnvelope({
+        eventId: randomUUID(),
+        eventType: 'download.track.downloading',
+        aggregateType: 'download_track',
+        aggregateId: raceTrackId,
+        aggregateVersion: 2,
+        traceId: raceJob.job.id,
+        payload: { downloadJobId: raceJob.job.id, trackJobId: raceTrackId, status: 'downloading' },
+      }),
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    releaseCancelTx();
+    const [, workerOutcome] = await Promise.all([cancelTx, workerAttempt]);
+    expect(workerOutcome).toBeNull();
+
+    const raceFinal = await pgRepo.findDownloadJob(raceJob.job.id);
+    expect(raceFinal?.job.status).toBe('cancelled');
+    expect(raceFinal?.tracks[0].status).toBe('cancelled');
+    const raceOutbox = await scopedDbHandle.query(
+      'SELECT event_type FROM outbox_events WHERE aggregate_id = $1 ORDER BY aggregate_version ASC',
+      [raceTrackId],
+    );
+    expect(raceOutbox.rows.map((r) => r.event_type)).toEqual(['download.track.queued']);
+
+    // Normal transitions + outbox rollback (duplicate aggregate_version = 1 violates outbox_agg_ver_uidx)
+    const normalJob = await handle.ctx.pipelineService.createDownloadJob({
+      userId: null,
+      defaultLibraryId: 1,
+      deferQueueDispatch: true,
+      request: {
+        libraryId: 1,
+        tracks: [
+          {
+            title: 'PG FixA Rollback & Normal',
+            artist: 'PG Artist',
+            youtubeUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+          },
+        ],
+      },
+    });
+    const normalTrackId = normalJob.tracks[0].id;
+
+    await expect(
+      pgRepo.updateDownloadTrackStatusWithOutbox({
+        trackJobId: normalTrackId,
+        status: 'downloading',
+        outboxEvent: createOutboxEnvelope({
+          eventId: randomUUID(),
+          eventType: 'download.track.downloading',
+          aggregateType: 'download_track',
+          aggregateId: normalTrackId,
+          aggregateVersion: 1,
+          traceId: normalJob.job.id,
+          payload: { downloadJobId: normalJob.job.id, trackJobId: normalTrackId, status: 'downloading' },
+        }),
+      }),
+    ).rejects.toThrow();
+
+    const afterRollback = await pgRepo.findDownloadJob(normalJob.job.id);
+    expect(afterRollback?.tracks[0].status).toBe('queued');
+    expect(afterRollback?.job.status).toBe('queued');
+
+    expect(
+      (
+        await pgRepo.updateDownloadTrackStatusWithOutbox({
+          trackJobId: normalTrackId,
+          status: 'downloading',
+          outboxEvent: createOutboxEnvelope({
+            eventId: randomUUID(),
+            eventType: 'download.track.downloading',
+            aggregateType: 'download_track',
+            aggregateId: normalTrackId,
+            aggregateVersion: 2,
+            traceId: normalJob.job.id,
+            payload: { downloadJobId: normalJob.job.id, trackJobId: normalTrackId, status: 'downloading' },
+          }),
+        })
+      )?.status,
+    ).toBe('downloading');
+    expect(
+      (
+        await pgRepo.updateDownloadTrackStatusWithOutbox({
+          trackJobId: normalTrackId,
+          status: 'processing',
+          outboxEvent: createOutboxEnvelope({
+            eventId: randomUUID(),
+            eventType: 'download.track.processing',
+            aggregateType: 'download_track',
+            aggregateId: normalTrackId,
+            aggregateVersion: 3,
+            traceId: normalJob.job.id,
+            payload: { downloadJobId: normalJob.job.id, trackJobId: normalTrackId, status: 'processing' },
+          }),
+        })
+      )?.status,
+    ).toBe('processing');
+    expect(
+      (
+        await pgRepo.updateDownloadTrackStatusWithOutbox({
+          trackJobId: normalTrackId,
+          status: 'ready',
+          songId: sampleSongId,
+          outboxEvent: createOutboxEnvelope({
+            eventId: randomUUID(),
+            eventType: 'media.track.ready',
+            aggregateType: 'download_track',
+            aggregateId: normalTrackId,
+            aggregateVersion: 4,
+            traceId: normalJob.job.id,
+            payload: { downloadJobId: normalJob.job.id, trackJobId: normalTrackId, songId: sampleSongId },
+          }),
+        })
+      )?.status,
+    ).toBe('ready');
+
+    // Failed immutability and disallowed worker target states ('queued', 'cancelled') in PG
+    for (const disallowed of ['queued', 'cancelled'] as const) {
+      expect(
+        await pgRepo.updateDownloadTrackStatusWithOutbox({
+          trackJobId: normalTrackId,
+          status: disallowed,
+          outboxEvent: createOutboxEnvelope({
+            eventId: randomUUID(),
+            eventType: 'download.track.downloading',
+            aggregateType: 'download_track',
+            aggregateId: normalTrackId,
+            aggregateVersion: 5,
+            traceId: normalJob.job.id,
+            payload: { downloadJobId: normalJob.job.id, trackJobId: normalTrackId, status: disallowed },
+          }),
+        }),
+      ).toBeNull();
+    }
+
+    // Cancelled parent with non-cancelled child row in PG rejects worker update cleanly
+    const parentOnlyCancelled = await handle.ctx.pipelineService.createDownloadJob({
+      userId: null,
+      defaultLibraryId: 1,
+      deferQueueDispatch: true,
+      request: {
+        libraryId: 1,
+        tracks: [
+          {
+            title: 'PG Parent Only Cancelled',
+            artist: 'PG Artist',
+            youtubeUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+          },
+        ],
+      },
+    });
+    await scopedDbHandle.query(`UPDATE download_jobs SET status = 'cancelled' WHERE id = $1`, [
+      parentOnlyCancelled.job.id,
+    ]);
+    expect(
+      await pgRepo.updateDownloadTrackStatusWithOutbox({
+        trackJobId: parentOnlyCancelled.tracks[0].id,
+        status: 'downloading',
+        outboxEvent: createOutboxEnvelope({
+          eventId: randomUUID(),
+          eventType: 'download.track.downloading',
+          aggregateType: 'download_track',
+          aggregateId: parentOnlyCancelled.tracks[0].id,
+          aggregateVersion: 2,
+          traceId: parentOnlyCancelled.job.id,
+          payload: {
+            downloadJobId: parentOnlyCancelled.job.id,
+            trackJobId: parentOnlyCancelled.tracks[0].id,
+            status: 'downloading',
+          },
+        }),
+      }),
+    ).toBeNull();
+
+    // Multi-track PG parent rollup: T1 ready + T2 queued -> queued, T2 downloading -> downloading,
+    // T2 processing -> processing, T2 failed -> ready (mixed), plus all-failed -> failed
+    const pgMulti = await handle.ctx.pipelineService.createDownloadJob({
+      userId: null,
+      defaultLibraryId: 1,
+      deferQueueDispatch: true,
+      request: {
+        libraryId: 1,
+        tracks: [
+          { title: 'PG M1', artist: 'PG A', youtubeUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+          { title: 'PG M2', artist: 'PG A', youtubeUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+        ],
+      },
+    });
+    const [pgm1, pgm2] = pgMulti.tracks;
+    await pgRepo.updateDownloadTrackStatusWithOutbox({
+      trackJobId: pgm1.id,
+      status: 'ready',
+      songId: sampleSongId,
+      outboxEvent: createOutboxEnvelope({
+        eventId: randomUUID(),
+        eventType: 'media.track.ready',
+        aggregateType: 'download_track',
+        aggregateId: pgm1.id,
+        aggregateVersion: 2,
+        traceId: pgMulti.job.id,
+        payload: { downloadJobId: pgMulti.job.id, trackJobId: pgm1.id, songId: sampleSongId },
+      }),
+    });
+    expect((await pgRepo.findDownloadJob(pgMulti.job.id))?.job.status).toBe('queued');
+
+    await pgRepo.updateDownloadTrackStatusWithOutbox({
+      trackJobId: pgm2.id,
+      status: 'downloading',
+      outboxEvent: createOutboxEnvelope({
+        eventId: randomUUID(),
+        eventType: 'download.track.downloading',
+        aggregateType: 'download_track',
+        aggregateId: pgm2.id,
+        aggregateVersion: 2,
+        traceId: pgMulti.job.id,
+        payload: { downloadJobId: pgMulti.job.id, trackJobId: pgm2.id, status: 'downloading' },
+      }),
+    });
+    expect((await pgRepo.findDownloadJob(pgMulti.job.id))?.job.status).toBe('downloading');
+
+    await pgRepo.updateDownloadTrackStatusWithOutbox({
+      trackJobId: pgm2.id,
+      status: 'processing',
+      outboxEvent: createOutboxEnvelope({
+        eventId: randomUUID(),
+        eventType: 'download.track.processing',
+        aggregateType: 'download_track',
+        aggregateId: pgm2.id,
+        aggregateVersion: 3,
+        traceId: pgMulti.job.id,
+        payload: { downloadJobId: pgMulti.job.id, trackJobId: pgm2.id, status: 'processing' },
+      }),
+    });
+    expect((await pgRepo.findDownloadJob(pgMulti.job.id))?.job.status).toBe('processing');
+
+    await pgRepo.updateDownloadTrackStatusWithOutbox({
+      trackJobId: pgm2.id,
+      status: 'failed',
+      error: 'pg track 2 failed',
+      outboxEvent: createOutboxEnvelope({
+        eventId: randomUUID(),
+        eventType: 'download.track.failed',
+        aggregateType: 'download_track',
+        aggregateId: pgm2.id,
+        aggregateVersion: 4,
+        traceId: pgMulti.job.id,
+        payload: { downloadJobId: pgMulti.job.id, trackJobId: pgm2.id, reason: 'pg track 2 failed' },
+      }),
+    });
+    const pgMultiMixed = await pgRepo.findDownloadJob(pgMulti.job.id);
+    expect(pgMultiMixed?.job.status).toBe('ready');
+    expect(pgMultiMixed?.job.completedTracks).toBe(1);
+    expect(pgMultiMixed?.job.failedTracks).toBe(1);
+
+    // Failed track cannot transition back to ready or downloading in PG
+    for (const rev of ['downloading', 'ready'] as const) {
+      expect(
+        await pgRepo.updateDownloadTrackStatusWithOutbox({
+          trackJobId: pgm2.id,
+          status: rev,
+          songId: rev === 'ready' ? sampleSongId : null,
+          outboxEvent: createOutboxEnvelope({
+            eventId: randomUUID(),
+            eventType: rev === 'ready' ? 'media.track.ready' : 'download.track.downloading',
+            aggregateType: 'download_track',
+            aggregateId: pgm2.id,
+            aggregateVersion: 5,
+            traceId: pgMulti.job.id,
+            payload: { downloadJobId: pgMulti.job.id, trackJobId: pgm2.id, status: rev },
+          }),
+        }),
+      ).toBeNull();
+    }
+
+    // All-failed multi-track job in PG
+    const pgAllFail = await handle.ctx.pipelineService.createDownloadJob({
+      userId: null,
+      defaultLibraryId: 1,
+      deferQueueDispatch: true,
+      request: {
+        libraryId: 1,
+        tracks: [
+          { title: 'PG F1', artist: 'PG A', youtubeUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+          { title: 'PG F2', artist: 'PG A', youtubeUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+        ],
+      },
+    });
+    const [pgf1, pgf2] = pgAllFail.tracks;
+    await pgRepo.updateDownloadTrackStatusWithOutbox({
+      trackJobId: pgf1.id,
+      status: 'failed',
+      error: 'pgf1',
+      outboxEvent: createOutboxEnvelope({
+        eventId: randomUUID(),
+        eventType: 'download.track.failed',
+        aggregateType: 'download_track',
+        aggregateId: pgf1.id,
+        aggregateVersion: 2,
+        traceId: pgAllFail.job.id,
+        payload: { downloadJobId: pgAllFail.job.id, trackJobId: pgf1.id, reason: 'pgf1' },
+      }),
+    });
+    expect((await pgRepo.findDownloadJob(pgAllFail.job.id))?.job.status).toBe('queued');
+    await pgRepo.updateDownloadTrackStatusWithOutbox({
+      trackJobId: pgf2.id,
+      status: 'failed',
+      error: 'pgf2',
+      outboxEvent: createOutboxEnvelope({
+        eventId: randomUUID(),
+        eventType: 'download.track.failed',
+        aggregateType: 'download_track',
+        aggregateId: pgf2.id,
+        aggregateVersion: 2,
+        traceId: pgAllFail.job.id,
+        payload: { downloadJobId: pgAllFail.job.id, trackJobId: pgf2.id, reason: 'pgf2' },
+      }),
+    });
+    const pgAllFailFinal = await pgRepo.findDownloadJob(pgAllFail.job.id);
+    expect(pgAllFailFinal?.job.status).toBe('failed');
+    expect(pgAllFailFinal?.job.completedTracks).toBe(0);
+    expect(pgAllFailFinal?.job.failedTracks).toBe(2);
   });
 });

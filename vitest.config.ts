@@ -12,6 +12,7 @@ export default defineConfig({
       '@yimsta/db': path.resolve(root, 'packages/db/dist/index.js'),
       '@yimsta/domain': path.resolve(root, 'packages/domain/dist/index.js'),
       'socket.io-client': path.resolve(root, 'apps/web/node_modules/socket.io-client/dist/socket.io.esm.min.js'),
+      ioredis: path.resolve(root, 'apps/api/node_modules/ioredis'),
     },
   },
   test: {

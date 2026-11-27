@@ -145,6 +145,7 @@ async function createTestHarness(baseDir: string, options?: {
       return new Response('Not found', { status: 404 });
     });
 
+  const logger = createLogger({ service: 'normal-download-test', level: 'error' });
   const processor = new TrackPipelineProcessor({
     pipelineRepo,
     catalogRepo,
@@ -155,7 +156,7 @@ async function createTestHarness(baseDir: string, options?: {
     executor,
     downloadsDir,
     defaultLibraryId: library.id,
-    logger: createLogger({ service: 'normal-download-test', level: 'error' }),
+    logger,
     previewMode: false,
     notifyOutbox: options?.notifyOutbox,
   });
@@ -174,6 +175,7 @@ async function createTestHarness(baseDir: string, options?: {
     library,
     pipelineService,
     audioEngine,
+    logger,
     processor,
   };
 }
@@ -805,5 +807,50 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(song.instrumentalAudioPath).toBeNull();
     expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'SZA - Snooze.lrc'))).toBe(false);
     expect(h.mediaStorage.resolveActivePath(song.id, 'original')).toBeTruthy();
+  });
+
+  it('18. Fix A: Non-cancellation conflict at ready boundary logs diagnostic error, skips outbox notify, and does not misclassify as cancellation', async () => {
+    const dir = path.join(tmpRoot, 'case-18-ready-non-cancel-conflict');
+    const notifyOutbox = vi.fn(async () => {});
+    const h = await createTestHarness(dir, {
+      autoSeparateInstrumental: false,
+      notifyOutbox,
+    });
+    const infoSpy = vi.spyOn(h.logger, 'info');
+    const errorSpy = vi.spyOn(h.logger, 'error');
+
+    const created = await enqueueSingleTrack(h);
+    const trackId = created.tracks[0].id;
+    const origUpdate = h.pipelineRepo.updateDownloadTrackStatusWithOutbox.bind(h.pipelineRepo);
+    vi.spyOn(h.pipelineRepo, 'updateDownloadTrackStatusWithOutbox').mockImplementation(
+      async (params) => {
+        if (params.status === 'ready') {
+          await origUpdate({
+            trackJobId: trackId,
+            status: 'failed',
+            error: 'external reaper failure',
+            outboxEvent: {
+              eventId: 'ev-case18-ext-fail',
+              eventType: 'download.track.failed',
+              aggregateType: 'download_track',
+              aggregateId: trackId,
+              aggregateVersion: 99,
+              occurredAt: new Date().toISOString(),
+              traceId: created.job.id,
+              payload: { downloadJobId: created.job.id, trackJobId: trackId, reason: 'external' },
+            },
+          });
+        }
+        return origUpdate(params);
+      },
+    );
+
+    await expect(h.processor.processTrackJob(trackId)).rejects.toThrow(/rejected \(conflict\)/);
+    expect(
+      infoSpy.mock.calls.some((call) => String(call[1] ?? '').includes('Cancelled track pipeline')),
+    ).toBe(false);
+    expect(errorSpy).toHaveBeenCalled();
+    expect(notifyOutbox).toHaveBeenCalledTimes(2);
+    expect(await fs.readdir(h.downloadsDir)).toHaveLength(0);
   });
 });

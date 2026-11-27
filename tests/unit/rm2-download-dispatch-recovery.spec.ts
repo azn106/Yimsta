@@ -1,11 +1,14 @@
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createLogger } from '@yimsta/config';
 import { createOutboxEnvelope, InMemoryYimstaStore } from '@yimsta/db';
 import {
+  CatalogService,
   InMemoryCatalogRepository,
   InMemoryMediaAssetRepository,
   InMemoryPipelineRepository,
@@ -14,8 +17,21 @@ import {
   PipelineService,
 } from '@yimsta/domain';
 import { createYimstaNestApp, type YimstaNestHandle } from '../../apps/api/src/create-app.js';
+import { AudioEngineClient } from '../../apps/worker/src/audio-engine-client.js';
 import { TrackPipelineProcessor } from '../../apps/worker/src/download-processor.js';
 import { reEnqueueQueuedJobs } from '../../apps/worker/src/main.js';
+
+function resolveSampleMp3ForTest(): string {
+  const candidates = [
+    path.resolve(process.cwd(), 'sample/SZA/SZA - Snooze.mp3'),
+    path.resolve(process.cwd(), '../sample/SZA/SZA - Snooze.mp3'),
+    path.resolve(process.cwd(), '../../sample/SZA/SZA - Snooze.mp3'),
+  ];
+  for (const c of candidates) {
+    if (fsSync.existsSync(c)) return c;
+  }
+  throw new Error(`Sample MP3 not found in candidates: ${candidates.join(', ')}`);
+}
 
 function extractAuthCookieToken(setCookie: string[] | string | undefined): string {
   const header = Array.isArray(setCookie) ? setCookie[0] : setCookie;
@@ -580,5 +596,785 @@ describe('RM2 Download Enqueue Lifecycle & Live Dispatch Recovery', () => {
     expect(workerEnqueues).toHaveLength(0);
     expect((await workerCancelRepo.findDownloadJob(wc.job.id))?.job.status).toBe('cancelled');
     expect(createOutboxEnvelope).toBeDefined();
+  });
+
+  it('12) Fix A repository invariants: rejects cancelled track/parent transitions, preserves normal/multi-track transitions, and rolls back on outbox failure', async () => {
+    const store = new InMemoryYimstaStore();
+    const pipelineRepo = new InMemoryPipelineRepository(store);
+    const pipelineService = new PipelineService(pipelineRepo);
+
+    // 1. Cancelled track rejects downloading, processing, ready, failed
+    for (const targetStatus of ['downloading', 'processing', 'ready', 'failed'] as const) {
+      const created = await pipelineService.createDownloadJob({
+        userId: 1,
+        defaultLibraryId: 1,
+        deferQueueDispatch: true,
+        request: {
+          libraryId: 1,
+          tracks: [
+            {
+              title: `Cancelled-${targetStatus}`,
+              artist: 'Artist',
+              youtubeUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+            },
+          ],
+        },
+      });
+      const track = created.tracks[0];
+      expect(await pipelineRepo.cancelDownloadJob(created.job.id)).toBe(true);
+      const eventsBefore = store.data.outboxEvents.filter((e) => e.aggregateId === track.id).length;
+
+      const updated = await pipelineRepo.updateDownloadTrackStatusWithOutbox({
+        trackJobId: track.id,
+        status: targetStatus,
+        songId: targetStatus === 'ready' ? 42 : null,
+        error: targetStatus === 'failed' ? 'boom' : null,
+        outboxEvent: createOutboxEnvelope({
+          eventId: `ev-cancel-${targetStatus}`,
+          eventType:
+            targetStatus === 'ready'
+              ? 'media.track.ready'
+              : (`download.track.${targetStatus}` as any),
+          aggregateType: 'download_track',
+          aggregateId: track.id,
+          aggregateVersion: 2,
+          traceId: created.job.id,
+          payload: { downloadJobId: created.job.id, trackJobId: track.id, status: targetStatus },
+        }),
+      });
+
+      expect(updated).toBeNull();
+      const after = await pipelineRepo.findDownloadJob(created.job.id);
+      expect(after?.job.status).toBe('cancelled');
+      expect(after?.tracks[0].status).toBe('cancelled');
+      expect(store.data.outboxEvents.filter((e) => e.aggregateId === track.id)).toHaveLength(
+        eventsBefore,
+      );
+    }
+
+    // 2. Cancelled parent job rejects worker update even if child track is queued
+    const parentCancelled = await pipelineService.createDownloadJob({
+      userId: 1,
+      defaultLibraryId: 1,
+      deferQueueDispatch: true,
+      request: {
+        libraryId: 1,
+        tracks: [
+          {
+            title: 'ParentCancelled',
+            artist: 'Artist',
+            youtubeUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+          },
+        ],
+      },
+    });
+    store.data.downloadJobs.find((j) => j.id === parentCancelled.job.id)!.status = 'cancelled';
+    const parentTrackId = parentCancelled.tracks[0].id;
+    const rejectedParentRes = await pipelineRepo.updateDownloadTrackStatusWithOutbox({
+      trackJobId: parentTrackId,
+      status: 'downloading',
+      outboxEvent: createOutboxEnvelope({
+        eventId: 'ev-parent-cancelled',
+        eventType: 'download.track.downloading',
+        aggregateType: 'download_track',
+        aggregateId: parentTrackId,
+        aggregateVersion: 2,
+        traceId: parentCancelled.job.id,
+        payload: {
+          downloadJobId: parentCancelled.job.id,
+          trackJobId: parentTrackId,
+          status: 'downloading',
+        },
+      }),
+    });
+    expect(rejectedParentRes).toBeNull();
+    expect(
+      store.data.outboxEvents.filter((e) => e.aggregateId === parentTrackId).map((e) => e.eventType),
+    ).toEqual(['download.track.queued']);
+
+    // 3. Normal transitions + terminal immutability + multi-track independence
+    const multi = await pipelineService.createDownloadJob({
+      userId: 1,
+      defaultLibraryId: 1,
+      deferQueueDispatch: true,
+      request: {
+        libraryId: 1,
+        tracks: [
+          { title: 'M1', artist: 'A', youtubeUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+          { title: 'M2', artist: 'A', youtubeUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+        ],
+      },
+    });
+    const [m1, m2] = multi.tracks;
+
+    // 3. Disallowed worker target statuses ('queued', 'cancelled') are rejected
+    for (const disallowedTarget of ['queued', 'cancelled'] as const) {
+      expect(
+        await pipelineRepo.updateDownloadTrackStatusWithOutbox({
+          trackJobId: m1.id,
+          status: disallowedTarget,
+          outboxEvent: createOutboxEnvelope({
+            eventId: `ev-disallowed-${disallowedTarget}`,
+            eventType: 'download.track.downloading',
+            aggregateType: 'download_track',
+            aggregateId: m1.id,
+            aggregateVersion: 2,
+            traceId: multi.job.id,
+            payload: { downloadJobId: multi.job.id, trackJobId: m1.id, status: disallowedTarget },
+          }),
+        }),
+      ).toBeNull();
+    }
+
+    expect(
+      (
+        await pipelineRepo.updateDownloadTrackStatusWithOutbox({
+          trackJobId: m1.id,
+          status: 'downloading',
+          outboxEvent: createOutboxEnvelope({
+            eventId: 'ev-m1-2',
+            eventType: 'download.track.downloading',
+            aggregateType: 'download_track',
+            aggregateId: m1.id,
+            aggregateVersion: 2,
+            traceId: multi.job.id,
+            payload: { downloadJobId: multi.job.id, trackJobId: m1.id, status: 'downloading' },
+          }),
+        })
+      )?.status,
+    ).toBe('downloading');
+
+    expect(
+      (
+        await pipelineRepo.updateDownloadTrackStatusWithOutbox({
+          trackJobId: m1.id,
+          status: 'processing',
+          outboxEvent: createOutboxEnvelope({
+            eventId: 'ev-m1-3',
+            eventType: 'download.track.processing',
+            aggregateType: 'download_track',
+            aggregateId: m1.id,
+            aggregateVersion: 3,
+            traceId: multi.job.id,
+            payload: { downloadJobId: multi.job.id, trackJobId: m1.id, status: 'processing' },
+          }),
+        })
+      )?.status,
+    ).toBe('processing');
+
+    expect(
+      (
+        await pipelineRepo.updateDownloadTrackStatusWithOutbox({
+          trackJobId: m1.id,
+          status: 'ready',
+          songId: 101,
+          outboxEvent: createOutboxEnvelope({
+            eventId: 'ev-m1-4',
+            eventType: 'media.track.ready',
+            aggregateType: 'download_track',
+            aggregateId: m1.id,
+            aggregateVersion: 4,
+            traceId: multi.job.id,
+            payload: { downloadJobId: multi.job.id, trackJobId: m1.id, songId: 101 },
+          }),
+        })
+      )?.status,
+    ).toBe('ready');
+
+    // Scenario 1: Track 1 ready while Track 2 remains queued -> parent remains 'queued' (never prematurely terminal)
+    const afterM1Ready = await pipelineRepo.findDownloadJob(multi.job.id);
+    expect(afterM1Ready?.job.status).toBe('queued');
+    expect(afterM1Ready?.job.completedTracks).toBe(1);
+    expect(afterM1Ready?.job.failedTracks).toBe(0);
+
+    // Queued sibling m2 remains eligible for live dispatch recovery
+    const queuedSiblingJobs = new Map<string, string>();
+    const dispatchCheckSvc = new PipelineService(pipelineRepo, undefined, {
+      enqueueDownloadTrack: async (id) => {
+        queuedSiblingJobs.set(id, id);
+      },
+      hasDownloadTrackJob: async (id) => queuedSiblingJobs.has(id),
+      enqueueReplacement: async () => {},
+    });
+    expect(
+      await dispatchCheckSvc.ensureDownloadTrackDispatched({
+        downloadJobId: multi.job.id,
+        trackJobId: m2.id,
+      }),
+    ).toBe('dispatched');
+    expect(queuedSiblingJobs.has(m2.id)).toBe(true);
+
+    // Ready track cannot be overwritten to failed or downloading
+    expect(
+      await pipelineRepo.updateDownloadTrackStatusWithOutbox({
+        trackJobId: m1.id,
+        status: 'failed',
+        error: 'late error',
+        outboxEvent: createOutboxEnvelope({
+          eventId: 'ev-m1-5',
+          eventType: 'download.track.failed',
+          aggregateType: 'download_track',
+          aggregateId: m1.id,
+          aggregateVersion: 5,
+          traceId: multi.job.id,
+          payload: { downloadJobId: multi.job.id, trackJobId: m1.id, reason: 'late' },
+        }),
+      }),
+    ).toBeNull();
+
+    // Scenario 2: Track 1 ready while Track 2 is downloading -> parent becomes 'downloading'
+    expect(
+      (
+        await pipelineRepo.updateDownloadTrackStatusWithOutbox({
+          trackJobId: m2.id,
+          status: 'downloading',
+          outboxEvent: createOutboxEnvelope({
+            eventId: 'ev-m2-2',
+            eventType: 'download.track.downloading',
+            aggregateType: 'download_track',
+            aggregateId: m2.id,
+            aggregateVersion: 2,
+            traceId: multi.job.id,
+            payload: { downloadJobId: multi.job.id, trackJobId: m2.id, status: 'downloading' },
+          }),
+        })
+      )?.status,
+    ).toBe('downloading');
+    expect((await pipelineRepo.findDownloadJob(multi.job.id))?.job.status).toBe('downloading');
+
+    // Scenario 3: Track 1 ready while Track 2 is processing -> parent becomes 'processing'
+    expect(
+      (
+        await pipelineRepo.updateDownloadTrackStatusWithOutbox({
+          trackJobId: m2.id,
+          status: 'processing',
+          outboxEvent: createOutboxEnvelope({
+            eventId: 'ev-m2-3',
+            eventType: 'download.track.processing',
+            aggregateType: 'download_track',
+            aggregateId: m2.id,
+            aggregateVersion: 3,
+            traceId: multi.job.id,
+            payload: { downloadJobId: multi.job.id, trackJobId: m2.id, status: 'processing' },
+          }),
+        })
+      )?.status,
+    ).toBe('processing');
+    expect((await pipelineRepo.findDownloadJob(multi.job.id))?.job.status).toBe('processing');
+
+    // 4. Outbox failure rolls back track & job status atomically
+    vi.spyOn(store, 'appendOutboxEvent').mockRejectedValueOnce(new Error('Simulated outbox failure'));
+    await expect(
+      pipelineRepo.updateDownloadTrackStatusWithOutbox({
+        trackJobId: m2.id,
+        status: 'failed',
+        error: 'failing',
+        outboxEvent: createOutboxEnvelope({
+          eventId: 'ev-m2-4-fail',
+          eventType: 'download.track.failed',
+          aggregateType: 'download_track',
+          aggregateId: m2.id,
+          aggregateVersion: 4,
+          traceId: multi.job.id,
+          payload: { downloadJobId: multi.job.id, trackJobId: m2.id, reason: 'failing' },
+        }),
+      }),
+    ).rejects.toThrow('Simulated outbox failure');
+
+    const m2AfterRollback = await pipelineRepo.findDownloadJob(multi.job.id);
+    expect(m2AfterRollback?.tracks.find((t) => t.id === m2.id)?.status).toBe('processing');
+    expect(m2AfterRollback?.job.status).toBe('processing');
+    expect(m2AfterRollback?.job.failedTracks).toBe(0);
+
+    // Scenario 4: Mixed ready and failed -> parent becomes 'ready' only after all tracks are terminal
+    expect(
+      (
+        await pipelineRepo.updateDownloadTrackStatusWithOutbox({
+          trackJobId: m2.id,
+          status: 'failed',
+          error: 'clean failure',
+          outboxEvent: createOutboxEnvelope({
+            eventId: 'ev-m2-4-ok',
+            eventType: 'download.track.failed',
+            aggregateType: 'download_track',
+            aggregateId: m2.id,
+            aggregateVersion: 4,
+            traceId: multi.job.id,
+            payload: { downloadJobId: multi.job.id, trackJobId: m2.id, reason: 'clean failure' },
+          }),
+        })
+      )?.status,
+    ).toBe('failed');
+    const finalMulti = await pipelineRepo.findDownloadJob(multi.job.id);
+    expect(finalMulti?.job.status).toBe('ready');
+    expect(finalMulti?.job.completedTracks).toBe(1);
+    expect(finalMulti?.job.failedTracks).toBe(1);
+
+    // Failed track cannot transition back to downloading or ready
+    for (const target of ['downloading', 'ready'] as const) {
+      expect(
+        await pipelineRepo.updateDownloadTrackStatusWithOutbox({
+          trackJobId: m2.id,
+          status: target,
+          songId: target === 'ready' ? 202 : null,
+          outboxEvent: createOutboxEnvelope({
+            eventId: `ev-m2-rev-${target}`,
+            eventType: target === 'ready' ? 'media.track.ready' : 'download.track.downloading',
+            aggregateType: 'download_track',
+            aggregateId: m2.id,
+            aggregateVersion: 5,
+            traceId: multi.job.id,
+            payload: { downloadJobId: multi.job.id, trackJobId: m2.id, status: target },
+          }),
+        }),
+      ).toBeNull();
+    }
+    expect((await pipelineRepo.findDownloadJob(multi.job.id))?.tracks.find((t) => t.id === m2.id)?.status).toBe('failed');
+
+    // Scenario 5: All tracks failed -> parent remains non-terminal until last track fails, then becomes 'failed'
+    const allFail = await pipelineService.createDownloadJob({
+      userId: 1,
+      defaultLibraryId: 1,
+      deferQueueDispatch: true,
+      request: {
+        libraryId: 1,
+        tracks: [
+          { title: 'F1', artist: 'A', youtubeUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+          { title: 'F2', artist: 'A', youtubeUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+        ],
+      },
+    });
+    const [f1, f2] = allFail.tracks;
+    await pipelineRepo.updateDownloadTrackStatusWithOutbox({
+      trackJobId: f1.id,
+      status: 'failed',
+      error: 'f1 failed',
+      outboxEvent: createOutboxEnvelope({
+        eventId: 'ev-f1-fail',
+        eventType: 'download.track.failed',
+        aggregateType: 'download_track',
+        aggregateId: f1.id,
+        aggregateVersion: 2,
+        traceId: allFail.job.id,
+        payload: { downloadJobId: allFail.job.id, trackJobId: f1.id, reason: 'f1 failed' },
+      }),
+    });
+    const midAllFail = await pipelineRepo.findDownloadJob(allFail.job.id);
+    expect(midAllFail?.job.status).toBe('queued');
+    expect(midAllFail?.job.failedTracks).toBe(1);
+
+    await pipelineRepo.updateDownloadTrackStatusWithOutbox({
+      trackJobId: f2.id,
+      status: 'failed',
+      error: 'f2 failed',
+      outboxEvent: createOutboxEnvelope({
+        eventId: 'ev-f2-fail',
+        eventType: 'download.track.failed',
+        aggregateType: 'download_track',
+        aggregateId: f2.id,
+        aggregateVersion: 2,
+        traceId: allFail.job.id,
+        payload: { downloadJobId: allFail.job.id, trackJobId: f2.id, reason: 'f2 failed' },
+      }),
+    });
+    const endAllFail = await pipelineRepo.findDownloadJob(allFail.job.id);
+    expect(endAllFail?.job.status).toBe('failed');
+    expect(endAllFail?.job.completedTracks).toBe(0);
+    expect(endAllFail?.job.failedTracks).toBe(2);
+  });
+
+  it('13) Fix A worker race boundaries: cancellation before downloading, processing, ready, failed, and startup reconciliation leaves track cancelled with zero outbox/Redis noise and clean temp files', async () => {
+    const samplePath = resolveSampleMp3ForTest();
+
+    async function setupWorkerCase(name: string) {
+      const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), `yimsta-rm2-fixa-${name}-`));
+      tempDirs.push(tmpRoot);
+      const libDir = path.join(tmpRoot, 'library');
+      const mediaRoot = path.join(tmpRoot, 'media');
+      const stagingRoot = path.join(tmpRoot, 'staging');
+      const downloadsDir = path.join(tmpRoot, 'downloads');
+      const artworkDir = path.join(tmpRoot, 'artwork');
+      await Promise.all([
+        fs.mkdir(libDir, { recursive: true }),
+        fs.mkdir(mediaRoot, { recursive: true }),
+        fs.mkdir(stagingRoot, { recursive: true }),
+        fs.mkdir(downloadsDir, { recursive: true }),
+        fs.mkdir(artworkDir, { recursive: true }),
+      ]);
+
+      const store = new InMemoryYimstaStore();
+      store.data.settings.set('downloader', {
+        autoSeparateInstrumental: false,
+        autoFetchLyrics: false,
+        audioBitrateKbps: 320,
+      });
+      const catalogRepo = new InMemoryCatalogRepository(store);
+      const mediaRepo = new InMemoryMediaAssetRepository(store);
+      const pipelineRepo = new InMemoryPipelineRepository(store);
+      const catalogService = new CatalogService(catalogRepo, artworkDir);
+      const mediaStorage = new MediaAssetStorage(mediaRoot, stagingRoot, mediaRepo);
+      const lib = await catalogRepo.createLibrary('FixA Lib', libDir);
+      const pipelineService = new PipelineService(pipelineRepo);
+      const notifiedEventIds: string[] = [];
+
+      const processor = new TrackPipelineProcessor({
+        pipelineRepo,
+        catalogRepo,
+        catalogService,
+        mediaStorage,
+        lyricsService: new LyricsService([], path.join(tmpRoot, 'mxm.txt')),
+        audioEngine: new AudioEngineClient('http://127.0.0.1:9999'),
+        executor: {
+          async downloadAudio({ targetAudioPath }) {
+            await fs.mkdir(path.dirname(targetAudioPath), { recursive: true });
+            await fs.copyFile(samplePath, targetAudioPath);
+          },
+        },
+        downloadsDir,
+        defaultLibraryId: lib.id,
+        logger: createLogger({ service: `fixa-${name}`, level: 'error' }),
+        previewMode: false,
+        notifyOutbox: async (_channel, eventId) => {
+          notifiedEventIds.push(eventId);
+        },
+      });
+
+      const created = await pipelineService.createDownloadJob({
+        userId: 1,
+        defaultLibraryId: lib.id,
+        deferQueueDispatch: true,
+        request: {
+          libraryId: lib.id,
+          tracks: [
+            {
+              title: `Snooze-${name}`,
+              artist: 'SZA',
+              album: 'SOS',
+              duration: 202,
+              youtubeUrl: 'https://www.youtube.com/watch?v=good1234567',
+            },
+          ],
+        },
+      });
+
+      return {
+        store,
+        pipelineRepo,
+        catalogRepo,
+        downloadsDir,
+        notifiedEventIds,
+        processor,
+        jobId: created.job.id,
+        trackId: created.tracks[0].id,
+      };
+    }
+
+    // Boundary 1: Cancel immediately before emitTrackEvent('downloading')
+    {
+      const c = await setupWorkerCase('before-downloading');
+      const origUpdate = c.pipelineRepo.updateDownloadTrackStatusWithOutbox.bind(c.pipelineRepo);
+      vi.spyOn(c.pipelineRepo, 'updateDownloadTrackStatusWithOutbox').mockImplementation(
+        async (params) => {
+          if (params.status === 'downloading') {
+            await c.pipelineRepo.cancelDownloadJob(c.jobId);
+          }
+          return origUpdate(params);
+        },
+      );
+
+      await expect(c.processor.processTrackJob(c.trackId)).resolves.toBeUndefined();
+      const found = await c.pipelineRepo.findDownloadJob(c.jobId);
+      expect(found?.job.status).toBe('cancelled');
+      expect(found?.tracks[0].status).toBe('cancelled');
+      expect(
+        c.store.data.outboxEvents.filter((e) => e.aggregateId === c.trackId).map((e) => e.eventType),
+      ).toEqual(['download.track.queued']);
+      expect(c.notifiedEventIds).toHaveLength(0);
+      expect(await fs.readdir(c.downloadsDir)).toHaveLength(0);
+      expect(await c.catalogRepo.listSongs()).toHaveLength(0);
+    }
+
+    // Boundary 2: Cancel after download/assertNotCancelled, immediately before emitTrackEvent('processing')
+    {
+      const c = await setupWorkerCase('before-processing');
+      const origUpdate = c.pipelineRepo.updateDownloadTrackStatusWithOutbox.bind(c.pipelineRepo);
+      vi.spyOn(c.pipelineRepo, 'updateDownloadTrackStatusWithOutbox').mockImplementation(
+        async (params) => {
+          if (params.status === 'processing') {
+            await c.pipelineRepo.cancelDownloadJob(c.jobId);
+          }
+          return origUpdate(params);
+        },
+      );
+
+      await expect(c.processor.processTrackJob(c.trackId)).resolves.toBeUndefined();
+      const found = await c.pipelineRepo.findDownloadJob(c.jobId);
+      expect(found?.job.status).toBe('cancelled');
+      expect(found?.tracks[0].status).toBe('cancelled');
+      expect(
+        c.store.data.outboxEvents.filter((e) => e.aggregateId === c.trackId).map((e) => e.eventType),
+      ).toEqual(['download.track.queued', 'download.track.downloading']);
+      expect(c.notifiedEventIds).toHaveLength(1);
+      expect(await fs.readdir(c.downloadsDir)).toHaveLength(0);
+      expect(await c.catalogRepo.listSongs()).toHaveLength(0);
+    }
+
+    // Boundary 3: Cancel after final assertNotCancelled, immediately before emitTrackEvent('ready')
+    {
+      const c = await setupWorkerCase('before-ready');
+      const origUpdate = c.pipelineRepo.updateDownloadTrackStatusWithOutbox.bind(c.pipelineRepo);
+      vi.spyOn(c.pipelineRepo, 'updateDownloadTrackStatusWithOutbox').mockImplementation(
+        async (params) => {
+          if (params.status === 'ready') {
+            await c.pipelineRepo.cancelDownloadJob(c.jobId);
+          }
+          return origUpdate(params);
+        },
+      );
+
+      await expect(c.processor.processTrackJob(c.trackId)).resolves.toBeUndefined();
+      const found = await c.pipelineRepo.findDownloadJob(c.jobId);
+      expect(found?.job.status).toBe('cancelled');
+      expect(found?.tracks[0].status).toBe('cancelled');
+      expect(
+        c.store.data.outboxEvents.filter((e) => e.aggregateId === c.trackId).map((e) => e.eventType),
+      ).toEqual([
+        'download.track.queued',
+        'download.track.downloading',
+        'download.track.processing',
+      ]);
+      expect(c.notifiedEventIds).toHaveLength(2);
+      expect(await fs.readdir(c.downloadsDir)).toHaveLength(0);
+    }
+
+    // Boundary 4: Executor fails AND cancellation commits between isTrackCancelled check and emitTrackEvent('failed')
+    {
+      const c = await setupWorkerCase('before-failed');
+      const failingProc = new TrackPipelineProcessor({
+        pipelineRepo: c.pipelineRepo,
+        catalogRepo: c.catalogRepo,
+        catalogService: new CatalogService(c.catalogRepo, c.downloadsDir),
+        mediaStorage: new MediaAssetStorage(c.downloadsDir, c.downloadsDir, new InMemoryMediaAssetRepository(c.store)),
+        lyricsService: new LyricsService([], path.join(c.downloadsDir, 'mxm.txt')),
+        audioEngine: new AudioEngineClient('http://127.0.0.1:9999'),
+        executor: {
+          async downloadAudio({ targetAudioPath }) {
+            await fs.writeFile(targetAudioPath, Buffer.from('PARTIAL_FILE'));
+            throw new Error('Transient yt-dlp network error');
+          },
+        },
+        downloadsDir: c.downloadsDir,
+        defaultLibraryId: 1,
+        logger: createLogger({ service: 'fixa-before-failed', level: 'error' }),
+        notifyOutbox: async (_ch, eventId) => {
+          c.notifiedEventIds.push(eventId);
+        },
+      });
+      const origUpdate = c.pipelineRepo.updateDownloadTrackStatusWithOutbox.bind(c.pipelineRepo);
+      vi.spyOn(c.pipelineRepo, 'updateDownloadTrackStatusWithOutbox').mockImplementation(
+        async (params) => {
+          if (params.status === 'failed') {
+            await c.pipelineRepo.cancelDownloadJob(c.jobId);
+          }
+          return origUpdate(params);
+        },
+      );
+
+      await expect(failingProc.processTrackJob(c.trackId)).resolves.toBeUndefined();
+      const found = await c.pipelineRepo.findDownloadJob(c.jobId);
+      expect(found?.job.status).toBe('cancelled');
+      expect(found?.tracks[0].status).toBe('cancelled');
+      expect(
+        c.store.data.outboxEvents.filter((e) => e.aggregateId === c.trackId).map((e) => e.eventType),
+      ).toEqual(['download.track.queued', 'download.track.downloading']);
+      expect(c.notifiedEventIds).toHaveLength(1);
+      expect(await fs.readdir(c.downloadsDir)).toHaveLength(0);
+    }
+
+    // Boundary 5: Startup reconciliation concurrent cancellation does not resurrect or emit failed
+    {
+      const c = await setupWorkerCase('startup-recon');
+      c.store.data.downloadJobs.find((j) => j.id === c.jobId)!.status = 'processing';
+      c.store.data.downloadTrackJobs.find((t) => t.id === c.trackId)!.status = 'processing';
+      const origUpdate = c.pipelineRepo.updateDownloadTrackStatusWithOutbox.bind(c.pipelineRepo);
+      vi.spyOn(c.pipelineRepo, 'updateDownloadTrackStatusWithOutbox').mockImplementation(
+        async (params) => {
+          await c.pipelineRepo.cancelDownloadJob(c.jobId);
+          return origUpdate(params);
+        },
+      );
+
+      const recon = await c.processor.reconcileInterruptedJobsOnStartup();
+      expect(recon.reconciledTracks).toBe(0);
+      expect(c.notifiedEventIds).toHaveLength(0);
+      const found = await c.pipelineRepo.findDownloadJob(c.jobId);
+      expect(found?.job.status).toBe('cancelled');
+      expect(found?.tracks[0].status).toBe('cancelled');
+    }
+  });
+
+  it('14) Fix A non-cancellation transition rejections (conflict & missing row) log diagnostic context and fail operationally instead of misclassifying as clean cancellation', async () => {
+    const samplePath = resolveSampleMp3ForTest();
+
+    async function setupConflictCase(name: string) {
+      const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), `yimsta-rm2-conflict-${name}-`));
+      tempDirs.push(tmpRoot);
+      const libDir = path.join(tmpRoot, 'library');
+      const mediaRoot = path.join(tmpRoot, 'media');
+      const stagingRoot = path.join(tmpRoot, 'staging');
+      const downloadsDir = path.join(tmpRoot, 'downloads');
+      const artworkDir = path.join(tmpRoot, 'artwork');
+      await Promise.all([
+        fs.mkdir(libDir, { recursive: true }),
+        fs.mkdir(mediaRoot, { recursive: true }),
+        fs.mkdir(stagingRoot, { recursive: true }),
+        fs.mkdir(downloadsDir, { recursive: true }),
+        fs.mkdir(artworkDir, { recursive: true }),
+      ]);
+
+      const store = new InMemoryYimstaStore();
+      store.data.settings.set('downloader', {
+        autoSeparateInstrumental: false,
+        autoFetchLyrics: false,
+        audioBitrateKbps: 320,
+      });
+      const catalogRepo = new InMemoryCatalogRepository(store);
+      const mediaRepo = new InMemoryMediaAssetRepository(store);
+      const pipelineRepo = new InMemoryPipelineRepository(store);
+      const lib = await catalogRepo.createLibrary('Conflict Lib', libDir);
+      const pipelineService = new PipelineService(pipelineRepo);
+      const notifiedEventIds: string[] = [];
+      const infoLogs: Array<{ meta: any; msg: string }> = [];
+      const errorLogs: Array<{ meta: any; msg: string }> = [];
+
+      const logger = {
+        info: (meta: any, msg: string) => infoLogs.push({ meta, msg }),
+        warn: () => {},
+        error: (meta: any, msg: string) => errorLogs.push({ meta, msg }),
+      } as any;
+
+      const processor = new TrackPipelineProcessor({
+        pipelineRepo,
+        catalogRepo,
+        catalogService: new CatalogService(catalogRepo, artworkDir),
+        mediaStorage: new MediaAssetStorage(mediaRoot, stagingRoot, mediaRepo),
+        lyricsService: new LyricsService([], path.join(tmpRoot, 'mxm.txt')),
+        audioEngine: new AudioEngineClient('http://127.0.0.1:9999'),
+        executor: {
+          async downloadAudio({ targetAudioPath }) {
+            await fs.mkdir(path.dirname(targetAudioPath), { recursive: true });
+            await fs.copyFile(samplePath, targetAudioPath);
+          },
+        },
+        downloadsDir,
+        defaultLibraryId: lib.id,
+        logger,
+        previewMode: false,
+        notifyOutbox: async (_ch, eventId) => {
+          notifiedEventIds.push(eventId);
+        },
+      });
+
+      const created = await pipelineService.createDownloadJob({
+        userId: 1,
+        defaultLibraryId: lib.id,
+        deferQueueDispatch: true,
+        request: {
+          libraryId: lib.id,
+          tracks: [
+            {
+              title: `Snooze-${name}`,
+              artist: 'SZA',
+              album: 'SOS',
+              duration: 202,
+              youtubeUrl: 'https://www.youtube.com/watch?v=good1234567',
+            },
+          ],
+        },
+      });
+
+      return {
+        store,
+        pipelineRepo,
+        downloadsDir,
+        notifiedEventIds,
+        infoLogs,
+        errorLogs,
+        processor,
+        jobId: created.job.id,
+        trackId: created.tracks[0].id,
+      };
+    }
+
+    // Conflict: track already transitioned to 'failed' externally right before 'processing'
+    {
+      const c = await setupConflictCase('status-conflict');
+      const origUpdate = c.pipelineRepo.updateDownloadTrackStatusWithOutbox.bind(c.pipelineRepo);
+      vi.spyOn(c.pipelineRepo, 'updateDownloadTrackStatusWithOutbox').mockImplementation(
+        async (params) => {
+          if (params.status === 'processing') {
+            await origUpdate({
+              trackJobId: c.trackId,
+              status: 'failed',
+              error: 'external reaper failure',
+              outboxEvent: createOutboxEnvelope({
+                eventId: 'ev-ext-fail',
+                eventType: 'download.track.failed',
+                aggregateType: 'download_track',
+                aggregateId: c.trackId,
+                aggregateVersion: 99,
+                traceId: c.jobId,
+                payload: { downloadJobId: c.jobId, trackJobId: c.trackId, reason: 'external' },
+              }),
+            });
+          }
+          return origUpdate(params);
+        },
+      );
+
+      await expect(c.processor.processTrackJob(c.trackId)).rejects.toThrow(/rejected \(conflict\)/);
+      expect(c.infoLogs.some((l) => l.msg.includes('Cancelled track pipeline stopped cleanly'))).toBe(false);
+      expect(c.errorLogs).toHaveLength(1);
+      expect(c.errorLogs[0].meta).toMatchObject({
+        trackJobId: c.trackId,
+        downloadJobId: c.jobId,
+        requestedStatus: 'processing',
+        persistedJobStatus: 'failed',
+        persistedTrackStatus: 'failed',
+        rejectionReason: 'conflict',
+      });
+      // Only the initial downloading notification was sent; rejected processing transition did NOT notify
+      expect(c.notifiedEventIds).toHaveLength(1);
+      expect(await fs.readdir(c.downloadsDir)).toHaveLength(0);
+    }
+
+    // Missing row: job/track artifacts deleted right before 'ready' transition
+    {
+      const c = await setupConflictCase('missing-ready');
+      const origUpdate = c.pipelineRepo.updateDownloadTrackStatusWithOutbox.bind(c.pipelineRepo);
+      vi.spyOn(c.pipelineRepo, 'updateDownloadTrackStatusWithOutbox').mockImplementation(
+        async (params) => {
+          if (params.status === 'ready') {
+            await c.pipelineRepo.deleteDownloadJobArtifacts(c.jobId);
+          }
+          return origUpdate(params);
+        },
+      );
+
+      await expect(c.processor.processTrackJob(c.trackId)).rejects.toThrow(/rejected \(missing\)/);
+      expect(c.infoLogs.some((l) => l.msg.includes('Cancelled track pipeline stopped cleanly'))).toBe(false);
+      expect(c.errorLogs).toHaveLength(1);
+      expect(c.errorLogs[0].meta).toMatchObject({
+        trackJobId: c.trackId,
+        downloadJobId: c.jobId,
+        requestedStatus: 'ready',
+        persistedJobStatus: null,
+        persistedTrackStatus: null,
+        rejectionReason: 'missing',
+        postMediaActivation: true,
+      });
+      expect(c.notifiedEventIds).toHaveLength(2);
+      expect(await fs.readdir(c.downloadsDir)).toHaveLength(0);
+    }
   });
 });

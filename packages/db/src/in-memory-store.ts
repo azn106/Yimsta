@@ -134,6 +134,9 @@ export interface RoomStateRecord {
   sessionId: string;
   currentQueueItemId: number | null;
   currentSongId: number | null;
+  playbackEpoch?: number;
+  queueVersion?: number;
+  seekEpoch?: number;
   playing: boolean;
   positionSeconds: number;
   positionMs: number;
@@ -415,7 +418,13 @@ export class InMemoryYimstaStore implements OutboxStorePort {
 
   async withTransaction<T>(fn: (store: InMemoryYimstaStore) => Promise<T>): Promise<T> {
     if (this.txContext.getStore()) {
-      return fn(this);
+      const savepoint = deepClone(this.data);
+      try {
+        return await fn(this);
+      } catch (err) {
+        this.data = savepoint;
+        throw err;
+      }
     }
     const run = this.txTail.catch(() => {}).then(async () => {
       const checkpoint = deepClone(this.data);

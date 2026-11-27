@@ -1,0 +1,852 @@
+YIMSTA — MASTER ARCHITECTURE V1.0 REFACTOR PROMPT
+
+Mission
+
+Refactor the existing Yimsta application in the current workspace to conform to the approved Yimsta Architecture V1.0.
+
+This is an architectural correction and controlled refactor of the existing application, NOT a greenfield rebuild.
+
+The objective is to retain the existing working product, appearance, features, data and operational infrastructure while replacing incorrect, unsafe, incomplete or architecturally incompatible implementations with correct implementations.
+
+Work methodically. Audit first, establish the implementation plan, then execute the refactor in isolated, verifiable phases.
+
+Do not simply produce recommendations and stop. The intended outcome is a correctly refactored, tested and working application.
+
+---
+
+1. NON-NEGOTIABLE RULES
+
+1.1 Preserve the existing application
+
+Preserve wherever possible:
+
+- Existing React pages and components.
+- Page layouts, navigation and responsive behaviour.
+- Existing colours, themes, styling and visual identity.
+- Song cards, artwork, player interfaces and room interfaces.
+- Existing user workflows and working features.
+- Existing reusable UI components.
+- Existing API capabilities unless their implementation is incorrect.
+- Existing database records, relationships and persistent media.
+- Existing deployment and maintenance capabilities.
+
+Do not redesign the application.
+
+When an existing UI control has an incorrect implementation, retain its appearance and replace its underlying event handler, state management or API integration.
+
+If necessary, temporarily disable an affected control while its replacement is being implemented and tested. Re-enable it only when the replacement is verified.
+
+1.2 No unauthorised deletion
+
+Do not delete files, folders, dependencies, scripts, migrations, database objects or features merely because they appear unused or obsolete.
+
+Classify each existing component as:
+
+- KEEP — implementation is sound.
+- REBUILD — implementation is incorrect or incompatible with Architecture V1.0.
+- INVESTIGATE — evidence is insufficient to decide.
+- REMOVE PROPOSAL — demonstrably obsolete, with complete dependency and usage evidence.
+
+A REMOVE PROPOSAL is not permission to delete.
+
+Do not perform proposed removals without my explicit approval.
+
+1.3 Protect dependencies
+
+Preserve:
+
+- "package.json" files.
+- "pnpm-lock.yaml".
+- Existing dependency versions.
+- Python dependency manifests and lockfiles.
+- Existing build tooling and configuration.
+
+Do not upgrade, downgrade, replace or remove dependencies without identifying the reason and obtaining approval.
+
+Do not regenerate lockfiles as a side effect of unrelated work.
+
+1.4 Protect operational infrastructure
+
+Preserve and maintain:
+
+- BAT files.
+- PowerShell scripts.
+- Shell scripts.
+- Setup, deployment, update and startup scripts.
+- Stop, restart and maintenance scripts.
+- Backup and restore scripts.
+- Dockerfiles.
+- Docker Compose files and overlays.
+- Caddy configuration.
+- Environment templates.
+- Database migrations.
+- Media processing infrastructure.
+- Operational documentation.
+
+Repair incorrect scripts and configuration rather than replacing or deleting them unnecessarily.
+
+1.5 Protect data
+
+Never:
+
+- Reset or drop the existing database.
+- Delete database volumes.
+- Delete user records or media.
+- Reset migration history.
+- Run destructive migrations without an approved recovery plan.
+- Replace production data with test data.
+- Perform an unrequested Docker volume cleanup.
+
+All database migrations must be backward-conscious, reviewed and accompanied by appropriate rollback or recovery procedures.
+
+1.6 Work in controlled phases
+
+- Audit before editing.
+- Keep each phase narrowly scoped.
+- Do not combine unrelated fixes.
+- Identify exact files before modifying them.
+- Preserve existing interfaces where possible.
+- Add regression tests before or alongside implementation.
+- Run relevant tests after each phase.
+- Review the complete diff before declaring a phase complete.
+- Do not claim tests passed unless they were actually executed.
+- Do not proceed past a phase that has unresolved critical failures.
+
+If the environment lacks Git, do not pretend to have created commits or verified Git diffs. Use available file comparisons and clearly report the limitation.
+
+---
+
+2. APPROVED TARGET ARCHITECTURE V1.0
+
+The final application must conform to the following architecture.
+
+Frontend
+
+- React.
+- Vite.
+- Existing Yimsta UI and visual identity.
+- Clear separation between presentation, application state and API communication.
+- No direct database access.
+- No duplicated authoritative room or playback state.
+
+Backend
+
+- NestJS modular backend.
+- Clear module boundaries and service responsibilities.
+- PostgreSQL as the authoritative persistent database.
+- Redis for distributed coordination and shared ephemeral state.
+- BullMQ for background jobs.
+- Socket.IO for real-time room communication.
+- Authentication and authorization enforced by the backend, not merely hidden UI controls.
+
+Do not automatically upgrade NestJS versions. First establish the compatible target and verify the current dependency constraints.
+
+Audio processing
+
+- Separate Python audio worker.
+- Demucs for source separation.
+- FFmpeg for media processing.
+- BullMQ for job scheduling where appropriate.
+- Redis-backed GPU coordination.
+- Clear ownership of download, processing and completion states.
+- No competing or duplicated audio-processing authority.
+
+Media storage
+
+- Versioned media assets.
+- SHA-256 integrity verification.
+- Recovery journals.
+- Safe path handling.
+- Consistent paths across API, worker and audio-engine containers.
+- No unsafe arbitrary URL fetching.
+- Preserve existing media and storage conventions unless a migration is necessary.
+
+Real-time playback
+
+The TV Stage is the authoritative playback surface.
+
+Room participants, remote controls and other clients must follow the Stage's authoritative playback state.
+
+Playback commands must be validated, coordinated and fenced so stale hosts or stale processes cannot overwrite newer room state.
+
+Deployment
+
+- Docker Compose.
+- Caddy.
+- Existing deployment scripts.
+- Existing Cloudflare integration and optional overlays.
+- Consistent Compose project identity.
+- Reliable backup and restore procedures.
+
+---
+
+3. REQUIRED ARCHITECTURAL SAFEGUARDS
+
+The following refinements are explicitly approved and must be implemented.
+
+3.1 Atomic rollback for out-of-order outbox events
+
+Outbox processing must guarantee:
+
+- Aggregate event ordering.
+- Atomic projection changes and consumer checkpoint updates.
+- No later event being applied while an earlier event remains unresolved.
+- Safe retries.
+- Idempotent event handling.
+- Correct recovery after interrupted processing.
+
+3.2 Audited dead-letter abandonment
+
+Dead-letter handling must:
+
+- Verify the underlying business state.
+- Verify that the event's intended effect has either occurred or been safely resolved.
+- Perform verification and abandonment consistently.
+- Record an auditable reason and outcome.
+- Resolve or advance the appropriate consumer checkpoint safely.
+- Prevent an abandoned event from silently blocking an aggregate forever.
+- Prevent abandonment when the underlying business operation remains inconsistent.
+
+3.3 Redis fencing-token validation
+
+All room mutations must validate the current Redis fencing token.
+
+This includes:
+
+- Room-state changes.
+- Queue inserts.
+- Queue updates.
+- Queue deletes.
+- Queue reordering.
+- Playback synchronization.
+- Host changes.
+- Outbox-driven queue projections.
+- Other state-changing operations affecting room consistency.
+
+A stale holder must not be able to commit changes after losing ownership.
+
+Redis lock contention must never silently fall through to an independent PostgreSQL lock that permits concurrent ownership.
+
+Leases must be renewed safely where long-running operations require it.
+
+---
+
+4. KNOWN AUDIT FINDINGS — MUST BE ADDRESSED
+
+These findings were identified during previous read-only audits. Reinspect the current workspace and confirm each finding before implementation. Do not assume the source has remained unchanged.
+
+A. Room coordination and fencing
+
+Relevant files:
+
+- "packages/domain/src/coordination.ts"
+- "packages/domain/src/session-coordinator.ts"
+- "packages/domain/src/pg-repositories.ts"
+
+Known problems:
+
+- Redis room lock uses a fixed 10-second expiry without renewal.
+- Redis contention can fall through to PostgreSQL advisory locking, allowing independent lock systems to grant concurrent ownership.
+- Redis and PostgreSQL paths have different transaction semantics.
+- Queue writes do not consistently validate fencing tokens.
+- Multi-step room mutations can partially commit.
+
+Required outcome:
+
+Implement a single safe room-mutation boundary with renewable leases, strict fencing validation, consistent transactional behaviour and safe handling of lock contention.
+
+Preserve existing queue policy and two-tier queue behaviour.
+
+B. Transactional outbox
+
+Relevant files:
+
+- "packages/db/src/pg-outbox.ts"
+- "packages/db/src/outbox.ts"
+- "apps/api/src/create-app.ts"
+- "packages/domain/src/session-coordinator.ts"
+
+Known problems:
+
+- Projection writes may occur outside the transaction passed to the event handler.
+- Later events may be processed while an earlier event is waiting for retry.
+- Dead-letter verification and writing are not atomic.
+- Download event verification may pass while the corresponding room queue item remains stuck.
+- Dead-letter abandonment does not safely resolve consumer checkpoints.
+- ADR documentation does not consistently match implementation table names and locking mechanisms.
+
+Required outcome:
+
+Rebuild the outbox processing boundary to guarantee ordered, transactional, idempotent processing and safe dead-letter resolution.
+
+Reconcile architecture documentation with the actual implementation.
+
+C. Downloader authorization and ownership
+
+Relevant files:
+
+- "apps/api/src/modules/pipeline.controller.ts"
+- "packages/domain/src/pipeline-service.ts"
+- "packages/domain/src/pg-repositories.ts"
+- "apps/web/src/pages/Download.tsx"
+- "apps/web/src/App.tsx"
+- "apps/web/src/components/Layout.tsx"
+
+Known problems:
+
+- Users can potentially list all download jobs.
+- Users can cancel another user's job by ID.
+- Clearing terminal history can affect all users.
+- The "/download" route lacks a backend-enforced admin boundary despite the apparent admin-only UI.
+
+Required outcome:
+
+Establish explicit ownership and authorization rules at the API and repository boundaries.
+
+Decide whether the download interface is admin-only or user-owned based on the intended product behaviour, then enforce that policy consistently.
+
+Do not rely on hidden navigation items or frontend route guards for security.
+
+D. Artwork fetching security
+
+Relevant files:
+
+- "packages/shared/src/url-validator.ts"
+- "apps/worker/src/download-processor.ts"
+
+Known problems:
+
+- Private IP and hostname checks are incomplete.
+- DNS resolution is not validated against private and reserved addresses.
+- Redirect destinations are not consistently revalidated.
+- DNS rebinding is not prevented.
+- Response size is checked after downloading the complete response into memory.
+
+Required outcome:
+
+Implement safe URL fetching with DNS/address validation, redirect revalidation, appropriate network restrictions and streaming response-size limits.
+
+E. Competing Stage and Jukebox playback
+
+Relevant files:
+
+- "apps/web/src/App.tsx"
+- "apps/web/src/engines/jukebox/JukeboxAudioEngine.tsx"
+- "apps/web/src/engines/stage/StageAudioEngine.ts"
+- "apps/web/src/pages/RoomSession.tsx"
+- "tests/e2e/yimsta.e2e.spec.ts"
+
+Known problems:
+
+- Jukebox provider remains mounted above the router.
+- Jukebox playback may survive navigation into a room.
+- Stage has its own playback and background-music engines.
+- Both use JavaScript Audio objects.
+- Existing E2E checks counting DOM audio elements do not prove that no JavaScript-created audio object is playing.
+
+Required outcome:
+
+Establish explicit playback ownership and lifecycle rules.
+
+The Stage must be authoritative during room playback. Jukebox playback must be stopped or suspended appropriately when entering a room.
+
+Preserve both features and their existing UI.
+
+Add tests that detect actual playback conflicts, not just DOM audio elements.
+
+F. Deployment, backups and restore
+
+Relevant files:
+
+- "docker-compose.yml"
+- "docker-compose.cloudflare.yml"
+- ".env.example"
+- "deploy-yimsta.bat"
+- "update-yimsta.bat"
+- "infrastructure/database/backup.ps1"
+- "infrastructure/database/restore.ps1"
+- "infrastructure/database/backup.sh"
+- "infrastructure/database/restore.sh"
+- "docs/operations/deployment.md"
+
+Known problems:
+
+- Deployment scripts use Compose project "yimsta-v1".
+- Environment example uses "COMPOSE_PROJECT_NAME=yimsta".
+- Backup and restore scripts use plain "docker compose", potentially targeting a different project.
+- Backups archive "/data", while media may also be mounted under "/media".
+- Base Compose depends on an external Cloudflare network even though documentation describes an optional overlay.
+- Restore uses destructive "pg_restore --clean" without sufficient target safeguards.
+
+Required outcome:
+
+Make Compose project identity consistent, make optional networking genuinely optional, include all required persistent media in backups, and make restore procedures explicitly validated and protected.
+
+Preserve and repair all existing scripts.
+
+G. Settings token persistence
+
+Relevant files:
+
+- "apps/web/src/pages/Settings.tsx"
+- "apps/api/src/modules/lyrics.controller.ts"
+- "apps/api/src/runtime/yimsta-context.ts"
+
+Known problems:
+
+- API returns a token-presence flag rather than the token.
+- UI loads a blank token.
+- Saving a blank token can unintentionally delete an existing token.
+- UI hardcodes "leadInMs" instead of preserving the stored setting.
+
+Required outcome:
+
+Correct the settings contract and persistence semantics.
+
+An existing secret must never be deleted merely because a masked or blank field is submitted. Deletion must be an explicit action.
+
+Preserve the existing Settings page appearance.
+
+H. Library album response contract
+
+Relevant files:
+
+- "apps/web/src/pages/Library.tsx"
+- "apps/api/src/modules/catalog.controller.ts"
+- "packages/domain/src/pg-repositories.ts"
+
+Known problem:
+
+Backend album responses use "title", while the frontend expects "name".
+
+Required outcome:
+
+Establish a consistent typed API contract and correct the mapping without redesigning the Library UI.
+
+I. Distributed authentication rate limiting
+
+Relevant files:
+
+- "packages/domain/src/auth-service.ts"
+- "apps/api/src/runtime/yimsta-context.ts"
+- "apps/api/src/modules/auth.controller.ts"
+
+Known problem:
+
+Authentication rate limiting uses an in-memory Map and is not shared across API replicas.
+
+Required outcome:
+
+Implement appropriate Redis-backed distributed rate limiting with safe expiry and sensible failure behaviour.
+
+J. Media path consistency
+
+Relevant files:
+
+- "docker-compose.yml"
+- "apps/worker/src/download-processor.ts"
+- "infrastructure/docker/audio-engine.Dockerfile"
+
+Known problem:
+
+API and worker mount "/media", while audio-engine mounts "/data". User-configured media paths under "/media" may not be accessible to audio processing.
+
+Required outcome:
+
+Define one consistent media path contract across containers and validate it at startup.
+
+Do not move or delete existing media without a migration plan.
+
+K. Separation queue architecture
+
+Relevant files:
+
+- "apps/worker/src/main.ts"
+- "apps/worker/src/download-processor.ts"
+- "apps/worker/src/audio-engine-client.ts"
+- "apps/worker/src/gpu-lock.ts"
+
+Known problem:
+
+A BullMQ worker named "yimsta-separation" exists, but the actual download pipeline calls the audio engine directly under a GPU lock. No internal producer was identified in the inspected files.
+
+Required outcome:
+
+Investigate external producers, scripts and deployment dependencies before deciding whether to retain, consolidate or rebuild this queue.
+
+Do not remove it simply because an internal producer was not found.
+
+L. Socket.IO room lifecycle and revocation
+
+Relevant files:
+
+- "apps/api/src/realtime/karaoke.gateway.ts"
+- "apps/api/src/create-app.ts"
+- "packages/domain/src/session-coordinator.ts"
+
+Known problems:
+
+- "room:leave" may accept a room ID different from the socket's recorded room.
+- Process-local membership and identity maps are insufficient for cross-replica revocation.
+- Redis Socket.IO adapter broadcasts do not automatically make local revocation checks distributed.
+- Pipeline updates may be broadcast to the entire namespace.
+- Playback sync checks a fencing token before a subsequent write that does not itself validate the expected token.
+
+Required outcome:
+
+Rebuild room membership, leave handling, cross-replica revocation, audience isolation and fenced playback synchronization.
+
+Preserve valid authentication, guest-token binding, host checks, display restrictions and playback command validation.
+
+M. SQLite importer
+
+Relevant file:
+
+- "packages/db/src/sqlite-importer.ts"
+
+Known problem:
+
+Importer reads playlists and favorites but the PostgreSQL import transaction currently inserts only users, libraries, artists, albums and songs.
+
+Required outcome:
+
+Complete the importer so it migrates playlists, favorites and their relationships, with:
+
+- Read-only SQLite access.
+- Dry-run support.
+- Idempotent imports.
+- Relationship verification.
+- Non-destructive behaviour.
+- Clear reporting of imported, skipped and failed records.
+
+Do not remove the importer.
+
+N. Library watcher
+
+Relevant files:
+
+- "apps/worker/src/library-watcher.ts"
+- "packages/domain/src/catalog-service.ts"
+
+Known problem:
+
+The condition "this.pendingDirs.delete(lib.id) || true" causes every library to be scanned regardless of event tracking.
+
+Required outcome:
+
+Determine the intended reconciliation behaviour and correct unnecessary duplicate scans without removing periodic reconciliation.
+
+Preserve catalog tombstones and missing-file reconciliation behaviour.
+
+O. NestJS version alignment
+
+Relevant files:
+
+- "apps/api/package.json"
+- "docs/architecture/overview.md"
+
+Known mismatch:
+
+Documentation refers to NestJS 11 while the API package declares NestJS 10.4.15.
+
+Required outcome:
+
+Investigate compatibility and architectural intent. Do not upgrade dependencies automatically.
+
+---
+
+5. PRESERVE THESE EXISTING COMPONENTS
+
+Unless an audit proves a specific implementation needs correction, preserve:
+
+- Existing React/Vite UI.
+- Existing page designs and components.
+- NestJS modular foundation.
+- PostgreSQL schema and migrations "0000" through "0006".
+- Redis and BullMQ infrastructure.
+- Python audio engine.
+- Demucs and FFmpeg processing.
+- Versioned media storage.
+- SHA-256 verification.
+- Media recovery journals.
+- Library path sanitisation and symlink protection.
+- GPU lock and lease-renewal implementation.
+- Dockerfiles and Compose configuration.
+- Caddy configuration.
+- Existing operational scripts.
+- Existing tests and CI workflows.
+- Package manifests and lockfiles.
+- "server.ts", which is used by the root development script.
+- "sample/", which is used by the preview-mode audio executor.
+- Playlist functionality and ownership rules.
+- Guest authentication foundations.
+- Existing real-time event schemas.
+
+Do not remove the SQLite importer, separation queue, preview functionality or any other uncertain component without first investigating its consumers.
+
+---
+
+6. TESTING AND ACCEPTANCE REQUIREMENTS
+
+Tests must prove actual behaviour, not merely successful compilation.
+
+Add regression tests for the following.
+
+Room coordination
+
+- Two competing room mutations cannot both acquire authority.
+- Redis contention never falls through to an independent lock.
+- Lease renewal works.
+- Expired or stale fencing tokens are rejected.
+- Queue mutations validate fencing tokens.
+- Multi-step operations roll back atomically.
+- A stale host cannot overwrite a newer host's room state.
+
+Outbox
+
+- Aggregate events execute in order.
+- An earlier retry blocks later events for that aggregate.
+- Projection writes and checkpoints commit atomically.
+- Failed transactions do not partially update projections.
+- Dead-letter verification is consistent with the actual business state.
+- Abandonment is audited and safely resolves the checkpoint.
+- Download queue items cannot remain stuck after an incorrectly accepted event.
+
+Authorization
+
+- Users cannot access other users' private download jobs.
+- Users cannot cancel another user's job.
+- History clearing obeys the selected authorization policy.
+- Admin-only routes are protected on the backend.
+- Playlist owner and shared-user permissions remain correct.
+
+Artwork fetching
+
+- Private IPv4 and IPv6 destinations are rejected.
+- DNS resolution to reserved/private addresses is rejected.
+- Redirects to prohibited destinations are rejected.
+- DNS rebinding protections work.
+- Oversized responses are stopped while streaming.
+- Normal legitimate artwork fetching continues to work.
+
+Playback
+
+- Jukebox playback stops appropriately when entering a room.
+- Stage playback is authoritative.
+- Navigation and unmounting do not leave orphaned audio playback.
+- Background music and karaoke playback cannot conflict.
+- Tests observe actual Audio object playback, not just DOM elements.
+
+Socket.IO
+
+- A socket cannot leave another room.
+- Leaving a room removes its actual subscription.
+- Revocation reaches sockets connected to every API replica.
+- Pipeline events are delivered only to authorised audiences.
+- Stale playback sync cannot overwrite state after a fencing-token change.
+
+Data and deployment
+
+- SQLite import includes playlists and favorites.
+- Import preserves relationships and can be safely rerun.
+- Existing data remains intact.
+- Media paths work consistently across containers.
+- Backups include database and required media.
+- Restore validates the intended project and backup before destructive operations.
+- Optional Cloudflare configuration behaves as documented.
+
+Other regressions
+
+- Settings saves do not unintentionally delete secrets.
+- Existing lead-in settings are preserved.
+- Library album names display correctly.
+- Authentication rate limiting works across API replicas.
+- Library watcher performs periodic reconciliation without unnecessary duplicate scans.
+
+---
+
+7. CI AND VERIFICATION
+
+Inspect the existing CI workflow and preserve its useful coverage.
+
+The known CI workflow includes:
+
+- Workspace build and type-check.
+- Vitest.
+- PostgreSQL 16 integration tests.
+- Python audio-engine tests.
+- Script syntax validation.
+- Docker Compose checks and image builds.
+
+The existing Playwright E2E suite is not included in the normal root test command or CI workflow. Investigate and establish appropriate E2E coverage.
+
+Do not weaken or remove existing tests to make a build pass.
+
+Do not replace real PostgreSQL or Redis integration tests with mocks where the behaviour depends on actual database transactions, Redis locks or distributed coordination.
+
+Report environmental limitations honestly.
+
+---
+
+8. EXECUTION PLAN
+
+Follow this order. Keep the phases isolated.
+
+Phase 0 — Workspace baseline and audit
+
+Before editing:
+
+1. Identify the current repository, branch and commit if Git is available.
+2. Inspect the complete workspace tree.
+3. Inspect all package manifests and dependency versions.
+4. Inspect database migrations and schema relationships.
+5. Inspect Docker, Caddy and operational scripts.
+6. Map module boundaries and important dependency relationships.
+7. Confirm each known audit finding against the current source.
+8. Identify additional architectural problems.
+9. Establish baseline build, type-check and test results.
+10. Produce a complete file-by-file decision register.
+
+The register must contain:
+
+- Exact file path.
+- KEEP / REBUILD / INVESTIGATE / REMOVE PROPOSAL.
+- Evidence.
+- Architectural reason.
+- Dependencies and call sites.
+- Affected functionality.
+- Data-loss or operational risk.
+- Replacement approach.
+- Regression tests and acceptance criteria.
+
+Do not edit anything during this phase.
+
+Phase 1 — Critical room authority and fencing
+
+Implement the room mutation boundary, Redis lease ownership, fencing validation and transactional room operations.
+
+Complete the relevant regression and integration tests.
+
+Phase 2 — Transactional outbox
+
+Implement strict aggregate ordering, atomic projections/checkpoints, safe retries and audited dead-letter resolution.
+
+Reconcile ADR documentation.
+
+Phase 3 — Authentication and authorization
+
+Implement distributed rate limiting, downloader ownership, backend route authorization and consistent repository-level access controls.
+
+Phase 4 — Real-time room lifecycle
+
+Implement correct Socket.IO room membership, cross-replica revocation, pipeline audience isolation and fenced playback synchronization.
+
+Phase 5 — Playback authority
+
+Ensure TV Stage is authoritative, eliminate competing Jukebox playback and establish reliable lifecycle handling.
+
+Preserve both features and their existing UI.
+
+Phase 6 — Media security and processing
+
+Implement safe artwork fetching, consistent media path contracts, downloader ownership and reliable audio processing.
+
+Resolve the separation queue investigation before changing its architecture.
+
+Phase 7 — Data migration and catalogue correctness
+
+Complete SQLite importer support for playlists and favorites, correct library response contracts and preserve catalogue reconciliation behaviour.
+
+Phase 8 — Settings and smaller application correctness fixes
+
+Correct token persistence, settings contracts and other verified UI/API mismatches while retaining the current visual design.
+
+Phase 9 — Deployment and operations
+
+Repair Compose identity, optional networking, backup coverage and restore safeguards.
+
+Verify existing scripts and operational workflows.
+
+Phase 10 — Final architecture verification
+
+Audit the completed repository against every Architecture V1.0 requirement.
+
+Run the complete available verification suite.
+
+Inspect the final file changes and confirm that unrelated files, dependencies, data and UI have not been changed unnecessarily.
+
+---
+
+9. PHASE EXECUTION RULES
+
+For every phase:
+
+1. State the exact objective.
+2. List the exact files to inspect.
+3. List the exact files expected to change.
+4. Identify dependencies and risks.
+5. Explain the intended implementation.
+6. Implement only that phase.
+7. Add or update regression tests.
+8. Run the relevant tests.
+9. Run type-check and build where applicable.
+10. Inspect the final diff.
+11. Report every changed file and why it changed.
+12. Report test commands and actual results.
+13. Identify remaining risks or unresolved issues.
+14. Mark the phase PASS, PASS WITH SAFEGUARDS or FAIL.
+
+Do not silently expand scope.
+
+If a change requires touching additional files, explain why before proceeding.
+
+If an issue cannot be safely resolved within the phase, document it and stop that portion rather than applying an unsafe workaround.
+
+Do not claim a phase is complete if its acceptance criteria are not met.
+
+---
+
+10. FINAL ACCEPTANCE CRITERIA
+
+The refactor is complete only when:
+
+- The application conforms to the approved Architecture V1.0.
+- Room mutations have safe distributed ownership and fencing.
+- Outbox processing is ordered and transactional.
+- Dead-letter abandonment is audited and consistency-checked.
+- Authorization is enforced by the backend.
+- Socket.IO room membership and revocation work across replicas.
+- TV Stage is the authoritative playback surface.
+- Jukebox and Stage cannot compete for playback.
+- Artwork fetching is protected against SSRF and oversized responses.
+- Media paths are consistent across containers.
+- SQLite import preserves playlists, favorites and relationships.
+- Existing user data and media remain intact.
+- Settings and catalogue contracts are correct.
+- Deployment, backup and restore procedures are reliable.
+- Existing UI appearance and working features are preserved.
+- Existing dependencies and operational tooling are preserved unless explicitly approved otherwise.
+- Regression, integration, build and relevant E2E tests pass.
+- No unexplained or unrelated changes remain.
+- Documentation accurately reflects the final implementation.
+
+Produce a final report containing:
+
+1. Architecture V1.0 compliance assessment.
+2. Completed phases and their verification results.
+3. File-by-file KEEP / REBUILD / INVESTIGATE / REMOVE PROPOSAL register.
+4. Exact files changed.
+5. Database and media safety assessment.
+6. Dependency and lockfile change report.
+7. Test results.
+8. Remaining issues and risks.
+9. Any removal proposals requiring my approval.
+10. Final recommended next actions.
+
+Start with Phase 0 only.
+
+Do not make any modifications during Phase 0.
+
+After presenting the complete audit, decision register and proposed implementation order, stop and wait for my explicit approval before beginning Phase 1.
+
+My approval of this master prompt authorises the audit and preparation of the refactor. It does not automatically authorise deletions, dependency changes, destructive operations or implementation before the Phase 0 findings and exact scope have been presented and approved.
