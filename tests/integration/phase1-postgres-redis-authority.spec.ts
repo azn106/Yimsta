@@ -244,25 +244,16 @@ describePgAndRedis('Phase 1 Live PostgreSQL + Redis Combined Authority Integrati
       await withIsolatedSchema(async (scoped) => {
         const userRepo = new PgUserRepository(scoped);
         const sessionRepo = new PgSessionRepository(scoped);
-        const coordinator = new ResilientRoomCoordinator({
-          redis,
-          dbHandle: scoped,
-        });
+        const coordinator = new ResilientRoomCoordinator({ redis, dbHandle: scoped });
         const auth = new AuthService(userRepo, {
           jwtSecret: 'pg-redis-user-secret-32-chars-min',
           guestJwtSecret: 'pg-redis-guest-secret-32-chars-min',
         });
-        const host = await userRepo.createUser({
-          username: 'comboHost',
-          passwordHash: 'hash',
-          role: 'admin',
-        });
+        const host = await userRepo.createUser({ username: 'comboHost', passwordHash: 'hash', role: 'admin' });
         const svc = new SessionCoordinatorService(sessionRepo, coordinator, auth);
         const room = await svc.createSession({ hostUserId: host.id, name: 'Combined Room' });
-
         const hb = await svc.recordHostHeartbeat(room.session.id, room.session.fenceToken);
         expect(hb.fenceToken).toBeGreaterThan(room.session.fenceToken);
-
         await expect(
           svc.recordHostHeartbeat(room.session.id, room.session.fenceToken),
         ).rejects.toMatchObject({ statusCode: 409, code: 'STALE_FENCE_TOKEN' });
@@ -270,7 +261,8 @@ describePgAndRedis('Phase 1 Live PostgreSQL + Redis Combined Authority Integrati
     } finally {
       await redis.quit().catch(() => {});
     }
-  })
+  });
+
   it('atomically fences outbox-driven queue projections with real Redis and PostgreSQL', async () => {
     const redis = new Redis(redisUrl!, { maxRetriesPerRequest: null });
     try {
@@ -283,11 +275,7 @@ describePgAndRedis('Phase 1 Live PostgreSQL + Redis Combined Authority Integrati
           jwtSecret: 'pg-redis-projection-user-secret-min',
           guestJwtSecret: 'pg-redis-projection-guest-secret-min',
         });
-        const host = await userRepo.createUser({
-          username: 'projectionHost',
-          passwordHash: 'hash',
-          role: 'admin',
-        });
+        const host = await userRepo.createUser({ username: 'projectionHost', passwordHash: 'hash', role: 'admin' });
         const lib = await catalogRepo.createLibrary('Projection Lib', '/tmp/pg-projection-lib');
         const artist = await catalogRepo.getOrCreateArtist('Artist');
         const song = await catalogRepo.upsertSongFromScan({
@@ -310,12 +298,7 @@ describePgAndRedis('Phase 1 Live PostgreSQL + Redis Combined Authority Integrati
           sessionId: room.session.id,
           input: { title: 'Projection Track', artist: 'Artist' },
           downloadJobId,
-          actor: {
-            kind: 'user',
-            userId: host.id,
-            userRole: host.role,
-            username: host.username,
-          },
+          actor: { kind: 'user', userId: host.id, userRole: host.role, username: host.username },
         });
 
         const before = await sessionRepo.findSessionById(room.session.id);
@@ -323,13 +306,10 @@ describePgAndRedis('Phase 1 Live PostgreSQL + Redis Combined Authority Integrati
           eventType: 'media.track.ready',
           payload: { downloadJobId, trackJobId: 'projection-track-job', songId: song.id },
         } as any;
-
         vi.spyOn(sessionRepo, 'updateRoomState').mockRejectedValueOnce(
           new Error('PG outbox projection rollback'),
         );
-        await expect(svc.handleOutboxEvent(readyEvent)).rejects.toThrow(
-          'PG outbox projection rollback',
-        );
+        await expect(svc.handleOutboxEvent(readyEvent)).rejects.toThrow('PG outbox projection rollback');
 
         const rolledBackQueue = await sessionRepo.listQueue(room.session.id);
         const afterRollbackSession = await sessionRepo.findSessionById(room.session.id);
@@ -358,5 +338,4 @@ describePgAndRedis('Phase 1 Live PostgreSQL + Redis Combined Authority Integrati
       await redis.quit().catch(() => {});
     }
   });
-;
 });
