@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  ConflictException,
   Delete,
   Get,
   HttpException,
@@ -109,12 +110,58 @@ export class PipelineController {
     return { ok: true, deletedJobs };
   }
 
+  private async notifyCancellationArtifacts(entityIds: string[]): Promise<void> {
+    const uniqueIds = [...new Set(entityIds.map((id) => id.trim()).filter(Boolean))];
+    for (const entityId of uniqueIds) {
+      try {
+        const queuedJob = await this.ctx.downloadQueue?.getJob(entityId);
+        if (queuedJob) {
+          const state = await queuedJob.getState();
+          // Active jobs must be aborted by the worker; BullMQ only permits safe
+          // removal of jobs that have not started processing.
+          if (state === 'waiting' || state === 'delayed' || state === 'paused' || state === 'prioritized') {
+            await queuedJob.remove();
+          }
+        }
+      } catch (err) {
+        this.ctx.logger.warn(
+          { entityId, err },
+          'Unable to remove queued cancellation artifact; worker cancellation signal will still be published',
+        );
+      }
+    }
+
+    if (uniqueIds.length === 0) return;
+    if (!this.ctx.redis) {
+      this.ctx.logger.warn(
+        { entityIds: uniqueIds },
+        'Redis unavailable; cancellation will rely on PostgreSQL polling fallback',
+      );
+      return;
+    }
+    for (const entityId of uniqueIds) {
+      await this.ctx.redis.publish('yimsta:pipeline:cancel', entityId);
+    }
+  }
+
   @Delete('downloader/jobs/:id')
   async cancelJob(@Req() req: Request, @Param('id') id: string) {
     await requireUser(this.ctx, req);
-    const ok = await this.ctx.pipelineRepo.cancelDownloadJob(id);
-    if (!ok) throw new NotFoundException(`Download job ${id} not found`);
-    return { ok: true };
+    const result = await this.ctx.pipelineService.cancelDownloadJob(id);
+    if (result.outcome === 'not_found') {
+      throw new NotFoundException(`Download job ${id} not found`);
+    }
+    if (result.outcome === 'terminal_conflict') {
+      throw new ConflictException(`Download job ${id} is already ${result.status}`);
+    }
+    await this.notifyCancellationArtifacts(result.cancelledTrackIds ?? []);
+    return {
+      ok: true,
+      status: result.status,
+      cancellationRequested: true,
+      cancelled: result.status === 'cancelled',
+      idempotent: result.outcome === 'already_cancelled',
+    };
   }
 
   @Post('songs/:id/replace-audio')
@@ -166,18 +213,40 @@ export class PipelineController {
     @Param('jobId') jobId: string,
   ) {
     await requireAdmin(this.ctx, req);
-    const ok = await this.ctx.pipelineService.cancelReplacement(jobId, id);
-    if (!ok) {
+    const result = await this.ctx.pipelineService.cancelReplacementWithOutcome(jobId, id);
+    if (result.outcome === 'not_found') {
       throw new NotFoundException(`Active replacement job ${jobId} for song ${id} not found`);
     }
-    return { ok: true };
+    if (result.outcome === 'terminal_conflict') {
+      throw new ConflictException(`Replacement job ${jobId} is already ${result.status}`);
+    }
+    await this.notifyCancellationArtifacts([jobId]);
+    return {
+      ok: true,
+      status: result.status,
+      cancellationRequested: true,
+      cancelled: result.status === 'cancelled',
+      idempotent: result.outcome === 'already_cancelled',
+    };
   }
 
   @Delete('replacement-jobs/:jobId')
   async cancelReplacementJob(@Req() req: Request, @Param('jobId') jobId: string) {
     await requireAdmin(this.ctx, req);
-    const ok = await this.ctx.pipelineService.cancelReplacement(jobId);
-    if (!ok) throw new NotFoundException(`Active replacement job ${jobId} not found`);
-    return { ok: true };
+    const result = await this.ctx.pipelineService.cancelReplacementWithOutcome(jobId);
+    if (result.outcome === 'not_found') {
+      throw new NotFoundException(`Active replacement job ${jobId} not found`);
+    }
+    if (result.outcome === 'terminal_conflict') {
+      throw new ConflictException(`Replacement job ${jobId} is already ${result.status}`);
+    }
+    await this.notifyCancellationArtifacts([jobId]);
+    return {
+      ok: true,
+      status: result.status,
+      cancellationRequested: true,
+      cancelled: result.status === 'cancelled',
+      idempotent: result.outcome === 'already_cancelled',
+    };
   }
 }
