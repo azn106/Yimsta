@@ -992,7 +992,7 @@ export class TrackPipelineProcessor {
     let existingSong = null;
     let bestExistingScore = -1;
     const targetIsrc = track.metadata?.isrc?.trim().toUpperCase() || null;
-    const targetAlbumTitle = (track.album || '').trim().toLocaleLowerCase().replace(/\\s+/g, ' ');
+    const targetAlbumTitle = (track.album || '').trim().toLocaleLowerCase().replace(/\s+/g, ' ');
     for (const cand of titleMatches) {
       const candArtists = await this.deps.catalogRepo.getSongArtists(cand.id);
       const candPrimary = candArtists[0]?.name?.trim().toLocaleLowerCase();
@@ -1007,7 +1007,7 @@ export class TrackPipelineProcessor {
         const candidateAlbum = await this.deps.catalogRepo.getAlbumById(cand.albumId);
         const title = candidateAlbum?.title?.trim() || '';
         if (title && title.toLocaleLowerCase() !== 'unknown album') {
-          candidateAlbumTitle = title.toLocaleLowerCase().replace(/\\s+/g, ' ');
+          candidateAlbumTitle = title.toLocaleLowerCase().replace(/\s+/g, ' ');
         }
       }
       if (
