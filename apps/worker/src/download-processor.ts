@@ -1774,7 +1774,6 @@ export class TrackPipelineProcessor {
 
 
       const stagedInstrumentalPath = path.join(stagingDir, path.basename(finalInstrumentalPath));
-      {
         await this.deps.pipelineRepo.updateReplacementJob(job.id, {
           status: 'separating',
           progress: 55,
@@ -1809,7 +1808,6 @@ export class TrackPipelineProcessor {
           variant: 'instrumental',
         });
         await verifyValidMp3File(stagedInstrumentalPath);
-      }
 
       await this.assertReplacementNotCancelled(job.id, abortController.signal);
 
@@ -1823,8 +1821,8 @@ export class TrackPipelineProcessor {
         [
           finalMainPath,
           song.mainAudioPath,
-          stagedInstrumentalPath ? finalInstrumentalPath : null,
-          stagedInstrumentalPath ? song.instrumentalAudioPath : null,
+          finalInstrumentalPath,
+          song.instrumentalAudioPath,
         ],
         backupDir,
       );
@@ -1832,10 +1830,8 @@ export class TrackPipelineProcessor {
       await atomicInstallFile(stagedMainPath, finalMainPath);
       await validateOriginalRecordingFile(finalMainPath);
 
-      if (stagedInstrumentalPath) {
-        await atomicInstallFile(stagedInstrumentalPath, finalInstrumentalPath);
-        await verifyValidMp3File(finalInstrumentalPath);
-      }
+      await atomicInstallFile(stagedInstrumentalPath, finalInstrumentalPath);
+      await verifyValidMp3File(finalInstrumentalPath);
 
       activatedOrig = await this.deps.mediaStorage.stageAndActivate({
         songId: song.id,
@@ -1846,16 +1842,14 @@ export class TrackPipelineProcessor {
         deferPgCommit: true,
       });
 
-      if (stagedInstrumentalPath) {
-        activatedInst = await this.deps.mediaStorage.stageAndActivate({
-          songId: song.id,
-          variant: 'instrumental',
-          sourceFilePath: finalInstrumentalPath,
-          replacementJobId: job.id,
-          previousAudioPath: song.instrumentalAudioPath ?? null,
-          deferPgCommit: true,
-        });
-      }
+      activatedInst = await this.deps.mediaStorage.stageAndActivate({
+        songId: song.id,
+        variant: 'instrumental',
+        sourceFilePath: finalInstrumentalPath,
+        replacementJobId: job.id,
+        previousAudioPath: song.instrumentalAudioPath ?? null,
+        deferPgCommit: true,
+      });
 
       const latestSong = await this.deps.catalogRepo.findSongById(song.id);
       if (latestSong && latestSong.activeAssetVersion > previousSongActiveVersion) {
@@ -1870,9 +1864,7 @@ export class TrackPipelineProcessor {
           ? Math.round(audioMeta.format.duration)
           : song.duration;
 
-      const updatedInstPath = stagedInstrumentalPath
-        ? finalInstrumentalPath
-        : song.instrumentalAudioPath;
+      const updatedInstPath = finalInstrumentalPath;
 
       const preCommitCatalogResult = await this.deps.catalogRepo.updateSongPathsAndVersion(
         song.id,
@@ -1890,9 +1882,10 @@ export class TrackPipelineProcessor {
       }
       catalogPreUpdated = true;
 
-      const activationsToCommit = activatedInst
-        ? [activatedOrig, activatedInst]
-        : [activatedOrig];
+      if (!activatedOrig || !activatedInst) {
+        throw new Error('Replacement activation did not produce both original and instrumental assets');
+      }
+      const activationsToCommit = [activatedOrig, activatedInst];
       await this.deps.mediaStorage.commitActivation({
         songId: song.id,
         activations: activationsToCommit,
