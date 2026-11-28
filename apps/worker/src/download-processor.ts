@@ -1773,8 +1773,8 @@ export class TrackPipelineProcessor {
 
 
 
-      let stagedInstrumentalPath: string | null = null;
-      if (job.reSeparateInstrumental) {
+      const stagedInstrumentalPath = path.join(stagingDir, path.basename(finalInstrumentalPath));
+      {
         await this.deps.pipelineRepo.updateReplacementJob(job.id, {
           status: 'separating',
           progress: 55,
@@ -1782,7 +1782,6 @@ export class TrackPipelineProcessor {
         });
         await this.assertReplacementNotCancelled(job.id, abortController.signal);
 
-        stagedInstrumentalPath = path.join(stagingDir, path.basename(finalInstrumentalPath));
         await this.runInstrumentalSeparation({
           inputPath: stagedMainPath,
           outputInstrumentalPath: stagedInstrumentalPath,
