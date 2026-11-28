@@ -139,7 +139,7 @@ export function stripAudioVariantSuffix(stem: string): string {
       '',
     )
     .replace(
-      /\\s*[-–—]\\s*(?:official\\s+)?(?:instrumental|inst\\.?|karaoke|backing\\s+version|backing\\s+track|backing|vocals?|vocal|acapella|acappella)\\s*$/gi,
+      /\s*[-–—]\s*(?:official\s+)?(?:instrumental|inst\.?|karaoke|backing\s+version|backing\s+track|backing|vocals?|vocal|acapella|acappella)\s*$/gi,
       '',
     )
     .trim();
