@@ -42,6 +42,15 @@ export interface RuntimePipelineSettings {
   };
 }
 
+export type CancelJobOutcome =
+  | {
+      outcome: 'cancelled' | 'cancelling' | 'already_cancelled';
+      status: string;
+      cancelledTrackIds?: string[];
+    }
+  | { outcome: 'terminal_conflict'; status: string }
+  | { outcome: 'not_found' };
+
 export interface PipelineRepositoryPort {
   createDownloadJobWithTracksAndOutbox(params: {
     job: DownloadJobRecord;
@@ -51,6 +60,7 @@ export interface PipelineRepositoryPort {
   listDownloadJobs(): Promise<Array<{ job: DownloadJobRecord; tracks: DownloadTrackJobRecord[] }>>;
   findDownloadJob(jobId: string): Promise<{ job: DownloadJobRecord; tracks: DownloadTrackJobRecord[] } | null>;
   cancelDownloadJob(jobId: string): Promise<boolean>;
+  cancelDownloadJobWithOutcome?(jobId: string): Promise<CancelJobOutcome>;
   deleteDownloadJobArtifacts(jobId: string): Promise<void>;
   clearTerminalDownloadHistory(): Promise<number>;
   updateDownloadTrackStatusWithOutbox(params: {
@@ -79,6 +89,7 @@ export interface PipelineRepositoryPort {
     },
   ): Promise<ReplacementJobRecord | null>;
   cancelReplacementJob(jobId: string): Promise<boolean>;
+  cancelReplacementJobWithOutcome?(jobId: string): Promise<CancelJobOutcome>;
   upsertSongVerifiedSource(params: {
     songId: number;
     youtubeUrl: string;
@@ -507,10 +518,59 @@ export class PipelineService {
     return created;
   }
 
-  async cancelReplacement(jobId: string, songId?: number): Promise<boolean> {
+  async cancelDownloadJob(jobId: string): Promise<CancelJobOutcome> {
+    if (this.repo.cancelDownloadJobWithOutcome) {
+      return this.repo.cancelDownloadJobWithOutcome(jobId);
+    }
+    const ok = await this.repo.cancelDownloadJob(jobId);
+    if (ok) {
+      const updated = await this.repo.findDownloadJob(jobId);
+      const status = updated?.job.status ?? 'cancelling';
+      return {
+        outcome: status === 'cancelled' ? 'cancelled' : 'cancelling',
+        status,
+        cancelledTrackIds: updated?.tracks.map((t) => t.id) ?? [],
+      };
+    }
+    const existing = await this.repo.findDownloadJob(jobId);
+    if (!existing) return { outcome: 'not_found' };
+    if (existing.job.status === 'cancelled' || existing.job.status === 'cancelling') {
+      return {
+        outcome: 'already_cancelled',
+        status: existing.job.status,
+        cancelledTrackIds: existing.tracks.map((t) => t.id),
+      };
+    }
+    return { outcome: 'terminal_conflict', status: existing.job.status };
+  }
+
+  async cancelReplacementWithOutcome(jobId: string, songId?: number): Promise<CancelJobOutcome> {
     const existing = await this.repo.findReplacementJob(jobId);
-    if (!existing) return false;
-    if (songId !== undefined && existing.songId !== songId) return false;
-    return this.repo.cancelReplacementJob(jobId);
+    if (!existing) return { outcome: 'not_found' };
+    if (songId !== undefined && existing.songId !== songId) return { outcome: 'not_found' };
+    if (this.repo.cancelReplacementJobWithOutcome) {
+      return this.repo.cancelReplacementJobWithOutcome(jobId);
+    }
+    const ok = await this.repo.cancelReplacementJob(jobId);
+    if (ok) {
+      const updated = await this.repo.findReplacementJob(jobId);
+      const status = updated?.status ?? 'cancelling';
+      return {
+        outcome: status === 'cancelled' ? 'cancelled' : 'cancelling',
+        status,
+      };
+    }
+    const latest = await this.repo.findReplacementJob(jobId);
+    if (!latest) return { outcome: 'not_found' };
+    if (latest.status === 'cancelled' || latest.status === 'cancelling') {
+      return { outcome: 'already_cancelled', status: latest.status };
+    }
+    return { outcome: 'terminal_conflict', status: latest.status };
+  }
+
+  async cancelReplacement(jobId: string, songId?: number): Promise<boolean> {
+    const result = await this.cancelReplacementWithOutcome(jobId, songId);
+    return result.outcome === 'cancelled' || result.outcome === 'cancelling' ||
+      result.outcome === 'already_cancelled';
   }
 }
