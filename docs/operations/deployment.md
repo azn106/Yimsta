@@ -19,9 +19,8 @@ docker compose ps
 ```
 
 Services started:
-- `caddy` (HTTP `:80` default for Smart TVs & mobile phones; HTTPS is not published by the default Compose file and requires an explicit TLS configuration).
-- `web` (Static Vite SPA)
-- `api` (NestJS + Socket.IO + Outbox Dispatcher + automatic PostgreSQL schema bootstrap)
+- `caddy` (HTTP `:80` backend ingress; HTTPS is not published by the default Compose file and requires an explicit TLS configuration).
+- `api` (NestJS HTTP API + Socket.IO + Outbox Dispatcher + automatic PostgreSQL schema bootstrap)
 - `worker` (BullMQ downloader + `yt-dlp` + CUDA audio-engine client)
 - `audio-engine` (CUDA 12.4.1 FastAPI + FFmpeg + Demucs GPU service)
 - `postgres` (PostgreSQL 16)
@@ -44,3 +43,7 @@ corepack pnpm db:import-sqlite -- --sqlite /path/to/legacy.db
 - Windows PowerShell: `.\infrastructure\database\backup.ps1` and `.\infrastructure\database\restore.ps1 -DumpFile <dump> [-MediaArchive <media.tar.gz>]`
 - Backup briefly stops the API and worker so the PostgreSQL dump and media archive represent a consistent snapshot, then restores only the services that were running before the backup.
 - Restore is destructive: it replaces the target PostgreSQL database contents. Verify the dump, media archive, Compose project, and database target before running it. API and worker remain stopped if restoration fails, so an operator can inspect the failure before restarting.
+
+## Separate frontend deployment
+
+This repository deploys backend services only. Deploy the Desktop Host / TV Stage / Mobile Guest frontend independently. Set `APP_ORIGIN` to its exact browser origin(s); the API and Socket.IO gateway enforce this allowlist. Caddy forwards `/api/*` and `/socket.io/*` to the API and returns 404 for other paths. The API does not serve static frontend files.

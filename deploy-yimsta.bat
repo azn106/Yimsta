@@ -12,7 +12,7 @@ echo       YIMSTA FIRST-TIME DEPLOYMENT
 echo ========================================
 echo.
 
-echo [1/7] Checking Docker and Compose...
+echo [1/6] Checking Docker and Compose...
 where docker >nul 2>&1
 if errorlevel 1 (
     echo [ERROR] Docker is not installed or not in PATH.
@@ -42,7 +42,7 @@ if not exist "setup-yimsta.ps1" (
 )
 
 echo.
-echo [2/7] Checking first-run environment...
+echo [2/6] Checking first-run environment...
 if not exist ".env" (
     powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup-yimsta.ps1"
     if errorlevel 1 (
@@ -59,46 +59,50 @@ if not exist ".env" (
 )
 
 echo.
-echo [3/7] Checking Cloudflare Docker network...
+echo [INFO] Checking optional Cloudflare Tunnel network...
+set "COMPOSE_OVERLAY="
 docker network inspect cloudflared_bridge >nul 2>&1
-if errorlevel 1 (
-    echo [ERROR] External Docker network "cloudflared_bridge" does not exist.
-    echo Start your Cloudflare Tunnel stack before deploying Yimsta.
-    goto FAILED
+if not errorlevel 1 (
+    if exist "docker-compose.cloudflare.yml" (
+        set "COMPOSE_OVERLAY=-f docker-compose.cloudflare.yml"
+        echo [INFO] Cloudflare network found. Enabling optional tunnel attachment.
+    )
+) else (
+    echo [INFO] Cloudflare network not found. Deploying backend for local/LAN access only.
 )
 
 echo.
-echo [4/7] Validating environment and Compose configuration...
-docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" config --quiet
+echo [3/6] Validating environment and Compose configuration...
+docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% config --quiet
 if errorlevel 1 (
     echo [ERROR] Docker Compose configuration is invalid. Check .env values.
     goto FAILED
 )
 
 echo.
-echo [5/7] Building Yimsta images...
-docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" build --pull
+echo [4/6] Building Yimsta images...
+docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% build --pull
 if errorlevel 1 (
     echo [ERROR] Image build failed. Existing containers were not replaced.
     goto FAILED
 )
 
 echo.
-echo [6/7] Starting Yimsta services...
-docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" up -d
+echo [5/6] Starting Yimsta services...
+docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% up -d
 if errorlevel 1 (
     echo [ERROR] Deployment failed. Recent Yimsta logs:
-    docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" logs --tail=100
+    docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% logs --tail=100
     goto FAILED
 )
 
 echo.
-echo [7/7] Waiting for all seven Yimsta services to become healthy (up to 180 seconds)...
+echo [6/6] Waiting for all six backend services to become healthy (up to 180 seconds)...
 set /a ELAPSED=0
 
 :HEALTH_LOOP
 set "ALL_HEALTHY=1"
-for %%S in (postgres redis audio-engine api worker web caddy) do (
+for %%S in (postgres redis audio-engine api worker caddy) do (
     set "HEALTH_STATUS="
     for /f "delims=" %%H in ('docker inspect --format="{{if .State.Health}}{{.State.Health.Status}}{{else}}no-healthcheck{{end}}" %COMPOSE_PROJECT%-%%S-1 2^>nul') do set "HEALTH_STATUS=%%H"
     if not "!HEALTH_STATUS!"=="healthy" set "ALL_HEALTHY=0"
@@ -113,8 +117,8 @@ goto HEALTH_LOOP
 :HEALTH_FAILED
 echo.
 echo [ERROR] Not all Yimsta services became healthy within 180 seconds.
-docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" ps
-docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" logs --tail=100
+docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% ps
+docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% logs --tail=100
 goto FAILED
 
 :HEALTH_PASSED
@@ -122,7 +126,7 @@ echo.
 echo ========================================
 echo     YIMSTA DEPLOYMENT COMPLETE
 echo ========================================
-docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" ps
+docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% ps
 echo.
 echo Your .env has been kept locally and will not be overwritten.
 pause

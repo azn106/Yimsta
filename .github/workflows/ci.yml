@@ -11,6 +11,7 @@ jobs:
     timeout-minutes: 30
     env:
       TEST_DATABASE_URL: postgresql://yimsta:yimsta-ci-password@localhost:5432/yimsta_test
+      TEST_REDIS_URL: redis://localhost:6379
     services:
       postgres:
         image: postgres:16-alpine
@@ -24,6 +25,15 @@ jobs:
           --health-cmd "pg_isready -U yimsta -d yimsta_test"
           --health-interval 5s
           --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
           --health-retries 10
     steps:
       - name: Check out repository
@@ -81,15 +91,14 @@ jobs:
         run: |
           cp .env.example .env
           docker compose config --quiet
-      - name: Build API, worker, and web container images
-        run: docker compose build api worker web
-      - name: Smoke-test PostgreSQL, Redis, API, web, and Caddy startup
+      - name: Build backend API and worker container images
+        run: docker compose build api worker
+      - name: Smoke-test PostgreSQL, Redis, API, and Caddy startup
         run: |
           # The production Compose file expects this external network to be
           # provisioned by the host's Cloudflare Tunnel setup. CI creates it
           # explicitly because GitHub-hosted runners start without that network.
-          docker network create cloudflared_bridge
-          docker compose up -d postgres redis api web caddy
+          docker compose up -d postgres redis api caddy
           API_HEALTH=""
           CADDY_HEALTH=""
           for attempt in $(seq 1 60); do
@@ -106,9 +115,10 @@ jobs:
           test "$API_HEALTH" = "healthy"
           test "$CADDY_HEALTH" = "healthy"
           curl --fail --silent --show-error http://127.0.0.1:80/api/health
-          curl --fail --silent --show-error http://127.0.0.1:80/ > /dev/null
+          ROOT_STATUS="$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:80/)"
+          test "$ROOT_STATUS" = "404"
+          curl --fail --silent --show-error http://127.0.0.1:80/api/docs.json > /dev/null
           docker compose down --volumes --remove-orphans
-          docker network rm cloudflared_bridge
 
   audio-engine-image:
     # Ubuntu 26.04's Docker 29 containerd image store duplicates large layers

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { PlaybackSyncPulse, SessionStateDto } from '@yimsta/contracts';
 import {
   DEFAULT_LYRICS_SETTINGS,
@@ -15,75 +15,6 @@ import {
   ResilientRoomCoordinator,
   SessionCoordinatorService,
 } from '@yimsta/domain';
-import { StageAudioEngine } from '../../apps/web/src/engines/stage/StageAudioEngine.js';
-
-function setupFakeStageAudioEnv() {
-  class FakeAudio {
-    src = '';
-    preload = '';
-    crossOrigin: string | null = null;
-    loop = false;
-    volume = 1;
-    currentTime = 0;
-    duration = 200;
-    paused = true;
-    readyState = 0;
-    private listeners = new Map<string, Set<() => void>>();
-
-    addEventListener(ev: string, fn: () => void, opts?: { once?: boolean }) {
-      if (!this.listeners.has(ev)) this.listeners.set(ev, new Set());
-      const wrapper = opts?.once
-        ? () => {
-            this.listeners.get(ev)?.delete(wrapper);
-            fn();
-          }
-        : fn;
-      this.listeners.get(ev)!.add(wrapper);
-    }
-
-    removeAttribute(attr: string) {
-      if (attr === 'src') this.src = '';
-    }
-
-    load() {}
-
-    async play() {
-      this.paused = false;
-    }
-
-    pause() {
-      this.paused = true;
-    }
-
-    emit(ev: string) {
-      for (const fn of [...(this.listeners.get(ev) ?? [])]) fn();
-    }
-  }
-
-  const createdAudios: FakeAudio[] = [];
-  vi.stubGlobal(
-    'Audio',
-    vi.fn(() => {
-      const audio = new FakeAudio();
-      createdAudios.push(audio);
-      return audio;
-    }),
-  );
-
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () =>
-      new Response(JSON.stringify({ ticket: 'stage-ticket' }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      }),
-    ),
-  );
-
-  vi.stubGlobal('sessionStorage', { getItem: () => null });
-
-  return { createdAudios };
-}
 
 async function createCoordinatorFixture() {
   const store = new InMemoryYimstaStore();
@@ -128,11 +59,7 @@ async function createCoordinatorFixture() {
   return { service, sessionId: created.session.id, songId: song.id };
 }
 
-describe('Lyrics Port Minimal Regression Fixes (Sync, StageAudioEngine, Settings)', () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
+describe('Backend Lyrics and Playback Regression Fixes', () => {
   describe('Fix 2 — Stale playback:sync pulses cannot un-pause remote displays or server state', () => {
     it('rejects delayed pre-PAUSE playback:sync pulses with older playbackEpoch on server and keeps room paused', async () => {
       const { service, sessionId, songId } = await createCoordinatorFixture();
@@ -292,101 +219,6 @@ describe('Lyrics Port Minimal Regression Fixes (Sync, StageAudioEngine, Settings
       };
       expect(shouldAcceptPlaybackSyncPulse(resumedPulse, resumedRoomState)).toBe(true);
       expect(reconcileDisplayPulse(resumedRoomState, resumedPulse).positionSeconds).toBe(32.0);
-    });
-  });
-
-  describe('Fix 3 — StageAudioEngine prevents self-seek micro-rewinds and handles out-of-order seekEpochs', () => {
-    it('does not rewind playing audio when delayed self-seek or restart responses arrive', async () => {
-      const { createdAudios } = setupFakeStageAudioEnv();
-      const engine = new StageAudioEngine(null);
-
-      const basePulse: PlaybackSyncPulse = {
-        sessionId: 'sess-seek',
-        queueItemId: 1,
-        songId: 101,
-        playing: true,
-        positionSeconds: 0,
-        durationSeconds: 200,
-        variant: 'instrumental',
-        lyricsFormat: 'elrc',
-        lrcOffsetMs: 0,
-        elrcOffsetMs: 0,
-        fenceToken: 1,
-        sentAtMs: 1000,
-        seekEpoch: 1,
-        playbackEpoch: 1,
-      };
-
-      engine.syncWithServerState(basePulse);
-      await new Promise((r) => setTimeout(r, 0));
-      const primary = createdAudios[0];
-      primary.readyState = 1;
-      primary.emit('loadedmetadata');
-
-      // 1. Stage user drags seek slider -> local audio immediately seeks & keeps advancing during RTT
-      engine.seek(42.0);
-      expect(primary.currentTime).toBe(42.0);
-      primary.currentTime = 42.35; // 350ms elapsed while HTTP POST command is in flight
-
-      // Delayed SEEK response arrives with positionSeconds=42.0, seekEpoch=2
-      engine.syncWithServerState({
-        ...basePulse,
-        positionSeconds: 42.0,
-        seekEpoch: 2,
-        playbackEpoch: 2,
-      });
-      // MUST preserve 42.35 without micro-rewinding back to 42.0
-      expect(primary.currentTime).toBeCloseTo(42.35, 3);
-
-      // 2. Stage user clicks RESTART -> local seek(0), audio advances to 0.28 during HTTP RTT
-      engine.seek(0);
-      expect(primary.currentTime).toBe(0);
-      primary.currentTime = 0.28;
-
-      engine.syncWithServerState({
-        ...basePulse,
-        positionSeconds: 0,
-        seekEpoch: 3,
-        playbackEpoch: 3,
-      });
-      expect(primary.currentTime).toBeCloseTo(0.28, 3);
-
-      // 3. Genuine external seek (e.g. Host Remote) IS applied even for small drift (<= 1.5s)
-      engine.syncWithServerState({
-        ...basePulse,
-        positionSeconds: 1.0,
-        seekEpoch: 4,
-        playbackEpoch: 4,
-      });
-      expect(primary.currentTime).toBe(1.0);
-
-      // 4. Out-of-order older seekEpoch response must NOT rewind audio or downgrade epoch
-      engine.syncWithServerState({
-        ...basePulse,
-        positionSeconds: 95.0,
-        seekEpoch: 6,
-        playbackEpoch: 6,
-      });
-      expect(primary.currentTime).toBe(95.0);
-
-      engine.syncWithServerState({
-        ...basePulse,
-        positionSeconds: 12.0,
-        seekEpoch: 5,
-        playbackEpoch: 5,
-      });
-      expect(primary.currentTime).toBe(95.0);
-
-      // Next valid higher epoch applies normally
-      engine.syncWithServerState({
-        ...basePulse,
-        positionSeconds: 110.0,
-        seekEpoch: 7,
-        playbackEpoch: 7,
-      });
-      expect(primary.currentTime).toBe(110.0);
-
-      engine.destroy();
     });
   });
 
