@@ -2093,12 +2093,18 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
     });
   }
 
-  async clearTerminalDownloadHistory(): Promise<number> {
-    // Active jobs are deliberately preserved. The FK cascade removes their
-    // track-history rows only for terminal parent jobs.
-    const res = await this.db.query(
-      `DELETE FROM download_jobs WHERE status IN ('ready', 'failed', 'cancelled') RETURNING id`,
-    );
+  async clearTerminalDownloadHistory(userId?: number): Promise<number> {
+    // Active jobs are deliberately preserved. Non-admin callers pass their
+    // own user id so history cleanup cannot affect another account.
+    const res =
+      userId === undefined
+        ? await this.db.query(
+            `DELETE FROM download_jobs WHERE status IN ('ready', 'failed', 'cancelled') RETURNING id`,
+          )
+        : await this.db.query(
+            `DELETE FROM download_jobs WHERE user_id = $1 AND status IN ('ready', 'failed', 'cancelled') RETURNING id`,
+            [userId],
+          );
     return res.rowCount ?? res.rows.length;
   }
 
