@@ -795,6 +795,32 @@ process.exit(0);
     });
     expect(fifoOrder).toEqual(['track-early', 'rep-middle', 'track-late']);
 
+    // A terminal BullMQ record must not strand a DB job that is still queued.
+    const removedTerminalJobs: string[] = [];
+    const readdedTerminalJobs: string[] = [];
+    await reEnqueueQueuedJobs({
+      pipelineRepo: {
+        listQueuedDownloadTracks: async () => [
+          { id: 'track-after-crash', downloadJobId: 'dl-crash', createdAt: new Date('2026-01-01T00:01:00Z') },
+        ],
+        listQueuedReplacementJobs: async () => [
+          { id: 'rep-after-crash', type: 'replace_audio', createdAt: new Date('2026-01-01T00:02:00Z') },
+        ],
+      } as any,
+      downloadQueue: {
+        getJob: async (id: string) => ({
+          getState: async () => (id === 'track-after-crash' ? 'failed' : 'completed'),
+          remove: async () => { removedTerminalJobs.push(id); },
+        }) as any,
+        add: async (_name: string, data: any) => {
+          readdedTerminalJobs.push(data.trackJobId ?? data.replacementJobId);
+          return {} as any;
+        },
+      },
+    });
+    expect(removedTerminalJobs).toEqual(['track-after-crash', 'rep-after-crash']);
+    expect(readdedTerminalJobs).toEqual(['track-after-crash', 'rep-after-crash']);
+
     // Worker architecture boundary: zero socket.io or queue_items coupling
     const workerSrcDir = path.resolve(path.dirname(fileURLToPathSafe()), '../../apps/worker/src');
     for (const file of await fs.readdir(workerSrcDir)) {
