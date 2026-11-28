@@ -1472,9 +1472,7 @@ export class TrackPipelineProcessor {
         const preInstSong = await this.deps.catalogRepo.findSongById(song.id);
         const previousSongActiveVersion =
           preInstSong?.activeAssetVersion ?? activatedOrig.asset.version;
-        let activatedInst: Awaited<
-          ReturnType<typeof this.deps.mediaStorage.stageAndActivate>
-        > | null = null;
+        let activatedInst: ActivatedMediaResult | null = null;
         try {
           activatedInst = await this.deps.mediaStorage.stageAndActivate({
             songId: song.id,
