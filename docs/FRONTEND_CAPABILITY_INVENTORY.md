@@ -85,3 +85,15 @@ The backend repository no longer runs browser/UI tests. Recreate these checks in
 - Stage audio engine: asynchronous song switching resets the reported clock immediately; seek/restart epochs ignore stale responses and do not micro-rewind after local seeking.
 - Lyrics UI: React hook-order safety when a room closes, LRC/eLRC rendering, stable highlighted/unhighlighted geometry, responsive lyric display, custom FontFace registration/cleanup/fallback.
 - Smart TV CSS compatibility and device-specific search keyboard behaviour, if still required by the new client.
+
+
+## Backend integration references
+
+The backend-only repository now has two implementation references for the separate frontend:
+
+- [Frontend Integration Specification](FRONTEND_INTEGRATION_SPEC.md) — HTTP routes, authentication, Socket.IO events, roles, stream tickets, room guest requests and media boundaries.
+- [Yimly-to-Yimsta Pipeline Parity Audit](PIPELINE_PARITY_AUDIT.md) — complete song-processing lifecycle, Yimly behaviour mapping, Yimsta architecture, fixes, tests and remaining live verification.
+
+The preferred visible library root is host-side data/media/songs, mounted in API, Worker and Audio Engine containers at /library-media/songs. Files are stored directly under data/media/songs/<Artist>/; immutable versioned rollback assets remain private inside the Docker storage volume.
+
+The frontend remains a separate repository. It consumes the backend through HTTP and Socket.IO only and must never connect directly to PostgreSQL, Redis, BullMQ or media files.
