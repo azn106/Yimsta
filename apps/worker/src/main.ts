@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import { assertPreviewModeSafety, createLogger, loadConfig } from '@yimsta/config';
@@ -13,9 +14,10 @@ import {
   PgCatalogRepository,
   PgMediaAssetRepository,
   PgPipelineRepository,
+  PipelineRepositoryPort,
   QQMusicProviderAdapter,
 } from '@yimsta/domain';
-import { AudioEngineClient } from './audio-engine-client.js';
+import { AudioEngineClient, CancellationNotConfirmedError } from './audio-engine-client.js';
 import { TrackPipelineProcessor, YtDlpTrackExecutor } from './download-processor.js';
 import { withGlobalGpuLock } from './gpu-lock.js';
 import { LibraryWatcher } from './library-watcher.js';
@@ -25,21 +27,157 @@ export async function dispatchDownloadWorkerJob(
     TrackPipelineProcessor,
     'processTrackJob' | 'processReplaceAudioJob' | 'processReplaceInstrumentalJob'
   >,
-  job: { name: string; data: Record<string, unknown> },
+  job: { name: string; data: Record<string, unknown>; attemptsMade?: number },
+  opts?: { signal?: AbortSignal },
 ): Promise<void> {
+  const attemptNumber = (job.attemptsMade ?? 0) + 1;
+  const passOpts = { signal: opts?.signal, attemptNumber };
+
   if (job.name === 'replace-audio') {
-    await processor.processReplaceAudioJob(String(job.data.replacementJobId));
+    await processor.processReplaceAudioJob(String(job.data.replacementJobId), passOpts);
     return;
   }
   if (job.name === 'replace-instrumental') {
-    await processor.processReplaceInstrumentalJob(String(job.data.replacementJobId));
+    await processor.processReplaceInstrumentalJob(String(job.data.replacementJobId), passOpts);
     return;
   }
   if (job.name === 'process-track' || job.data.trackJobId) {
-    await processor.processTrackJob(String(job.data.trackJobId));
+    await processor.processTrackJob(String(job.data.trackJobId), passOpts);
     return;
   }
   throw new Error(`Unsupported download queue job type: ${job.name}`);
+}
+
+export async function processSeparationWorkerJob(params: {
+  job: { id?: string; name?: string; data: Record<string, unknown>; attemptsMade?: number };
+  audioEngine: AudioEngineClient;
+  withGpuLock: <T>(fn: () => Promise<T>) => Promise<T>;
+  pipelineRepo?: Pick<
+    PipelineRepositoryPort,
+    'findDownloadTrackJob' | 'findReplacementJob' | 'finalizeCancelledDownloadTrack' | 'updateReplacementJob'
+  >;
+  signal?: AbortSignal;
+  pollIntervalMs?: number;
+}): Promise<void> {
+  const data = params.job.data ?? {};
+  const trackJobId = typeof data.trackJobId === 'string' && data.trackJobId ? data.trackJobId : null;
+  const replacementJobId =
+    typeof data.replacementJobId === 'string' && data.replacementJobId ? data.replacementJobId : null;
+
+  const checkCancelled = async (): Promise<boolean> => {
+    if (params.signal?.aborted) return true;
+    if (!params.pipelineRepo) return false;
+    if (trackJobId && typeof params.pipelineRepo.findDownloadTrackJob === 'function') {
+      const found = await params.pipelineRepo.findDownloadTrackJob(trackJobId);
+      if (
+        !found ||
+        found.track.status === 'cancelled' ||
+        found.track.status === 'cancelling' ||
+        found.job.status === 'cancelled' ||
+        found.job.status === 'cancelling'
+      ) {
+        return true;
+      }
+    }
+    if (replacementJobId) {
+      const rep = await params.pipelineRepo.findReplacementJob(replacementJobId);
+      if (!rep || rep.status === 'cancelled' || rep.status === 'cancelling') {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const finalizeCancelledInRepo = async () => {
+    if (!params.pipelineRepo) return;
+    if (trackJobId) {
+      await params.pipelineRepo.finalizeCancelledDownloadTrack(trackJobId).catch(() => {});
+    }
+    if (replacementJobId) {
+      await params.pipelineRepo
+        .updateReplacementJob(replacementJobId, {
+          status: 'cancelled',
+          progress: 0,
+          message: 'Separation cancelled',
+          error: null,
+        })
+        .catch(() => {});
+    }
+  };
+
+  if (await checkCancelled()) {
+    await finalizeCancelledInRepo();
+    return;
+  }
+
+  const attemptNumber = (params.job.attemptsMade ?? 0) + 1;
+  const entityKey = replacementJobId ?? trackJobId ?? params.job.id ?? crypto.randomUUID();
+  const requestId =
+    typeof data.requestId === 'string' && data.requestId.trim()
+      ? data.requestId.trim()
+      : `sep-${entityKey}-att-${attemptNumber}`;
+
+  const abortController = new AbortController();
+  const onExternalAbort = () => abortController.abort();
+  if (params.signal?.aborted) {
+    abortController.abort();
+  } else {
+    params.signal?.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const watchTimer = params.pipelineRepo
+    ? setInterval(() => {
+        void checkCancelled()
+          .then((cancelled) => {
+            if (cancelled) abortController.abort();
+          })
+          .catch(() => {});
+      }, params.pollIntervalMs ?? 500)
+    : null;
+
+  try {
+    const sep = await params.withGpuLock(() =>
+      params.audioEngine.separateInstrumental({
+        inputPath: String(data.inputPath),
+        outputInstrumentalPath: String(data.outputInstrumentalPath),
+        outputVocalPath: typeof data.outputVocalPath === 'string' ? data.outputVocalPath : undefined,
+        requestId,
+        title: typeof data.title === 'string' ? data.title : undefined,
+        artist: typeof data.artist === 'string' ? data.artist : undefined,
+        album: typeof data.album === 'string' ? data.album : undefined,
+        albumArtist: typeof data.albumArtist === 'string' ? data.albumArtist : undefined,
+        track: typeof data.track === 'string' ? data.track : undefined,
+        disc: typeof data.disc === 'string' ? data.disc : undefined,
+        date: typeof data.date === 'string' ? data.date : undefined,
+        genre: typeof data.genre === 'string' ? data.genre : undefined,
+        isrc: typeof data.isrc === 'string' ? data.isrc : undefined,
+        artworkPath: typeof data.artworkPath === 'string' ? data.artworkPath : undefined,
+        bitrate: typeof data.bitrate === 'string' ? data.bitrate : undefined,
+        signal: abortController.signal,
+      }),
+    );
+
+    if (sep.cancelled || sep.code === 'OPERATION_CANCELLED' || abortController.signal.aborted) {
+      await finalizeCancelledInRepo();
+      return;
+    }
+
+    if (!sep.ok) {
+      throw new Error(sep.error || sep.code || 'Audio separation failed');
+    }
+  } catch (err) {
+    if (err instanceof CancellationNotConfirmedError) {
+      throw err;
+    }
+    if (abortController.signal.aborted || (await checkCancelled().catch(() => false))) {
+      await finalizeCancelledInRepo();
+      return;
+    }
+    throw err;
+  } finally {
+    if (watchTimer) clearInterval(watchTimer);
+    params.signal?.removeEventListener('abort', onExternalAbort);
+  }
 }
 
 export async function reEnqueueQueuedJobs(params: {
@@ -64,6 +202,7 @@ export async function reEnqueueQueuedJobs(params: {
           !latest ||
           !latestTrack ||
           latest.job.status === 'cancelled' ||
+          latest.job.status === 'cancelling' ||
           latest.job.status === 'ready' ||
           latest.job.status === 'failed' ||
           latestTrack.status !== 'queued'
@@ -192,14 +331,21 @@ async function bootstrap(): Promise<void> {
     }
   }, 15_000);
 
+  const workerShutdownController = new AbortController();
+
   // Strict BullMQ workers — sequential download/replacement processing (concurrency: 1)
   const downloadWorker = new Worker(
     'yimsta-download',
     async (job) => {
-      await dispatchDownloadWorkerJob(trackProcessor, {
-        name: job.name,
-        data: (job.data ?? {}) as Record<string, unknown>,
-      });
+      await dispatchDownloadWorkerJob(
+        trackProcessor,
+        {
+          name: job.name,
+          data: (job.data ?? {}) as Record<string, unknown>,
+          attemptsMade: job.attemptsMade,
+        },
+        { signal: workerShutdownController.signal },
+      );
     },
     { connection: redis, concurrency: 1 },
   );
@@ -207,11 +353,17 @@ async function bootstrap(): Promise<void> {
   const separationWorker = new Worker(
     'yimsta-separation',
     async (job) => {
-      await withGlobalGpuLock(redis, config.audioEngineTimeoutMs, async () => {
-        const sep = await audioEngine.separateInstrumental(job.data);
-        if (!sep.ok) {
-          throw new Error(sep.error || sep.code || 'Audio separation failed');
-        }
+      await processSeparationWorkerJob({
+        job: {
+          id: job.id,
+          name: job.name,
+          data: (job.data ?? {}) as Record<string, unknown>,
+          attemptsMade: job.attemptsMade,
+        },
+        audioEngine,
+        withGpuLock: (fn) => withGlobalGpuLock(redis, config.audioEngineTimeoutMs, fn),
+        pipelineRepo,
+        signal: workerShutdownController.signal,
       });
     },
     { connection: redis, concurrency: 1 },
@@ -236,6 +388,8 @@ async function bootstrap(): Promise<void> {
   const shutdown = async () => {
     logger.info('Shutting down Yimsta Worker...');
     clearInterval(recoveryInterval);
+    workerShutdownController.abort();
+    trackProcessor.abortAllActiveJobs();
     watcher.stop();
     await downloadWorker.close();
     await separationWorker.close();

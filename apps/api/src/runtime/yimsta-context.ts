@@ -335,7 +335,7 @@ export async function createYimstaContext(
   let downloadQueue: Queue | null = null;
   let scanQueue: Queue | null = null;
 
-  let activeMode = options.mode ?? (process.env.YIMSTA_STORAGE_MODE === 'memory' ? 'memory' : 'postgres');
+  let activeMode = options.mode ?? (process.env.YIMSTA_STORAGE_MODE ? (process.env.YIMSTA_STORAGE_MODE as 'memory' | 'postgres') : (config.previewMode ? 'memory' : 'postgres'));
 
   if (activeMode === 'postgres') {
     try {

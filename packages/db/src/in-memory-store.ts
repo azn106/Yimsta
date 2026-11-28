@@ -171,7 +171,7 @@ export interface DownloadJobRecord {
   userId: number | null;
   libraryId: number | null;
   sourceUrlOrQuery: string;
-  status: 'queued' | 'downloading' | 'processing' | 'ready' | 'failed' | 'cancelled';
+  status: 'queued' | 'downloading' | 'processing' | 'cancelling' | 'ready' | 'failed' | 'cancelled';
   totalTracks: number;
   completedTracks: number;
   failedTracks: number;
@@ -205,7 +205,7 @@ export interface DownloadTrackJobRecord {
   youtubeUrl: string | null;
   artworkUrl: string | null;
   metadata?: CanonicalDownloadTrackMetadata | null;
-  status: 'queued' | 'downloading' | 'processing' | 'ready' | 'failed' | 'cancelled';
+  status: 'queued' | 'downloading' | 'processing' | 'cancelling' | 'ready' | 'failed' | 'cancelled';
   songId: number | null;
   sessionId: string | null;
   queueItemId: number | null;
@@ -228,6 +228,7 @@ export interface ReplacementJobRecord {
     | 'processing'
     | 'separating'
     | 'finalising'
+    | 'cancelling'
     | 'ready'
     | 'completed'
     | 'failed'

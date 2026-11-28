@@ -2,14 +2,24 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
+import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 
 class TranscodeError(RuntimeError):
     pass
+
+
+class TranscodeCancelledError(TranscodeError):
+    pass
+
+
+ProcessStartHook = Callable[[subprocess.Popen[str], Optional[int]], None]
+ProcessExitHook = Callable[[subprocess.Popen[str]], None]
 
 
 @dataclass
@@ -20,7 +30,186 @@ class Mp3VerificationResult:
     reason: str
 
 
-def verify_valid_mp3(mp3_path: str | Path) -> Mp3VerificationResult:
+def terminate_process_group(
+    proc: subprocess.Popen[str],
+    pgid: Optional[int],
+    *,
+    sigterm_timeout: float = 1.5,
+) -> None:
+    if proc.poll() is not None:
+        try:
+            proc.wait(timeout=0.5)
+        except Exception:
+            pass
+        return
+
+    if os.name == "nt":
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+    else:
+        sent_pg = False
+        if pgid is not None:
+            try:
+                os.killpg(pgid, signal.SIGTERM)
+                sent_pg = True
+            except ProcessLookupError:
+                pass
+            except Exception:
+                sent_pg = False
+        if not sent_pg:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+    try:
+        proc.wait(timeout=sigterm_timeout)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+
+    if os.name == "nt":
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    else:
+        killed_pg = False
+        if pgid is not None:
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+                killed_pg = True
+            except ProcessLookupError:
+                pass
+            except Exception:
+                killed_pg = False
+        if not killed_pg:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+    try:
+        proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        proc.wait()
+
+
+def _run_cancellable_subprocess(
+    cmd: list[str],
+    *,
+    cancel_event: Optional[threading.Event] = None,
+    on_process_start: Optional[ProcessStartHook] = None,
+    on_process_exit: Optional[ProcessExitHook] = None,
+    sigterm_timeout: float = 1.5,
+) -> tuple[int, str, str]:
+    if cancel_event is not None and cancel_event.is_set():
+        raise TranscodeCancelledError("Operation cancelled before subprocess launch")
+
+    popen_kwargs: dict = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    proc = subprocess.Popen(cmd, **popen_kwargs)
+    pgid: Optional[int] = None
+    if os.name != "nt":
+        try:
+            pgid = os.getpgid(proc.pid)
+        except ProcessLookupError:
+            pgid = proc.pid
+    else:
+        pgid = proc.pid
+
+    stdout_chunks: list[str] = []
+    stderr_chunks: list[str] = []
+    exited_event = threading.Event()
+
+    def _read_stream(stream, target: list[str]) -> None:
+        if stream is None:
+            return
+        try:
+            data = stream.read()
+            if data:
+                target.append(data)
+        except Exception:
+            pass
+        finally:
+            try:
+                stream.close()
+            except Exception:
+                pass
+
+    def _wait_proc() -> None:
+        try:
+            proc.wait()
+        finally:
+            exited_event.set()
+
+    out_thread = threading.Thread(target=_read_stream, args=(proc.stdout, stdout_chunks), daemon=True)
+    err_thread = threading.Thread(target=_read_stream, args=(proc.stderr, stderr_chunks), daemon=True)
+    wait_thread = threading.Thread(target=_wait_proc, daemon=True)
+    out_thread.start()
+    err_thread.start()
+    wait_thread.start()
+
+    cancelled = False
+    try:
+        if on_process_start is not None:
+            on_process_start(proc, pgid)
+
+        if cancel_event is None:
+            exited_event.wait()
+        else:
+            while not exited_event.is_set():
+                if cancel_event.is_set():
+                    cancelled = True
+                    terminate_process_group(proc, pgid, sigterm_timeout=sigterm_timeout)
+                    exited_event.wait(timeout=2.0)
+                    break
+                exited_event.wait(timeout=0.02)
+    except Exception:
+        if proc.poll() is None:
+            terminate_process_group(proc, pgid, sigterm_timeout=sigterm_timeout)
+        wait_thread.join(timeout=2.0)
+        raise
+    finally:
+        wait_thread.join(timeout=2.0)
+        out_thread.join(timeout=1.0)
+        err_thread.join(timeout=1.0)
+        if on_process_exit is not None:
+            try:
+                on_process_exit(proc)
+            except Exception:
+                pass
+
+    if cancelled or (cancel_event is not None and cancel_event.is_set()):
+        raise TranscodeCancelledError("Subprocess cancelled")
+
+    return (
+        proc.returncode if proc.returncode is not None else -1,
+        "".join(stdout_chunks),
+        "".join(stderr_chunks),
+    )
+
+
+def verify_valid_mp3(
+    mp3_path: str | Path,
+    *,
+    cancel_event: Optional[threading.Event] = None,
+    on_process_start: Optional[ProcessStartHook] = None,
+    on_process_exit: Optional[ProcessExitHook] = None,
+) -> Mp3VerificationResult:
+    if cancel_event is not None and cancel_event.is_set():
+        raise TranscodeCancelledError("MP3 verification cancelled")
+
     path = Path(mp3_path)
     if not path.exists() or not path.is_file():
         return Mp3VerificationResult(False, 0.0, 0, "File does not exist")
@@ -39,7 +228,7 @@ def verify_valid_mp3(mp3_path: str | Path) -> Mp3VerificationResult:
 
     ffprobe = shutil.which("ffprobe")
     if ffprobe:
-        proc = subprocess.run(
+        returncode, stdout, stderr = _run_cancellable_subprocess(
             [
                 ffprobe,
                 "-v",
@@ -50,14 +239,14 @@ def verify_valid_mp3(mp3_path: str | Path) -> Mp3VerificationResult:
                 "default=noprint_wrappers=1",
                 str(path),
             ],
-            capture_output=True,
-            text=True,
-            check=False,
+            cancel_event=cancel_event,
+            on_process_start=on_process_start,
+            on_process_exit=on_process_exit,
         )
-        if proc.returncode != 0:
-            return Mp3VerificationResult(False, 0.0, size, f"ffprobe failed: {proc.stderr.strip()}")
+        if returncode != 0:
+            return Mp3VerificationResult(False, 0.0, size, f"ffprobe failed: {stderr.strip()}")
         duration = 0.0
-        for line in proc.stdout.splitlines():
+        for line in stdout.splitlines():
             if line.startswith("duration="):
                 try:
                     duration = float(line.split("=", 1)[1])
@@ -107,7 +296,13 @@ def transcode_to_320k_mp3(
     artwork_path: Optional[str | Path] = None,
     bitrate: str = "320k",
     audio_filter: Optional[str] = None,
+    cancel_event: Optional[threading.Event] = None,
+    on_process_start: Optional[ProcessStartHook] = None,
+    on_process_exit: Optional[ProcessExitHook] = None,
 ) -> Mp3VerificationResult:
+    if cancel_event is not None and cancel_event.is_set():
+        raise TranscodeCancelledError("Transcode cancelled before launch")
+
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise TranscodeError("ffmpeg binary not found in PATH")
@@ -172,17 +367,36 @@ def transcode_to_320k_mp3(
     cmd.append(str(tmp_dst))
 
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-        if proc.returncode != 0:
-            raise TranscodeError(f"ffmpeg transcode failed: {proc.stderr.strip()}")
+        returncode, _stdout, stderr = _run_cancellable_subprocess(
+            cmd,
+            cancel_event=cancel_event,
+            on_process_start=on_process_start,
+            on_process_exit=on_process_exit,
+        )
+        if returncode != 0:
+            raise TranscodeError(f"ffmpeg transcode failed: {stderr.strip()}")
 
-        verification = verify_valid_mp3(tmp_dst)
+        verification = verify_valid_mp3(
+            tmp_dst,
+            cancel_event=cancel_event,
+            on_process_start=on_process_start,
+            on_process_exit=on_process_exit,
+        )
         if not verification.valid:
             raise TranscodeError(f"Output MP3 verification failed: {verification.reason}")
 
+        if cancel_event is not None and cancel_event.is_set():
+            raise TranscodeCancelledError("Transcode cancelled before committing output")
+
         os.replace(tmp_dst, dst)
-        return verify_valid_mp3(dst)
+        return verify_valid_mp3(
+            dst,
+            cancel_event=cancel_event,
+            on_process_start=on_process_start,
+            on_process_exit=on_process_exit,
+        )
     finally:
         if tmp_dst.exists():
             tmp_dst.unlink(missing_ok=True)
+
 

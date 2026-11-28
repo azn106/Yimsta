@@ -79,7 +79,7 @@ async function seedRoomSession(
 describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('applies the complete schema (0000-0006) to an empty isolated schema and is safely repeatable', async () => {
+  it('applies the complete schema (0000-0007) to an empty isolated schema and is safely repeatable', async () => {
     await withIsolatedSchema(async (scoped) => {
       await runMigrations(scoped.pool);
 
@@ -124,7 +124,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const migrationCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(migrationCount.rows[0]?.count).toBe('7');
+      expect(migrationCount.rows[0]?.count).toBe('8');
 
       const requiredColumns = await scoped.query<{ table_name: string; column_name: string }>(
         `SELECT table_name, column_name
@@ -248,6 +248,9 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       expect(pgConstraintMap.get('fk_download_track_jobs_room_queue_item')?.def).toContain(
         'ON DELETE SET NULL (queue_item_id)',
       );
+      expect(pgConstraintMap.get('chk_download_jobs_status')?.def).toContain('cancelling');
+      expect(pgConstraintMap.get('chk_download_track_jobs_status')?.def).toContain('cancelling');
+      expect(pgConstraintMap.get('chk_replacement_jobs_status')?.def).toContain('cancelling');
 
       const compositeFkCatalog = await scoped.query<{
         conname: string;
@@ -339,7 +342,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const repeatedCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(repeatedCount.rows[0]?.count).toBe('7');
+      expect(repeatedCount.rows[0]?.count).toBe('8');
     });
   });
 
@@ -367,7 +370,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const migrationCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(migrationCount.rows[0]?.count).toBe('7');
+      expect(migrationCount.rows[0]?.count).toBe('8');
     });
   });
 
@@ -805,6 +808,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       expect(appliedRows.rows.map((r) => r.version)).toEqual([
         ...priorFiles,
         '0006_download_track_jobs_session_integrity.sql',
+        '0007_job_cancellation_lifecycle.sql',
       ]);
       const checksumByVersion = new Map(appliedRows.rows.map((r) => [r.version, r.checksum]));
       for (const file of priorFiles) {

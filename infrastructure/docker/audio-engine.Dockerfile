@@ -7,7 +7,7 @@ ENV TORCH_HOME=/data/cache/torch
 ENV HF_HOME=/data/cache/huggingface
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 python3-pip ffmpeg libsndfile1 ca-certificates \
+    python3 python3-pip ffmpeg libsndfile1 ca-certificates tini \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -21,4 +21,5 @@ ENV AUDIO_ENGINE_PORT=8000
 ENV REQUIRE_CUDA=true
 
 EXPOSE 8000
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["python3", "apps/audio-engine/server.py"]

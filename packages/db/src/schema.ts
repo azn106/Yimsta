@@ -333,7 +333,7 @@ export const downloadJobs = pgTable(
     lyricsProviders: text('lyrics_providers'),
     folderStructure: text('folder_structure').notNull().default('artist/album'),
     playlistFolder: boolean('playlist_folder').notNull().default(false),
-    status: text('status').notNull().default('queued'), // 'queued'|'downloading'|'processing'|'ready'|'failed'|'cancelled'
+    status: text('status').notNull().default('queued'), // 'queued'|'downloading'|'processing'|'cancelling'|'ready'|'failed'|'cancelled'
     totalTracks: integer('total_tracks').notNull().default(1),
     completedTracks: integer('completed_tracks').notNull().default(0),
     failedTracks: integer('failed_tracks').notNull().default(0),
@@ -346,7 +346,7 @@ export const downloadJobs = pgTable(
     index('idx_download_jobs_status').on(table.status),
     check(
       'chk_download_jobs_status',
-      sql`${table.status} IN ('queued', 'downloading', 'processing', 'ready', 'failed', 'cancelled')`,
+      sql`${table.status} IN ('queued', 'downloading', 'processing', 'cancelling', 'ready', 'failed', 'cancelled')`,
     ),
     check('chk_download_jobs_total_tracks', sql`${table.totalTracks} >= 0`),
     check('chk_download_jobs_completed_tracks', sql`${table.completedTracks} >= 0`),
@@ -510,7 +510,7 @@ export const downloadTrackJobs = pgTable(
     ),
     check(
       'chk_download_track_jobs_status',
-      sql`${table.status} IN ('queued', 'downloading', 'processing', 'ready', 'failed', 'cancelled')`,
+      sql`${table.status} IN ('queued', 'downloading', 'processing', 'cancelling', 'ready', 'failed', 'cancelled')`,
     ),
     check('chk_download_track_jobs_duration', sql`${table.duration} >= 0`),
     check(
@@ -556,7 +556,7 @@ export const replacementJobs = pgTable(
     index('idx_replacement_jobs_song_id').on(table.songId),
     check(
       'chk_replacement_jobs_status',
-      sql`${table.status} IN ('queued', 'downloading', 'processing', 'separating', 'finalising', 'ready', 'completed', 'failed', 'cancelled')`,
+      sql`${table.status} IN ('queued', 'downloading', 'processing', 'separating', 'finalising', 'cancelling', 'ready', 'completed', 'failed', 'cancelled')`,
     ),
     check(
       'chk_replacement_jobs_type',

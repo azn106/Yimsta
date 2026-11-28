@@ -92,6 +92,24 @@ export const ReplaceInstrumentalRequestSchema = z
   .default({ refetchLyrics: false });
 export type ReplaceInstrumentalRequest = z.infer<typeof ReplaceInstrumentalRequestSchema>;
 
+export type DownloadJobStatus =
+  | 'queued'
+  | 'downloading'
+  | 'processing'
+  | 'cancelling'
+  | 'ready'
+  | 'failed'
+  | 'cancelled';
+
+export type DownloadTrackJobStatus =
+  | 'queued'
+  | 'downloading'
+  | 'processing'
+  | 'cancelling'
+  | 'ready'
+  | 'failed'
+  | 'cancelled';
+
 export type ReplacementJobType = 'replace_audio' | 'replace_instrumental';
 export type ReplacementJobStatus =
   | 'queued'
@@ -99,6 +117,7 @@ export type ReplacementJobStatus =
   | 'processing'
   | 'separating'
   | 'finalising'
+  | 'cancelling'
   | 'ready'
   | 'completed'
   | 'failed'

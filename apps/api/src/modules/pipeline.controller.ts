@@ -1,5 +1,6 @@
 import {
   Body,
+  ConflictException,
   Controller,
   Delete,
   Get,
@@ -113,8 +114,21 @@ export class PipelineController {
   async cancelJob(@Req() req: Request, @Param('id') id: string) {
     await requireUser(this.ctx, req);
     const ok = await this.ctx.pipelineRepo.cancelDownloadJob(id);
-    if (!ok) throw new NotFoundException(`Download job ${id} not found`);
-    return { ok: true };
+    if (!ok) {
+      const existing = await this.ctx.pipelineRepo.findDownloadJob(id);
+      if (existing) {
+        throw new ConflictException(`Download job ${id} is already ${existing.job.status}`);
+      }
+      throw new NotFoundException(`Download job ${id} not found`);
+    }
+    const updated = await this.ctx.pipelineRepo.findDownloadJob(id);
+    const status = updated?.job.status ?? 'cancelling';
+    return {
+      ok: true,
+      status,
+      cancellationRequested: true,
+      cancelled: status === 'cancelled',
+    };
   }
 
   @Post('songs/:id/replace-audio')
@@ -168,16 +182,40 @@ export class PipelineController {
     await requireAdmin(this.ctx, req);
     const ok = await this.ctx.pipelineService.cancelReplacement(jobId, id);
     if (!ok) {
+      const existing = await this.ctx.pipelineRepo.findReplacementJob(jobId);
+      if (existing && existing.songId === id) {
+        throw new ConflictException(`Replacement job ${jobId} is already ${existing.status}`);
+      }
       throw new NotFoundException(`Active replacement job ${jobId} for song ${id} not found`);
     }
-    return { ok: true };
+    const updated = await this.ctx.pipelineRepo.findReplacementJob(jobId);
+    const status = updated?.status ?? 'cancelling';
+    return {
+      ok: true,
+      status,
+      cancellationRequested: true,
+      cancelled: status === 'cancelled',
+    };
   }
 
   @Delete('replacement-jobs/:jobId')
   async cancelReplacementJob(@Req() req: Request, @Param('jobId') jobId: string) {
     await requireAdmin(this.ctx, req);
     const ok = await this.ctx.pipelineService.cancelReplacement(jobId);
-    if (!ok) throw new NotFoundException(`Active replacement job ${jobId} not found`);
-    return { ok: true };
+    if (!ok) {
+      const existing = await this.ctx.pipelineRepo.findReplacementJob(jobId);
+      if (existing) {
+        throw new ConflictException(`Replacement job ${jobId} is already ${existing.status}`);
+      }
+      throw new NotFoundException(`Active replacement job ${jobId} not found`);
+    }
+    const updated = await this.ctx.pipelineRepo.findReplacementJob(jobId);
+    const status = updated?.status ?? 'cancelling';
+    return {
+      ok: true,
+      status,
+      cancellationRequested: true,
+      cancelled: status === 'cancelled',
+    };
   }
 }

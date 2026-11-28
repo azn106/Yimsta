@@ -50,7 +50,9 @@ export interface PipelineRepositoryPort {
   }): Promise<void>;
   listDownloadJobs(): Promise<Array<{ job: DownloadJobRecord; tracks: DownloadTrackJobRecord[] }>>;
   findDownloadJob(jobId: string): Promise<{ job: DownloadJobRecord; tracks: DownloadTrackJobRecord[] } | null>;
+  findDownloadTrackJob?(trackJobId: string): Promise<{ job: DownloadJobRecord; track: DownloadTrackJobRecord } | null>;
   cancelDownloadJob(jobId: string): Promise<boolean>;
+  finalizeCancelledDownloadTrack(trackJobId: string): Promise<void>;
   deleteDownloadJobArtifacts(jobId: string): Promise<void>;
   clearTerminalDownloadHistory(): Promise<number>;
   updateDownloadTrackStatusWithOutbox(params: {
@@ -111,6 +113,7 @@ export const ACTIVE_REPLACEMENT_STATUSES = new Set<ReplacementJobRecord['status'
   'processing',
   'separating',
   'finalising',
+  'cancelling',
 ]);
 
 export const ALLOWED_DOWNLOAD_TRACK_SOURCE_STATUSES: Record<
@@ -120,6 +123,7 @@ export const ALLOWED_DOWNLOAD_TRACK_SOURCE_STATUSES: Record<
   queued: [],
   downloading: ['queued'],
   processing: ['queued', 'downloading'],
+  cancelling: ['downloading', 'processing'],
   ready: ['queued', 'downloading', 'processing'],
   failed: ['queued', 'downloading', 'processing'],
   cancelled: [],
@@ -393,6 +397,7 @@ export class PipelineService {
     if (
       !found ||
       !track ||
+      found.job.status === 'cancelling' ||
       found.job.status === 'cancelled' ||
       found.job.status === 'ready' ||
       found.job.status === 'failed' ||
@@ -415,6 +420,7 @@ export class PipelineService {
     if (
       !latest ||
       !latestTrack ||
+      latest.job.status === 'cancelling' ||
       latest.job.status === 'cancelled' ||
       latest.job.status === 'ready' ||
       latest.job.status === 'failed' ||

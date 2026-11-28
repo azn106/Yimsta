@@ -1985,17 +1985,119 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
     return { job: this.mapJob(jobRes.rows[0]), tracks: tRes.rows.map((t) => this.mapTrack(t)) };
   }
 
+  async findDownloadTrackJob(trackJobId: string) {
+    const tRes = await this.db.query('SELECT * FROM download_track_jobs WHERE id = $1 LIMIT 1', [
+      trackJobId,
+    ]);
+    const trackRow = tRes.rows[0];
+    if (!trackRow) return null;
+    const jobRes = await this.db.query('SELECT * FROM download_jobs WHERE id = $1 LIMIT 1', [
+      trackRow.download_job_id,
+    ]);
+    if (!jobRes.rows[0]) return null;
+    return { job: this.mapJob(jobRes.rows[0]), track: this.mapTrack(trackRow) };
+  }
+
   async cancelDownloadJob(jobId: string): Promise<boolean> {
     return this.db.withTransaction(async (_tx, client) => {
-      const res = await client.query(
-        `UPDATE download_jobs SET status = 'cancelled', updated_at = NOW() WHERE id = $1`,
+      const parentRes = await client.query<{ status: DownloadJobRecord['status'] }>(
+        `SELECT status FROM download_jobs WHERE id = $1 FOR UPDATE`,
         [jobId],
       );
+      const parent = parentRes.rows[0];
+      if (!parent) return false;
+      if (parent.status === 'ready' || parent.status === 'failed' || parent.status === 'cancelled') {
+        return false;
+      }
+
+      const tracksRes = await client.query<{ id: string; status: DownloadTrackJobRecord['status'] }>(
+        `SELECT id, status FROM download_track_jobs WHERE download_job_id = $1 FOR UPDATE`,
+        [jobId],
+      );
+
+      let hasCancelling = false;
+      for (const track of tracksRes.rows) {
+        if (track.status === 'queued') {
+          await client.query(
+            `UPDATE download_track_jobs SET status = 'cancelled', updated_at = NOW() WHERE id = $1`,
+            [track.id],
+          );
+        } else if (track.status === 'downloading' || track.status === 'processing') {
+          hasCancelling = true;
+          await client.query(
+            `UPDATE download_track_jobs SET status = 'cancelling', updated_at = NOW() WHERE id = $1`,
+            [track.id],
+          );
+        } else if (track.status === 'cancelling') {
+          hasCancelling = true;
+        }
+      }
+
+      const nextParentStatus =
+        hasCancelling || parent.status === 'cancelling' ? 'cancelling' : 'cancelled';
       await client.query(
-        `UPDATE download_track_jobs SET status = 'cancelled', updated_at = NOW() WHERE download_job_id = $1 AND status NOT IN ('ready', 'failed')`,
-        [jobId],
+        `UPDATE download_jobs SET status = $2, updated_at = NOW() WHERE id = $1`,
+        [jobId, nextParentStatus],
       );
-      return (res.rowCount ?? 0) > 0;
+      return true;
+    });
+  }
+
+  async finalizeCancelledDownloadTrack(trackJobId: string): Promise<void> {
+    await this.db.withTransaction(async (_tx, client) => {
+      const parentRes = await client.query<{ id: string; status: DownloadJobRecord['status'] }>(
+        `SELECT dj.id, dj.status
+         FROM download_jobs dj
+         INNER JOIN download_track_jobs dtj ON dtj.download_job_id = dj.id
+         WHERE dtj.id = $1
+         FOR UPDATE OF dj`,
+        [trackJobId],
+      );
+      const parent = parentRes.rows[0];
+      if (!parent) return;
+
+      await client.query(
+        `UPDATE download_track_jobs
+         SET status = 'cancelled', updated_at = NOW()
+         WHERE id = $1 AND status IN ('queued', 'downloading', 'processing', 'cancelling')`,
+        [trackJobId],
+      );
+
+      if (parent.status === 'ready' || parent.status === 'failed' || parent.status === 'cancelled') {
+        return;
+      }
+
+      await client.query(
+        `UPDATE download_jobs dj
+         SET completed_tracks = agg.completed_tracks,
+             failed_tracks = agg.failed_tracks,
+             status = CASE
+               WHEN agg.has_cancelling THEN 'cancelling'
+               WHEN dj.status = 'cancelling' AND NOT agg.has_processing AND NOT agg.has_downloading AND NOT agg.has_queued THEN 'cancelled'
+               WHEN dj.status = 'cancelling' THEN 'cancelling'
+               WHEN agg.has_processing THEN 'processing'
+               WHEN agg.has_downloading THEN 'downloading'
+               WHEN agg.has_queued THEN 'queued'
+               WHEN agg.has_cancelled AND agg.completed_tracks = 0 AND agg.failed_tracks = 0 THEN 'cancelled'
+               WHEN agg.completed_tracks > 0 THEN 'ready'
+               ELSE 'failed'
+             END,
+             updated_at = NOW()
+         FROM (
+           SELECT
+             COUNT(*) FILTER (WHERE status = 'ready')::int AS completed_tracks,
+             COUNT(*) FILTER (WHERE status = 'failed')::int AS failed_tracks,
+             COALESCE(BOOL_OR(status = 'cancelling'), FALSE) AS has_cancelling,
+             COALESCE(BOOL_OR(status = 'cancelled'), FALSE) AS has_cancelled,
+             COALESCE(BOOL_OR(status = 'processing'), FALSE) AS has_processing,
+             COALESCE(BOOL_OR(status = 'downloading'), FALSE) AS has_downloading,
+             COALESCE(BOOL_OR(status = 'queued'), FALSE) AS has_queued
+           FROM download_track_jobs
+           WHERE download_job_id = $1
+         ) agg
+         WHERE dj.id = $1`,
+        [parent.id],
+      );
     });
   }
 
@@ -2041,7 +2143,7 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
         [params.trackJobId],
       );
       const parent = parentRes.rows[0];
-      if (!parent || parent.status === 'cancelled') {
+      if (!parent || parent.status === 'cancelled' || parent.status === 'cancelling') {
         return null;
       }
 
@@ -2054,10 +2156,11 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
              updated_at = NOW()
          WHERE id = $1
            AND status = ANY($6::text[])
+           AND status NOT IN ('cancelling', 'cancelled')
            AND EXISTS (
              SELECT 1 FROM download_jobs dj
              WHERE dj.id = download_track_jobs.download_job_id
-               AND dj.status <> 'cancelled'
+               AND dj.status NOT IN ('cancelling', 'cancelled')
            )
          RETURNING *`,
         [
@@ -2076,6 +2179,7 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
          SET completed_tracks = agg.completed_tracks,
              failed_tracks = agg.failed_tracks,
              status = CASE
+               WHEN agg.has_cancelling THEN 'cancelling'
                WHEN agg.has_processing THEN 'processing'
                WHEN agg.has_downloading THEN 'downloading'
                WHEN agg.has_queued THEN 'queued'
@@ -2087,13 +2191,14 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
            SELECT
              COUNT(*) FILTER (WHERE status = 'ready')::int AS completed_tracks,
              COUNT(*) FILTER (WHERE status = 'failed')::int AS failed_tracks,
+             COALESCE(BOOL_OR(status = 'cancelling'), FALSE) AS has_cancelling,
              COALESCE(BOOL_OR(status = 'processing'), FALSE) AS has_processing,
              COALESCE(BOOL_OR(status = 'downloading'), FALSE) AS has_downloading,
              COALESCE(BOOL_OR(status = 'queued'), FALSE) AS has_queued
            FROM download_track_jobs
            WHERE download_job_id = $1
          ) agg
-         WHERE dj.id = $1 AND dj.status <> 'cancelled'`,
+         WHERE dj.id = $1 AND dj.status NOT IN ('cancelling', 'cancelled')`,
         [track.downloadJobId],
       );
       await this.outboxStore.appendOutboxEvent(params.outboxEvent, client);
@@ -2106,7 +2211,7 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
       `SELECT t.*
        FROM download_track_jobs t
        JOIN download_jobs j ON j.id = t.download_job_id
-       WHERE t.status = 'queued' AND j.status <> 'cancelled'
+       WHERE t.status = 'queued' AND j.status NOT IN ('cancelling', 'cancelled')
        ORDER BY t.created_at ASC`,
     );
     return res.rows.map((r) => this.mapTrack(r));
@@ -2159,7 +2264,7 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
   async findActiveReplacementBySong(songId: number): Promise<ReplacementJobRecord | null> {
     const res = await this.db.query(
       `SELECT * FROM replacement_jobs
-       WHERE song_id = $1 AND status IN ('queued','downloading','processing','separating','finalising')
+       WHERE song_id = $1 AND status IN ('queued','downloading','processing','separating','finalising','cancelling')
        ORDER BY created_at DESC
        LIMIT 1`,
       [songId],
@@ -2170,7 +2275,7 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
   async listInterruptedReplacementJobs(): Promise<ReplacementJobRecord[]> {
     const res = await this.db.query(
       `SELECT * FROM replacement_jobs
-       WHERE status IN ('downloading','processing','separating','finalising')
+       WHERE status IN ('downloading','processing','separating','finalising','cancelling')
        ORDER BY created_at ASC`,
     );
     return res.rows.map((r) => this.mapReplacementJob(r));
@@ -2204,6 +2309,11 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
            post_commit_error = CASE WHEN $10::boolean THEN $11 ELSE post_commit_error END,
            updated_at = NOW()
        WHERE id = $1
+         AND status NOT IN ('ready', 'completed', 'failed', 'cancelled')
+         AND (
+           status <> 'cancelling'
+           OR $2::text IN ('cancelled', 'failed')
+         )
        RETURNING *`,
       [
         jobId,
@@ -2223,13 +2333,41 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
   }
 
   async cancelReplacementJob(jobId: string): Promise<boolean> {
-    const res = await this.db.query(
-      `UPDATE replacement_jobs
-       SET status = 'cancelled', message = 'Cancelled by user', updated_at = NOW()
-       WHERE id = $1 AND status IN ('queued','downloading','processing','separating','finalising')`,
-      [jobId],
-    );
-    return (res.rowCount ?? 0) > 0;
+    return this.db.withTransaction(async (_tx, client) => {
+      const curRes = await client.query<{ status: ReplacementJobRecord['status'] }>(
+        `SELECT status FROM replacement_jobs WHERE id = $1 FOR UPDATE`,
+        [jobId],
+      );
+      const cur = curRes.rows[0];
+      if (!cur) return false;
+      if (cur.status === 'queued') {
+        await client.query(
+          `UPDATE replacement_jobs
+           SET status = 'cancelled', message = 'Cancelled by user', updated_at = NOW()
+           WHERE id = $1`,
+          [jobId],
+        );
+        return true;
+      }
+      if (
+        cur.status === 'downloading' ||
+        cur.status === 'processing' ||
+        cur.status === 'separating' ||
+        cur.status === 'finalising'
+      ) {
+        await client.query(
+          `UPDATE replacement_jobs
+           SET status = 'cancelling', message = 'Cancellation requested', updated_at = NOW()
+           WHERE id = $1`,
+          [jobId],
+        );
+        return true;
+      }
+      if (cur.status === 'cancelling') {
+        return true;
+      }
+      return false;
+    });
   }
 
   async upsertSongVerifiedSource(params: {

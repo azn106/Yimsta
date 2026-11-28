@@ -1321,19 +1321,89 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
     };
   }
 
+  async findDownloadTrackJob(trackJobId: string) {
+    const track = this.store.data.downloadTrackJobs.find((t) => t.id === trackJobId);
+    if (!track) return null;
+    const job = this.store.data.downloadJobs.find((j) => j.id === track.downloadJobId);
+    if (!job) return null;
+    return { job, track };
+  }
+
   async cancelDownloadJob(jobId: string): Promise<boolean> {
     return this.store.withTransaction(async () => {
       const job = this.store.data.downloadJobs.find((j) => j.id === jobId);
       if (!job) return false;
-      job.status = 'cancelled';
-      job.updatedAt = new Date();
+      if (job.status === 'ready' || job.status === 'failed' || job.status === 'cancelled') {
+        return false;
+      }
+      const now = new Date();
+      let hasCancelling = false;
       for (const t of this.store.data.downloadTrackJobs) {
-        if (t.downloadJobId === jobId && t.status !== 'ready' && t.status !== 'failed') {
+        if (t.downloadJobId !== jobId) continue;
+        if (t.status === 'queued') {
           t.status = 'cancelled';
-          t.updatedAt = new Date();
+          t.updatedAt = now;
+        } else if (t.status === 'downloading' || t.status === 'processing') {
+          hasCancelling = true;
+          t.status = 'cancelling';
+          t.updatedAt = now;
+        } else if (t.status === 'cancelling') {
+          hasCancelling = true;
         }
       }
+      job.status = hasCancelling || job.status === 'cancelling' ? 'cancelling' : 'cancelled';
+      job.updatedAt = now;
       return true;
+    });
+  }
+
+  async finalizeCancelledDownloadTrack(trackJobId: string): Promise<void> {
+    await this.store.withTransaction(async () => {
+      const track = this.store.data.downloadTrackJobs.find((t) => t.id === trackJobId);
+      if (!track) return;
+      const job = this.store.data.downloadJobs.find((j) => j.id === track.downloadJobId);
+      if (!job) return;
+
+      const now = new Date();
+      if (
+        track.status === 'queued' ||
+        track.status === 'downloading' ||
+        track.status === 'processing' ||
+        track.status === 'cancelling'
+      ) {
+        track.status = 'cancelled';
+        track.updatedAt = now;
+      }
+
+      if (job.status === 'ready' || job.status === 'failed' || job.status === 'cancelled') {
+        return;
+      }
+
+      const sibs = this.store.data.downloadTrackJobs.filter((t) => t.downloadJobId === job.id);
+      job.completedTracks = sibs.filter((s) => s.status === 'ready').length;
+      job.failedTracks = sibs.filter((s) => s.status === 'failed').length;
+      const hasCancelling = sibs.some((s) => s.status === 'cancelling');
+      const hasCancelled = sibs.some((s) => s.status === 'cancelled');
+      const hasProcessing = sibs.some((s) => s.status === 'processing');
+      const hasDownloading = sibs.some((s) => s.status === 'downloading');
+      const hasQueued = sibs.some((s) => s.status === 'queued');
+
+      if (hasCancelling) {
+        job.status = 'cancelling';
+      } else if (job.status === 'cancelling') {
+        job.status = !hasProcessing && !hasDownloading && !hasQueued ? 'cancelled' : 'cancelling';
+      } else if (hasProcessing) {
+        job.status = 'processing';
+      } else if (hasDownloading) {
+        job.status = 'downloading';
+      } else if (hasQueued) {
+        job.status = 'queued';
+      } else if (hasCancelled && job.completedTracks === 0 && job.failedTracks === 0) {
+        job.status = 'cancelled';
+      } else {
+        job.status = job.completedTracks > 0 ? 'ready' : 'failed';
+      }
+      job.updatedAt = now;
     });
   }
 
@@ -1386,10 +1456,17 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
 
     return this.store.withTransaction(async () => {
       const track = this.store.data.downloadTrackJobs.find((t) => t.id === params.trackJobId);
-      if (!track || !allowedSources.includes(track.status)) return null;
+      if (
+        !track ||
+        track.status === 'cancelling' ||
+        track.status === 'cancelled' ||
+        !allowedSources.includes(track.status)
+      ) {
+        return null;
+      }
 
       const job = this.store.data.downloadJobs.find((j) => j.id === track.downloadJobId);
-      if (job && job.status === 'cancelled') return null;
+      if (job && (job.status === 'cancelled' || job.status === 'cancelling')) return null;
 
       track.status = params.status;
       if (params.songId !== undefined) track.songId = params.songId;
@@ -1397,11 +1474,13 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
       track.aggregateVersion = params.outboxEvent.aggregateVersion;
       track.updatedAt = new Date();
 
-      if (job && job.status !== 'cancelled') {
+      if (job && job.status !== 'cancelled' && job.status !== 'cancelling') {
         const sibs = this.store.data.downloadTrackJobs.filter((t) => t.downloadJobId === job.id);
         job.completedTracks = sibs.filter((s) => s.status === 'ready').length;
         job.failedTracks = sibs.filter((s) => s.status === 'failed').length;
-        if (sibs.some((s) => s.status === 'processing')) {
+        if (sibs.some((s) => s.status === 'cancelling')) {
+          job.status = 'cancelling';
+        } else if (sibs.some((s) => s.status === 'processing')) {
           job.status = 'processing';
         } else if (sibs.some((s) => s.status === 'downloading')) {
           job.status = 'downloading';
@@ -1419,11 +1498,13 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
   }
 
   async listQueuedDownloadTracks(): Promise<DownloadTrackJobRecord[]> {
-    const cancelledJobIds = new Set(
-      this.store.data.downloadJobs.filter((j) => j.status === 'cancelled').map((j) => j.id),
+    const blockedJobIds = new Set(
+      this.store.data.downloadJobs
+        .filter((j) => j.status === 'cancelled' || j.status === 'cancelling')
+        .map((j) => j.id),
     );
     return this.store.data.downloadTrackJobs
-      .filter((t) => t.status === 'queued' && !cancelledJobIds.has(t.downloadJobId))
+      .filter((t) => t.status === 'queued' && !blockedJobIds.has(t.downloadJobId))
       .map((t) => structuredClone(t));
   }
 
@@ -1469,7 +1550,8 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
           r.status === 'downloading' ||
           r.status === 'processing' ||
           r.status === 'separating' ||
-          r.status === 'finalising',
+          r.status === 'finalising' ||
+          r.status === 'cancelling',
       )
       .map((r) => structuredClone(r));
   }
@@ -1493,6 +1575,17 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
   ): Promise<ReplacementJobRecord | null> {
     const job = this.store.data.replacementJobs.find((r) => r.id === jobId);
     if (!job) return null;
+    if (
+      job.status === 'ready' ||
+      job.status === 'completed' ||
+      job.status === 'failed' ||
+      job.status === 'cancelled'
+    ) {
+      return null;
+    }
+    if (job.status === 'cancelling' && patch.status !== 'cancelled' && patch.status !== 'failed') {
+      return null;
+    }
     if (patch.status !== undefined) job.status = patch.status;
     if (patch.progress !== undefined) job.progress = patch.progress;
     if (patch.message !== undefined) job.message = patch.message;
@@ -1506,13 +1599,27 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
   async cancelReplacementJob(jobId: string): Promise<boolean> {
     const job = this.store.data.replacementJobs.find((r) => r.id === jobId);
     if (!job) return false;
-    if (job.status === 'ready' || job.status === 'completed' || job.status === 'failed') {
-      return false;
+    if (job.status === 'queued') {
+      job.status = 'cancelled';
+      job.message = 'Cancelled by user';
+      job.updatedAt = new Date();
+      return true;
     }
-    job.status = 'cancelled';
-    job.message = 'Cancelled by user';
-    job.updatedAt = new Date();
-    return true;
+    if (
+      job.status === 'downloading' ||
+      job.status === 'processing' ||
+      job.status === 'separating' ||
+      job.status === 'finalising'
+    ) {
+      job.status = 'cancelling';
+      job.message = 'Cancellation requested';
+      job.updatedAt = new Date();
+      return true;
+    }
+    if (job.status === 'cancelling') {
+      return true;
+    }
+    return false;
   }
 
   async upsertSongVerifiedSource(params: {

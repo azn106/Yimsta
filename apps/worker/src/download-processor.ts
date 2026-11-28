@@ -2,8 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn } from 'node:child_process';
 import type { YimstaLogger } from '@yimsta/config';
 import {
   DownloadTrackFailedPayload,
@@ -43,9 +42,149 @@ import {
   isValidArtworkUrl,
   validateAndCanonicalizeYouTubeUrl,
 } from '@yimsta/shared';
-import { AudioEngineClient } from './audio-engine-client.js';
+import { AudioEngineClient, CancellationNotConfirmedError } from './audio-engine-client.js';
 
-const execFileAsync = promisify(execFile);
+function terminateSpawnedProcessGroup(pid: number | undefined): void {
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    try {
+      const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        detached: false,
+      });
+      killer.unref();
+    } catch {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // Ignore already-exited process
+      }
+    }
+    return;
+  }
+
+  try {
+    process.kill(-pid, 'SIGTERM');
+  } catch {
+    try {
+      process.kill(pid, 'SIGTERM');
+    } catch {
+      // Ignore already-exited process
+    }
+  }
+}
+
+function forceKillSpawnedProcessGroup(pid: number | undefined): void {
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    terminateSpawnedProcessGroup(pid);
+    return;
+  }
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // Ignore already-exited process
+    }
+  }
+}
+
+function execProcessGroupCommand(
+  bin: string,
+  args: string[],
+  opts: {
+    timeoutMs: number;
+    signal?: AbortSignal;
+    sigtermGraceMs?: number;
+  },
+): Promise<{ stdout: string; stderr: string }> {
+  if (opts.signal?.aborted) {
+    return Promise.reject(new Error('Download aborted'));
+  }
+
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, {
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    let aborted = false;
+    let timedOut = false;
+    let forceKillTimer: ReturnType<typeof setTimeout> | null = null;
+    let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      if (stdout.length < 256_000) {
+        stdout += String(chunk);
+      }
+    });
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      if (stderr.length < 256_000) {
+        stderr += String(chunk);
+      }
+    });
+
+    const initiateStop = () => {
+      if (settled) return;
+      terminateSpawnedProcessGroup(child.pid);
+      if (!forceKillTimer) {
+        forceKillTimer = setTimeout(() => {
+          forceKillSpawnedProcessGroup(child.pid);
+        }, opts.sigtermGraceMs ?? 1500);
+      }
+    };
+
+    const onAbort = () => {
+      aborted = true;
+      initiateStop();
+    };
+
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
+
+    timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      initiateStop();
+    }, opts.timeoutMs);
+
+    const cleanupListeners = () => {
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (forceKillTimer) clearTimeout(forceKillTimer);
+      opts.signal?.removeEventListener('abort', onAbort);
+    };
+
+    child.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      reject(err);
+    });
+
+    child.once('close', (code, sig) => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      if (aborted || opts.signal?.aborted) {
+        reject(new Error('Download aborted'));
+        return;
+      }
+      if (timedOut) {
+        reject(new Error(`yt-dlp timed out after ${opts.timeoutMs}ms`));
+        return;
+      }
+      if (code === 0) {
+        resolve({ stdout, stderr });
+        return;
+      }
+      const tail = stderr.trim() || stdout.trim() || `exit code ${code ?? 'null'} signal ${sig ?? 'none'}`;
+      reject(new Error(`yt-dlp exited with ${code ?? sig ?? 'error'}: ${tail}`));
+    });
+  });
+}
 
 export interface TrackDownloadExecutor {
   downloadAudio(params: {
@@ -138,6 +277,7 @@ export class YtDlpTrackExecutor implements TrackDownloadExecutor {
     private readonly maxAttempts = 3,
     private readonly retryBaseDelayMs = 1200,
     private readonly executablePrefixArgs: string[] = [],
+    private readonly sigtermGraceMs = 1500,
   ) {}
 
   async downloadAudio(params: {
@@ -184,7 +324,7 @@ export class YtDlpTrackExecutor implements TrackDownloadExecutor {
         throw new Error('Download aborted');
       }
       try {
-        await execFileAsync(
+        await execProcessGroupCommand(
           bin,
           [
             ...this.executablePrefixArgs,
@@ -204,7 +344,11 @@ export class YtDlpTrackExecutor implements TrackDownloadExecutor {
             outputTemplate,
             sourceArg,
           ],
-          { timeout: 180_000, signal: params.signal },
+          {
+            timeoutMs: 180_000,
+            signal: params.signal,
+            sigtermGraceMs: this.sigtermGraceMs,
+          },
         );
 
         if (!fsSync.existsSync(params.targetAudioPath)) {
@@ -238,7 +382,7 @@ export class YtDlpTrackExecutor implements TrackDownloadExecutor {
   }
 }
 
-class JobCancelledError extends Error {
+export class JobCancelledError extends Error {
   constructor(id: string) {
     super(`Job ${id} was cancelled`);
     this.name = 'JobCancelledError';
@@ -395,6 +539,7 @@ async function atomicInstallFile(stagedPath: string, destinationPath: string): P
  */
 export class TrackPipelineProcessor {
   private readonly songLocks = new Map<number, string>();
+  private readonly activeAbortControllers = new Set<AbortController>();
 
   constructor(
     private readonly deps: {
@@ -417,6 +562,34 @@ export class TrackPipelineProcessor {
     },
   ) {}
 
+  abortAllActiveJobs(): void {
+    for (const ctrl of this.activeAbortControllers) {
+      try {
+        ctrl.abort();
+      } catch {
+        // Ignore individual abort errors
+      }
+    }
+  }
+
+  private linkExternalAbort(controller: AbortController, external?: AbortSignal): () => void {
+    this.activeAbortControllers.add(controller);
+    if (!external) {
+      return () => {
+        this.activeAbortControllers.delete(controller);
+      };
+    }
+    if (external.aborted) {
+      controller.abort();
+    }
+    const onExternalAbort = () => controller.abort();
+    external.addEventListener('abort', onExternalAbort, { once: true });
+    return () => {
+      external.removeEventListener('abort', onExternalAbort);
+      this.activeAbortControllers.delete(controller);
+    };
+  }
+
   private tryAcquireSongLock(songId: number): string | null {
     if (this.songLocks.has(songId)) return null;
     const token = crypto.randomUUID();
@@ -435,6 +608,16 @@ export class TrackPipelineProcessor {
     jobStatus: string;
     libraryId: number;
   } | null> {
+    if (typeof this.deps.pipelineRepo.findDownloadTrackJob === 'function') {
+      const direct = await this.deps.pipelineRepo.findDownloadTrackJob(trackJobId);
+      if (!direct) return null;
+      return {
+        track: direct.track,
+        jobStatus: direct.job.status,
+        libraryId: direct.job.libraryId ?? this.deps.defaultLibraryId,
+      };
+    }
+
     const jobs = await this.deps.pipelineRepo.listDownloadJobs();
     for (const entry of jobs) {
       const found = entry.tracks.find((t) => t.id === trackJobId);
@@ -452,13 +635,24 @@ export class TrackPipelineProcessor {
   private async isTrackCancelled(trackJobId: string, signal?: AbortSignal): Promise<boolean> {
     if (signal?.aborted) return true;
     const found = await this.findTrackWithJob(trackJobId);
-    return !found || found.track.status === 'cancelled' || found.jobStatus === 'cancelled';
+    return (
+      !found ||
+      found.track.status === 'cancelled' ||
+      found.track.status === 'cancelling' ||
+      found.jobStatus === 'cancelled' ||
+      found.jobStatus === 'cancelling'
+    );
   }
 
   private async assertNotCancelled(trackJobId: string, signal?: AbortSignal): Promise<void> {
     if (await this.isTrackCancelled(trackJobId, signal)) {
       throw new JobCancelledError(trackJobId);
     }
+  }
+
+  private async isReplacementCancelled(replacementJobId: string): Promise<boolean> {
+    const found = await this.deps.pipelineRepo.findReplacementJob(replacementJobId);
+    return !found || found.status === 'cancelled' || found.status === 'cancelling';
   }
 
   private async assertReplacementNotCancelled(
@@ -468,8 +662,7 @@ export class TrackPipelineProcessor {
     if (signal?.aborted) {
       throw new JobCancelledError(replacementJobId);
     }
-    const found = await this.deps.pipelineRepo.findReplacementJob(replacementJobId);
-    if (!found || found.status === 'cancelled') {
+    if (await this.isReplacementCancelled(replacementJobId)) {
       throw new JobCancelledError(replacementJobId);
     }
   }
@@ -506,6 +699,7 @@ export class TrackPipelineProcessor {
   private async runInstrumentalSeparation(params: {
     inputPath: string;
     outputInstrumentalPath: string;
+    requestId?: string;
     title: string;
     artist: string;
     album?: string;
@@ -520,7 +714,7 @@ export class TrackPipelineProcessor {
     signal?: AbortSignal;
   }): Promise<string | null> {
     if (params.signal?.aborted) {
-      throw new JobCancelledError('separation');
+      throw new JobCancelledError(params.requestId ?? 'separation');
     }
 
     if (this.deps.previewMode) {
@@ -531,7 +725,7 @@ export class TrackPipelineProcessor {
       await fs.mkdir(path.dirname(params.outputInstrumentalPath), { recursive: true });
       await fs.copyFile(sampleSrc, params.outputInstrumentalPath);
       if (params.signal?.aborted) {
-        throw new JobCancelledError('separation');
+        throw new JobCancelledError(params.requestId ?? 'separation');
       }
       await verifyValidMp3File(params.outputInstrumentalPath);
       return params.outputInstrumentalPath;
@@ -539,7 +733,7 @@ export class TrackPipelineProcessor {
 
     const engineHealth = await this.deps.audioEngine.health();
     if (params.signal?.aborted) {
-      throw new JobCancelledError('separation');
+      throw new JobCancelledError(params.requestId ?? 'separation');
     }
     if (!engineHealth.ok || !engineHealth.cudaAvailable) {
       throw new Error(
@@ -552,6 +746,7 @@ export class TrackPipelineProcessor {
       this.deps.audioEngine.separateInstrumental({
         inputPath: params.inputPath,
         outputInstrumentalPath: params.outputInstrumentalPath,
+        requestId: params.requestId,
         title: params.title,
         artist: params.artist,
         album: params.album,
@@ -563,11 +758,12 @@ export class TrackPipelineProcessor {
         isrc: params.isrc,
         artworkPath: params.artworkPath,
         bitrate: params.bitrate,
+        signal: params.signal,
       }),
     );
 
-    if (params.signal?.aborted) {
-      throw new JobCancelledError('separation');
+    if (sep.cancelled || sep.code === 'OPERATION_CANCELLED' || params.signal?.aborted) {
+      throw new JobCancelledError(params.requestId ?? 'separation');
     }
 
     if (!sep.ok || !sep.instrumental_mp3_path) {
@@ -717,6 +913,10 @@ export class TrackPipelineProcessor {
     for (const entry of jobs) {
       if (entry.job.status === 'cancelled') continue;
       for (const track of entry.tracks) {
+        if (entry.job.status === 'cancelling' || track.status === 'cancelling') {
+          await this.deps.pipelineRepo.finalizeCancelledDownloadTrack(track.id);
+          continue;
+        }
         if (track.status === 'downloading' || track.status === 'processing') {
           const reason = 'Worker restarted while track pipeline was in progress';
           const emitted = await this.emitTrackEvent(
@@ -736,6 +936,8 @@ export class TrackPipelineProcessor {
           );
           if (emitted.emitted) {
             reconciledTracks++;
+          } else if (emitted.reason === 'cancelled') {
+            await this.deps.pipelineRepo.finalizeCancelledDownloadTrack(track.id);
           }
         }
       }
@@ -752,6 +954,19 @@ export class TrackPipelineProcessor {
           message: 'Replacement completed prior to worker restart.',
           error: null,
           postCommitError: 'Worker restarted before replacement job status was finalised',
+        });
+      } else if (rep.status === 'cancelling') {
+        const rbErr = recovery.anyRollbackFailed
+          ? recovery.unresolvedErrors.join('; ') || 'Unresolved activation recovery'
+          : rep.rollbackError ?? null;
+        await this.deps.pipelineRepo.updateReplacementJob(rep.id, {
+          status: recovery.anyRollbackFailed ? 'failed' : 'cancelled',
+          progress: 0,
+          message: recovery.anyRollbackFailed
+            ? 'Replacement cancellation rollback failed during restart recovery'
+            : 'Replacement cancelled prior to worker restart.',
+          error: recovery.anyRollbackFailed ? rbErr : null,
+          rollbackError: rbErr,
         });
       } else {
         const reason = 'Worker restarted while replacement job was in progress';
@@ -797,9 +1012,17 @@ export class TrackPipelineProcessor {
     return { reconciledTracks, cleanedTempFiles, reconciledReplacements };
   }
 
-  async processTrackJob(trackJobId: string): Promise<void> {
+  async processTrackJob(
+    trackJobId: string,
+    opts?: { signal?: AbortSignal; attemptNumber?: number },
+  ): Promise<void> {
     const initial = await this.findTrackWithJob(trackJobId);
-    if (!initial || initial.jobStatus === 'cancelled' || initial.track.status !== 'queued') {
+    if (!initial) return;
+    if (initial.jobStatus === 'cancelling' || initial.track.status === 'cancelling') {
+      await this.deps.pipelineRepo.finalizeCancelledDownloadTrack(initial.track.id);
+      return;
+    }
+    if (initial.jobStatus === 'cancelled' || initial.track.status !== 'queued') {
       return;
     }
 
@@ -846,20 +1069,32 @@ export class TrackPipelineProcessor {
       `tmp_inst_${track.id}_${safeTitle} (Instrumental).mp3`,
     );
     const abortController = new AbortController();
+    const unlinkAbort = this.linkExternalAbort(abortController, opts?.signal);
     const cancelWatch = setInterval(() => {
       void this.findTrackWithJob(track.id)
         .then((res) => {
-          if (!res || res.track.status === 'cancelled' || res.jobStatus === 'cancelled') {
+          if (
+            !res ||
+            res.track.status === 'cancelled' ||
+            res.track.status === 'cancelling' ||
+            res.jobStatus === 'cancelled' ||
+            res.jobStatus === 'cancelling'
+          ) {
             abortController.abort();
           }
         })
         .catch(() => {});
     }, 500);
 
+    const attemptNum = opts?.attemptNumber ?? 1;
+    let separationSeq = 0;
+    const nextSeparationRequestId = () => `dl-${track.id}-att-${attemptNum}-${++separationSeq}`;
+
     let cleanupSeparatedPath: string | null = null;
     let tempArtworkFile: string | null = null;
     let instrumentalInstalled = false;
     let terminalEventEmitted = false;
+    let finalizeCancelledOnExit = false;
 
     try {
       const runtimeSettings = await this.deps.pipelineRepo.getRuntimePipelineSettings();
@@ -1185,6 +1420,7 @@ export class TrackPipelineProcessor {
           const separatedPath = await this.runInstrumentalSeparation({
             inputPath: activatedOrig.activePath,
             outputInstrumentalPath: stagedInstPath,
+            requestId: nextSeparationRequestId(),
             title: track.title,
             artist: displayArtists,
             album: track.album ?? undefined,
@@ -1299,6 +1535,13 @@ export class TrackPipelineProcessor {
       nextVersion++;
       terminalEventEmitted = true;
     } catch (err) {
+      if (err instanceof CancellationNotConfirmedError) {
+        this.deps.logger.error(
+          { trackJobId: track.id, err },
+          'Audio engine cancellation not confirmed; leaving track in cancelling state',
+        );
+        throw err;
+      }
       if (err instanceof TrackTransitionConflictError) {
         throw err;
       }
@@ -1306,6 +1549,7 @@ export class TrackPipelineProcessor {
         err instanceof JobCancelledError ||
         (await this.isTrackCancelled(track.id, abortController.signal).catch(() => false))
       ) {
+        finalizeCancelledOnExit = true;
         this.deps.logger.info({ trackJobId: track.id }, 'Cancelled track pipeline stopped cleanly');
         return;
       }
@@ -1330,6 +1574,7 @@ export class TrackPipelineProcessor {
           nextVersion++;
           terminalEventEmitted = true;
         } else if (failedRes.reason === 'cancelled') {
+          finalizeCancelledOnExit = true;
           this.deps.logger.info({ trackJobId: track.id }, 'Cancelled track pipeline stopped cleanly');
           return;
         } else {
@@ -1344,6 +1589,7 @@ export class TrackPipelineProcessor {
       }
     } finally {
       clearInterval(cancelWatch);
+      unlinkAbort();
       await fs.rm(rawDownloadPath, { force: true }).catch(() => {});
       await fs.rm(stagedInstPath, { force: true }).catch(() => {});
       if (tempArtworkFile) {
@@ -1352,15 +1598,36 @@ export class TrackPipelineProcessor {
       if (!instrumentalInstalled && cleanupSeparatedPath && cleanupSeparatedPath !== instOut) {
         await fs.rm(cleanupSeparatedPath, { force: true }).catch(() => {});
       }
+      if (finalizeCancelledOnExit) {
+        await this.deps.pipelineRepo.finalizeCancelledDownloadTrack(track.id).catch((finErr) => {
+          this.deps.logger.warn(
+            { trackJobId: track.id, err: finErr },
+            'Failed to finalise cancelled download track status',
+          );
+        });
+      }
     }
   }
 
   /**
    * Stage 4: Replace song recording source from verified YouTube URL with atomic rollback.
    */
-  async processReplaceAudioJob(replacementJobId: string): Promise<void> {
+  async processReplaceAudioJob(
+    replacementJobId: string,
+    opts?: { signal?: AbortSignal; attemptNumber?: number },
+  ): Promise<void> {
     const job = await this.deps.pipelineRepo.findReplacementJob(replacementJobId);
-    if (!job || job.status === 'cancelled') return;
+    if (!job) return;
+    if (job.status === 'cancelling') {
+      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+        status: 'cancelled',
+        progress: 0,
+        message: 'Replacement cancelled',
+        error: null,
+      });
+      return;
+    }
+    if (job.status === 'cancelled') return;
 
     const song = await this.deps.catalogRepo.findSongById(job.songId);
     if (!song) {
@@ -1395,11 +1662,14 @@ export class TrackPipelineProcessor {
     );
 
     const abortController = new AbortController();
+    const unlinkAbort = this.linkExternalAbort(abortController, opts?.signal);
+    const attemptNum = opts?.attemptNumber ?? 1;
+    let separationSeq = 0;
     const cancelWatch = setInterval(() => {
       void this.deps.pipelineRepo
         .findReplacementJob(job.id)
         .then((res) => {
-          if (!res || res.status === 'cancelled') {
+          if (!res || res.status === 'cancelled' || res.status === 'cancelling') {
             abortController.abort();
           }
         })
@@ -1435,11 +1705,14 @@ export class TrackPipelineProcessor {
       const baseFilename = `${safeArtist} - ${safeTitle}`;
       const formatExt = resolveReplacementDownloadFormat(song.format, song.mainAudioPath);
 
-      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+      const dlUpdated = await this.deps.pipelineRepo.updateReplacementJob(job.id, {
         status: 'downloading',
         progress: 25,
         message: `Downloading replacement audio for "${song.title}"...`,
       });
+      if (!dlUpdated) {
+        throw new JobCancelledError(job.id);
+      }
       await this.assertReplacementNotCancelled(job.id, abortController.signal);
 
       const stagedMainPath = path.join(stagingDir, `${baseFilename}.${formatExt}`);
@@ -1504,17 +1777,21 @@ export class TrackPipelineProcessor {
 
       let stagedInstrumentalPath: string | null = null;
       if (job.reSeparateInstrumental) {
-        await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+        const sepUpdated = await this.deps.pipelineRepo.updateReplacementJob(job.id, {
           status: 'separating',
           progress: 55,
           message: `Separating instrumental for "${song.title}"...`,
         });
+        if (!sepUpdated) {
+          throw new JobCancelledError(job.id);
+        }
         await this.assertReplacementNotCancelled(job.id, abortController.signal);
 
         stagedInstrumentalPath = path.join(stagingDir, `${baseFilename} (Instrumental).mp3`);
         await this.runInstrumentalSeparation({
           inputPath: stagedMainPath,
           outputInstrumentalPath: stagedInstrumentalPath,
+          requestId: `rep-audio-${job.id}-att-${attemptNum}-${++separationSeq}`,
           title: song.title,
           artist: primaryArtist,
           album: album?.title,
@@ -1543,11 +1820,15 @@ export class TrackPipelineProcessor {
 
       await this.assertReplacementNotCancelled(job.id, abortController.signal);
 
-      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+      const finUpdated = await this.deps.pipelineRepo.updateReplacementJob(job.id, {
         status: 'finalising',
         progress: 85,
         message: `Finalising replacement assets for "${song.title}"...`,
       });
+      if (!finUpdated) {
+        throw new JobCancelledError(job.id);
+      }
+      await this.assertReplacementNotCancelled(job.id, abortController.signal);
 
       backups = await createFileBackups(
         [
@@ -1619,6 +1900,8 @@ export class TrackPipelineProcessor {
         throw new Error(`Song ${song.id} not found during replacement catalogue update`);
       }
       catalogPreUpdated = true;
+
+      await this.assertReplacementNotCancelled(job.id, abortController.signal);
 
       const activationsToCommit = activatedInst
         ? [activatedOrig, activatedInst]
@@ -1817,7 +2100,25 @@ export class TrackPipelineProcessor {
       rollbackFailed = rollbackErrors.length > 0;
       const rollbackErrorText = rollbackFailed ? rollbackErrors.join('; ') : null;
 
-      if (err instanceof JobCancelledError || abortController.signal.aborted) {
+      await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+      if (!rollbackFailed) {
+        await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
+      }
+
+      if (err instanceof CancellationNotConfirmedError) {
+        this.deps.logger.error(
+          { songId: song.id, jobId: job.id, err },
+          'Audio engine cancellation not confirmed during audio replacement; keeping cancelling status',
+        );
+        throw err;
+      }
+
+      const cancelledNow =
+        err instanceof JobCancelledError ||
+        abortController.signal.aborted ||
+        (await this.isReplacementCancelled(job.id).catch(() => false));
+
+      if (cancelledNow) {
         await this.deps.pipelineRepo
           .updateReplacementJob(job.id, {
             status: rollbackFailed ? 'failed' : 'cancelled',
@@ -1840,6 +2141,7 @@ export class TrackPipelineProcessor {
       }
     } finally {
       clearInterval(cancelWatch);
+      unlinkAbort();
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
       if (!rollbackFailed) {
         await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
@@ -1852,9 +2154,22 @@ export class TrackPipelineProcessor {
    * Stage 5: Regenerate instrumental stem from the existing original recording ONLY.
    * Never downloads from YouTube and never modifies the original audio file or path.
    */
-  async processReplaceInstrumentalJob(replacementJobId: string): Promise<void> {
+  async processReplaceInstrumentalJob(
+    replacementJobId: string,
+    opts?: { signal?: AbortSignal; attemptNumber?: number },
+  ): Promise<void> {
     const job = await this.deps.pipelineRepo.findReplacementJob(replacementJobId);
-    if (!job || job.status === 'cancelled') return;
+    if (!job) return;
+    if (job.status === 'cancelling') {
+      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+        status: 'cancelled',
+        progress: 0,
+        message: 'Instrumental regeneration cancelled',
+        error: null,
+      });
+      return;
+    }
+    if (job.status === 'cancelled') return;
 
     const song = await this.deps.catalogRepo.findSongById(job.songId);
     if (!song) {
@@ -1889,11 +2204,14 @@ export class TrackPipelineProcessor {
     );
 
     const abortController = new AbortController();
+    const unlinkAbort = this.linkExternalAbort(abortController, opts?.signal);
+    const attemptNum = opts?.attemptNumber ?? 1;
+    let separationSeq = 0;
     const cancelWatch = setInterval(() => {
       void this.deps.pipelineRepo
         .findReplacementJob(job.id)
         .then((res) => {
-          if (!res || res.status === 'cancelled') {
+          if (!res || res.status === 'cancelled' || res.status === 'cancelling') {
             abortController.abort();
           }
         })
@@ -1940,16 +2258,20 @@ export class TrackPipelineProcessor {
       const finalInstrumentalPath = path.join(targetDir, `${baseFilename} (Instrumental).mp3`);
       const stagedInstrumentalPath = path.join(stagingDir, `${baseFilename} (Instrumental).mp3`);
 
-      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+      const sepUpdated = await this.deps.pipelineRepo.updateReplacementJob(job.id, {
         status: 'separating',
         progress: 25,
         message: `Regenerating instrumental track for "${song.title}"...`,
       });
+      if (!sepUpdated) {
+        throw new JobCancelledError(job.id);
+      }
       await this.assertReplacementNotCancelled(job.id, abortController.signal);
 
       await this.runInstrumentalSeparation({
         inputPath: sourceOriginalPath,
         outputInstrumentalPath: stagedInstrumentalPath,
+        requestId: `rep-inst-${job.id}-att-${attemptNum}-${++separationSeq}`,
         title: song.title,
         artist: primaryArtist,
         album: album?.title,
@@ -1977,11 +2299,15 @@ export class TrackPipelineProcessor {
 
       await this.assertReplacementNotCancelled(job.id, abortController.signal);
 
-      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+      const finUpdated = await this.deps.pipelineRepo.updateReplacementJob(job.id, {
         status: 'finalising',
         progress: 85,
         message: `Finalising instrumental file for "${song.title}"...`,
       });
+      if (!finUpdated) {
+        throw new JobCancelledError(job.id);
+      }
+      await this.assertReplacementNotCancelled(job.id, abortController.signal);
 
       backups = await createFileBackups(
         [finalInstrumentalPath, song.instrumentalAudioPath],
@@ -2018,6 +2344,8 @@ export class TrackPipelineProcessor {
         throw new Error(`Song ${song.id} not found during instrumental catalogue update`);
       }
       catalogPreUpdated = true;
+
+      await this.assertReplacementNotCancelled(job.id, abortController.signal);
 
       await this.deps.mediaStorage.commitActivation({
         songId: song.id,
@@ -2161,7 +2489,25 @@ export class TrackPipelineProcessor {
       rollbackFailed = rollbackErrors.length > 0;
       const rollbackErrorText = rollbackFailed ? rollbackErrors.join('; ') : null;
 
-      if (err instanceof JobCancelledError || abortController.signal.aborted) {
+      await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+      if (!rollbackFailed) {
+        await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
+      }
+
+      if (err instanceof CancellationNotConfirmedError) {
+        this.deps.logger.error(
+          { songId: song.id, jobId: job.id, err },
+          'Audio engine cancellation not confirmed during instrumental replacement; keeping cancelling status',
+        );
+        throw err;
+      }
+
+      const cancelledNow =
+        err instanceof JobCancelledError ||
+        abortController.signal.aborted ||
+        (await this.isReplacementCancelled(job.id).catch(() => false));
+
+      if (cancelledNow) {
         await this.deps.pipelineRepo
           .updateReplacementJob(job.id, {
             status: rollbackFailed ? 'failed' : 'cancelled',
@@ -2184,6 +2530,7 @@ export class TrackPipelineProcessor {
       }
     } finally {
       clearInterval(cancelWatch);
+      unlinkAbort();
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
       if (!rollbackFailed) {
         await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
@@ -2230,7 +2577,12 @@ export class TrackPipelineProcessor {
       const persistedJobStatus = latest?.job.status ?? null;
       const persistedTrackStatus = latestTrack?.status ?? null;
 
-      if (persistedJobStatus === 'cancelled' || persistedTrackStatus === 'cancelled') {
+      if (
+        persistedJobStatus === 'cancelled' ||
+        persistedJobStatus === 'cancelling' ||
+        persistedTrackStatus === 'cancelled' ||
+        persistedTrackStatus === 'cancelling'
+      ) {
         return {
           emitted: false,
           reason: 'cancelled',
