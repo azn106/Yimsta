@@ -1170,9 +1170,9 @@ export class TrackPipelineProcessor {
           },
           { fetchFn: this.deps.fetchFn },
         );
-        if (!matched?.candidate?.url) {
+        if (!matched?.candidate?.url || matched.isLowConfidence) {
           throw new Error(
-            'No credible matching official YouTube audio source was found for "' +
+            'No high-confidence matching YouTube audio source was found for "' +
               track.title +
               '" by "' +
               track.artist +
