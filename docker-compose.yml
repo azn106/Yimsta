@@ -152,11 +152,6 @@ services:
       - ./infrastructure/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
-    networks:
-      default: {}
-      cloudflared_bridge:
-        aliases:
-          - caddy
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:80/api/health || exit 1"]
       interval: 15s
@@ -171,7 +166,3 @@ volumes:
   caddy_data:
   caddy_config:
 
-networks:
-  cloudflared_bridge:
-    external: true
-    name: cloudflared_bridge
