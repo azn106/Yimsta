@@ -131,6 +131,7 @@ export interface YimstaContext {
   settingsStore: YimstaSettingsStore;
   rateLimiter: SlidingWindowRateLimiter;
   scanQueue: Queue | null;
+  downloadQueue: Queue | null;
   onSessionStateChanged?: (sessionId: string) => Promise<void> | void;
   onUserSessionRevoked?: (event: { userId: number; tokenJti?: string }) => Promise<void> | void;
   onGuestControllerRevoked?: (sessionId: string, controllerId: string) => Promise<void> | void;
@@ -558,6 +559,7 @@ export async function createYimstaContext(
     settingsStore,
     rateLimiter,
     scanQueue,
+    downloadQueue,
     async close() {
       await downloadQueue?.close().catch(() => {});
       await scanQueue?.close().catch(() => {});
