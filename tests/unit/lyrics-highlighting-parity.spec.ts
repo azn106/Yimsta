@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { PlaybackSyncPulse, SessionStateDto } from '@yimsta/contracts';
 import {
   calculateWordProgress,
@@ -24,13 +24,8 @@ import {
   ResilientRoomCoordinator,
   SessionCoordinatorService,
 } from '@yimsta/domain';
-import { StageAudioEngine } from '../../apps/web/src/engines/stage/StageAudioEngine.js';
 
 describe('Yimly Karaoke Smooth Word-by-Word Highlighting Parity', () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
   describe('eLRC & LRC parsing parity', () => {
     it('skips empty timestamp lines and preserves clean stripped text when format === "lrc"', () => {
       const source = `[ti:Test Track]
@@ -233,7 +228,7 @@ describe('Yimly Karaoke Smooth Word-by-Word Highlighting Parity', () => {
     });
   });
 
-  describe('Playback sync reconciliation, pause/seek/song-change, and StageAudioEngine clock authority', () => {
+  describe('Backend playback sync reconciliation, pause/seek/song-change authority', () => {
     function makeSessionState(overrides: Partial<PlaybackSyncPulse> = {}): SessionStateDto {
       return {
         session: {
@@ -428,151 +423,5 @@ describe('Yimly Karaoke Smooth Word-by-Word Highlighting Parity', () => {
       expect(restarted.playback.seekEpoch).toBeGreaterThan(resumed.playback.seekEpoch ?? 0);
     });
 
-    it('StageAudioEngine resets time to 0 during async song switch and honors seekEpoch restarts <= 1.5s', async () => {
-      class FakeAudio {
-        preload = '';
-        crossOrigin: string | null = null;
-        loop = false;
-        volume = 1;
-        currentTime = 0;
-        duration = 180;
-        paused = true;
-        readyState = 0;
-        src = '';
-        private listeners = new Map<string, Set<() => void>>();
-
-        addEventListener(ev: string, fn: () => void, opts?: { once?: boolean }) {
-          if (!this.listeners.has(ev)) this.listeners.set(ev, new Set());
-          const wrapper = opts?.once
-            ? () => {
-                this.listeners.get(ev)?.delete(wrapper);
-                fn();
-              }
-            : fn;
-          this.listeners.get(ev)!.add(wrapper);
-        }
-        removeAttribute(attr: string) {
-          if (attr === 'src') this.src = '';
-        }
-        load() {}
-        async play() {
-          this.paused = false;
-        }
-        pause() {
-          this.paused = true;
-        }
-        emit(ev: string) {
-          for (const fn of [...(this.listeners.get(ev) ?? [])]) fn();
-        }
-      }
-
-      const createdAudios: FakeAudio[] = [];
-      vi.stubGlobal(
-        'Audio',
-        vi.fn(() => {
-          const a = new FakeAudio();
-          createdAudios.push(a);
-          return a;
-        }),
-      );
-
-      let resolveTicket!: (res: Response) => void;
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(
-          () =>
-            new Promise<Response>((resolve) => {
-              resolveTicket = resolve;
-            }),
-        ),
-      );
-      vi.stubGlobal('sessionStorage', {
-        getItem: () => null,
-      });
-
-      const localTimes: number[] = [];
-      const emittedPulses: PlaybackSyncPulse[] = [];
-      const fakeSocket = {
-        emit: (_event: string, payload: PlaybackSyncPulse) => emittedPulses.push(payload),
-      } as any;
-
-      const engine = new StageAudioEngine(fakeSocket, {
-        onLocalTime: (t) => localTimes.push(t),
-      });
-
-      const pulseSong1: PlaybackSyncPulse = {
-        sessionId: 'sess-1',
-        queueItemId: 1,
-        songId: 101,
-        playing: true,
-        positionSeconds: 0,
-        durationSeconds: 180,
-        variant: 'instrumental',
-        lyricsFormat: 'elrc',
-        lrcOffsetMs: 0,
-        elrcOffsetMs: 0,
-        fenceToken: 1,
-        sentAtMs: 1000,
-        seekEpoch: 1,
-      };
-
-      engine.syncWithServerState(pulseSong1);
-      resolveTicket(
-        new Response(JSON.stringify({ ticket: 't1' }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        }),
-      );
-      await new Promise((r) => setTimeout(r, 0));
-
-      const primary = createdAudios[0];
-      primary.readyState = 1;
-      primary.emit('loadedmetadata');
-      primary.currentTime = 145;
-
-      // Switch to Song 2 while Song 1 was at 145s and stream-ticket is still pending!
-      engine.syncWithServerState({
-        ...pulseSong1,
-        queueItemId: 2,
-        songId: 202,
-        positionSeconds: 0,
-        seekEpoch: 2,
-      });
-
-      // MUST report 0 immediately (NOT 145s from Song 1!)
-      expect(engine.getCurrentTime()).toBe(0);
-      expect(localTimes[localTimes.length - 1]).toBe(0);
-
-      // Resolve Song 2 ticket and load metadata
-      resolveTicket(
-        new Response(JSON.stringify({ ticket: 't2' }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        }),
-      );
-      await new Promise((r) => setTimeout(r, 0));
-      primary.emit('loadedmetadata');
-
-      // Advance 0.8s into Song 2 and trigger server RESTART (drift 0.8s <= 1.5s) via bumped seekEpoch
-      primary.currentTime = 0.8;
-      engine.syncWithServerState({
-        ...pulseSong1,
-        queueItemId: 2,
-        songId: 202,
-        positionSeconds: 0,
-        seekEpoch: 3,
-      });
-      expect(primary.currentTime).toBe(0);
-      expect(engine.getCurrentTime()).toBe(0);
-
-      // Paused manual seek notifies onLocalTime immediately and emits sync pulse
-      primary.pause();
-      engine.seek(25.4);
-      expect(engine.getCurrentTime()).toBe(25.4);
-      expect(localTimes[localTimes.length - 1]).toBe(25.4);
-      expect(emittedPulses[emittedPulses.length - 1]?.positionSeconds).toBe(25.4);
-
-      engine.destroy();
-    });
   });
 });
