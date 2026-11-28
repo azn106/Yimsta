@@ -98,7 +98,6 @@ jobs:
           # The production Compose file expects this external network to be
           # provisioned by the host's Cloudflare Tunnel setup. CI creates it
           # explicitly because GitHub-hosted runners start without that network.
-          docker network create cloudflared_bridge
           docker compose up -d postgres redis api caddy
           API_HEALTH=""
           CADDY_HEALTH=""
@@ -120,7 +119,6 @@ jobs:
           test "$ROOT_STATUS" = "404"
           curl --fail --silent --show-error http://127.0.0.1:80/api/docs.json > /dev/null
           docker compose down --volumes --remove-orphans
-          docker network rm cloudflared_bridge
 
   audio-engine-image:
     # Ubuntu 26.04's Docker 29 containerd image store duplicates large layers
