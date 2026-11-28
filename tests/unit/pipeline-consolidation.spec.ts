@@ -465,7 +465,8 @@ process.exit(0);
     await resolver.resolveQuery('SZA Snooze', 30, 25);
     expect(requestedUrls.some((url) => url.includes('term=SZA%20Snooze'))).toBe(true);
     expect(requestedUrls.some((url) => url.includes('term=Snooze%20SZA'))).toBe(true);
-    expect(requestedUrls.every((url) => url.includes('offset=25'))).toBe(true);
+    expect(requestedUrls.every((url) => url.includes('offset=0'))).toBe(true);
+    expect(requestedUrls.every((url) => url.includes('limit=55'))).toBe(true);
   });
 
   it('Stages 3/4/5/7: processes normal download, duplicate guard, corrupt rejection, replace-audio + rollback + conflict + cancel, and replace-instrumental', async () => {
