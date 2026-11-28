@@ -1312,6 +1312,25 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
       }));
   }
 
+  async listDownloadJobsForUser(userId: number): Promise<Array<{ job: DownloadJobRecord; tracks: DownloadTrackJobRecord[] }>> {
+    return [...this.store.data.downloadJobs]
+      .filter((job) => job.userId === userId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .map((job) => ({
+        job,
+        tracks: this.store.data.downloadTrackJobs.filter((t) => t.downloadJobId === job.id),
+      }));
+  }
+
+  async findDownloadJobForUser(jobId: string, userId: number) {
+    const job = this.store.data.downloadJobs.find((j) => j.id === jobId && j.userId === userId);
+    if (!job) return null;
+    return {
+      job,
+      tracks: this.store.data.downloadTrackJobs.filter((t) => t.downloadJobId === jobId),
+    };
+  }
+
   async findDownloadJob(jobId: string) {
     const job = this.store.data.downloadJobs.find((j) => j.id === jobId);
     if (!job) return null;
@@ -1330,8 +1349,16 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
   }
 
   async cancelDownloadJob(jobId: string): Promise<boolean> {
+    return this.cancelDownloadJobInternal(jobId);
+  }
+
+  async cancelDownloadJobForUser(jobId: string, userId: number): Promise<boolean> {
+    return this.cancelDownloadJobInternal(jobId, userId);
+  }
+
+  private async cancelDownloadJobInternal(jobId: string, userId?: number): Promise<boolean> {
     return this.store.withTransaction(async () => {
-      const job = this.store.data.downloadJobs.find((j) => j.id === jobId);
+      const job = this.store.data.downloadJobs.find((j) => j.id === jobId && (userId === undefined || j.userId === userId));
       if (!job) return false;
       if (job.status === 'ready' || job.status === 'failed' || job.status === 'cancelled') {
         return false;
@@ -1425,11 +1452,19 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
   }
 
   async clearTerminalDownloadHistory(): Promise<number> {
+    return this.clearTerminalDownloadHistoryInternal();
+  }
+
+  async clearTerminalDownloadHistoryForUser(userId: number): Promise<number> {
+    return this.clearTerminalDownloadHistoryInternal(userId);
+  }
+
+  private async clearTerminalDownloadHistoryInternal(userId?: number): Promise<number> {
     return this.store.withTransaction(async () => {
       const terminalStatuses = new Set(['ready', 'failed', 'cancelled']);
       const removedIds = new Set(
         this.store.data.downloadJobs
-          .filter((job) => terminalStatuses.has(job.status))
+          .filter((job) => terminalStatuses.has(job.status) && (userId === undefined || job.userId === userId))
           .map((job) => job.id),
       );
       this.store.data.downloadJobs = this.store.data.downloadJobs.filter(
