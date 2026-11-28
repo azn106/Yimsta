@@ -38,7 +38,7 @@ export const ResolvedTrackSchema = z.object({
   isrc: z.string().nullable().optional(),
   spotifyId: z.string().nullable().optional(),
   provenance: z.string().nullable().optional(),
-  source: z.enum(['spotify', 'youtube']),
+  source: z.enum(['spotify', 'itunes', 'youtube']),
   spotifyUrl: z.string().optional(),
   youtubeUrl: z.string().optional(),
   artworkUrl: z.string().nullable().default(null),
