@@ -14,13 +14,13 @@ if (-not (Test-Path -LiteralPath $templatePath)) {
 
 Write-Host ''
 Write-Host 'YIMSTA FIRST-TIME ENVIRONMENT SETUP' -ForegroundColor Cyan
-Write-Host 'Enter the public URL people will use to access Yimsta.'
-Write-Host 'Example: https://yimly.robinhort.link'
+Write-Host 'Enter the public URL of the separately hosted Yimsta frontend (the URL users open in their browser).'
+Write-Host 'Example: https://app.yimly.robinhort.link'
 Write-Host 'Local access (localhost) will also be enabled.'
 Write-Host ''
 
 do {
-    $enteredUrl = (Read-Host 'Public APP_ORIGIN URL').Trim()
+    $enteredUrl = (Read-Host 'Public frontend APP_ORIGIN URL').Trim()
     $parsedUri = $null
     $valid = [System.Uri]::TryCreate($enteredUrl, [System.UriKind]::Absolute, [ref]$parsedUri)
     $valid = $valid -and ($parsedUri.Scheme -in @('http', 'https'))
@@ -30,8 +30,8 @@ do {
     $valid = $valid -and [string]::IsNullOrEmpty($parsedUri.Query)
     $valid = $valid -and [string]::IsNullOrEmpty($parsedUri.Fragment)
     if (-not $valid) {
-        Write-Host 'Enter a complete http:// or https:// URL with no path, query, or credentials.' -ForegroundColor Yellow
-        Write-Host 'Example: https://yimly.robinhort.link'
+        Write-Host 'Enter the frontend origin (http:// or https://) with no path, query, or credentials.' -ForegroundColor Yellow
+        Write-Host 'Example: https://app.yimly.robinhort.link'
     }
 } until ($valid)
 
