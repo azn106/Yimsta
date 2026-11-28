@@ -1851,6 +1851,10 @@ export class TrackPipelineProcessor {
         deferPgCommit: true,
       });
 
+      if (!activatedOrig || !activatedInst) {
+        throw new Error('Replacement activation did not produce both original and instrumental assets');
+      }
+
       const latestSong = await this.deps.catalogRepo.findSongById(song.id);
       if (latestSong && latestSong.activeAssetVersion > previousSongActiveVersion) {
         throw new StaleReplacementError(
@@ -1882,12 +1886,6 @@ export class TrackPipelineProcessor {
       }
       catalogPreUpdated = true;
 
-      if (!activatedOrig || !activatedInst) {
-        throw new Error('Replacement activation did not produce both original and instrumental assets');
-      }
-      if (!activatedOrig || !activatedInst) {
-        throw new Error('Replacement activation did not produce both original and instrumental assets');
-      }
       const activationsToCommit = [activatedOrig, activatedInst];
       await this.deps.mediaStorage.commitActivation({
         songId: song.id,
