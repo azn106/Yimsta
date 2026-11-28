@@ -79,7 +79,6 @@ export type CreateDownloadJobRequest = z.infer<typeof CreateDownloadJobSchema>;
 
 export const ReplaceAudioRequestSchema = z.object({
   youtubeUrl: z.string().trim().min(1).max(500),
-  reSeparateInstrumental: z.boolean().default(true),
   refetchLyrics: z.boolean().default(false),
 });
 export type ReplaceAudioRequest = z.infer<typeof ReplaceAudioRequestSchema>;
