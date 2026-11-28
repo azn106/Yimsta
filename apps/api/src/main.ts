@@ -1,13 +1,7 @@
-import { fileURLToPath } from 'node:url';
 import { createYimstaNestApp } from './create-app.js';
 
 async function bootstrap(): Promise<void> {
-  // This path is stable from both tsx src/main.ts and compiled dist/main.js.
-  const webDistDir = process.env.WEB_DIST_DIR || fileURLToPath(new URL('../../web/dist/', import.meta.url));
-  const handle = await createYimstaNestApp({
-    enableBackgroundLoops: true,
-    webDistDir,
-  });
+  const handle = await createYimstaNestApp({ enableBackgroundLoops: true });
 
   const { port, host } = handle.ctx.config;
   await handle.app.listen(port, host);
