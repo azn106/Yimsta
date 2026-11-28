@@ -28,6 +28,7 @@ import {
   extractPlainLyricsText,
   formatArtistsForTag,
   matchSpotifyTrackToYouTube,
+  isPathWithinRoot,
   normalizeArtistList,
   normalizeSongTitle,
   resolvePrimaryArtistName,
@@ -136,6 +137,57 @@ function normalizeYouTubeTrackTitle(value: string): string {
   title = title.replace(/\s*[\(\[\{]\s*(?:feat\.?|ft\.?|featuring|with)\s+[^)\]\}]+[\)\]\}]/i, '');
   title = title.replace(/\s+(?:feat\.?|ft\.?|featuring|with)\s+.+$/i, '');
   return normalizeSongTitle(title);
+}
+
+async function writeArtworkJpegSidecar(params: {
+  buffer: Buffer;
+  targetPath: string;
+  libraryRoot: string;
+  tempDir: string;
+  trackId: string;
+}): Promise<boolean> {
+  if (fsSync.existsSync(params.targetPath)) return false;
+  if (!(await isPathWithinRoot(params.targetPath, params.libraryRoot))) {
+    throw new Error('Artwork sidecar path is outside the configured library root');
+  }
+
+  await fs.mkdir(path.dirname(params.targetPath), { recursive: true });
+  await fs.mkdir(params.tempDir, { recursive: true });
+  const tempInput = path.join(params.tempDir, 'tmp_art_sidecar_' + params.trackId + '.img');
+  const tempOutput = path.join(
+    path.dirname(params.targetPath),
+    '.' + path.basename(params.targetPath) + '.' + params.trackId + '.tmp.jpg',
+  );
+
+  try {
+    await fs.writeFile(tempInput, params.buffer);
+    const isJpeg =
+      params.buffer.length >= 3 &&
+      params.buffer[0] === 0xff &&
+      params.buffer[1] === 0xd8 &&
+      params.buffer[2] === 0xff;
+
+    if (isJpeg) {
+      await fs.writeFile(tempOutput, params.buffer);
+    } else {
+      await execFileAsync(
+        'ffmpeg',
+        ['-y', '-v', 'error', '-i', tempInput, '-frames:v', '1', '-q:v', '2', tempOutput],
+        { timeout: 30_000, maxBuffer: 1024 * 1024 },
+      );
+    }
+
+    if (fsSync.existsSync(params.targetPath)) return false;
+    const outputStat = await fs.stat(tempOutput);
+    if (!outputStat.isFile() || outputStat.size === 0) {
+      throw new Error('Converted artwork sidecar is empty');
+    }
+    await fs.rename(tempOutput, params.targetPath);
+    return true;
+  } finally {
+    await fs.rm(tempInput, { force: true }).catch(() => {});
+    await fs.rm(tempOutput, { force: true }).catch(() => {});
+  }
 }
 
 function verifyYouTubeTrackMetadata(
@@ -1162,6 +1214,18 @@ export class TrackPipelineProcessor {
         tempArtworkFile = path.join(this.deps.downloadsDir, `tmp_art_${track.id}.${artExt}`);
         await fs.mkdir(this.deps.downloadsDir, { recursive: true });
         await fs.writeFile(tempArtworkFile, artworkData.buffer);
+      }
+
+      if (artworkData?.buffer) {
+        await writeArtworkJpegSidecar({
+          buffer: artworkData.buffer,
+          targetPath: resolvedPaths.artworkPath,
+          libraryRoot,
+          tempDir: this.deps.downloadsDir,
+          trackId: track.id,
+        }).catch((artErr) => {
+          this.deps.logger.warn({ trackJobId, err: artErr }, 'Song artwork sidecar save failed cleanly');
+        });
       }
 
       const artistsList = normalizeArtistList(track.artist, track.metadata?.artists);
