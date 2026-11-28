@@ -186,6 +186,13 @@ describe('Phase 2: Authoritative Artist Folder Structure & Legacy Flat Compatibi
     expect(matchesSidecarLyricStem('SZA - Snooze', 'SZA - Snooze (Instrumental)', 'snooze')).toBe(
       true,
     );
+    const titleOnlyInstrumental = path.join(artistDir, 'Song Title - Instrumental.mp3');
+    expect(resolveSidecarStemPath(titleOnlyInstrumental)).toBe(
+      path.join(artistDir, 'Song Title'),
+    );
+    expect(matchesSidecarLyricStem('Song Title', 'Song Title - Instrumental', 'song title')).toBe(
+      true,
+    );
 
     const store = new InMemoryYimstaStore();
     const catalogRepo = new InMemoryCatalogRepository(store);
