@@ -9,7 +9,7 @@ import {
   parseArtists,
   isLrcContentValid,
 } from '@yimsta/shared';
-import { matchesSidecarLyricStem } from './library-paths.js';
+import { isPathWithinRoot, matchesSidecarLyricStem } from './library-paths.js';
 import type {
   SongDto,
   SongFilterQuery,
@@ -468,6 +468,37 @@ export class CatalogService {
       if (canonical.provenance) metadataProvenance = canonical.provenance;
       if (!artworkPath && canonical.artworkBuffer) {
         artworkPath = await this.saveArtworkBuffer(canonical.artworkBuffer, canonical.artworkMime);
+      }
+    }
+
+    if (!artworkPath) {
+      const artworkDir = path.dirname(audioFullPath);
+      const artworkStems = [...new Set([cleanSongTitle(rawTitle), cleanSongTitle(baseName), baseName])].filter(Boolean);
+      const artworkExtensions = ['.jpg', '.jpeg', '.png', '.webp'];
+      for (const stem of artworkStems) {
+        let found = false;
+        for (const ext of artworkExtensions) {
+          const candidate = path.join(artworkDir, stem + ext);
+          if (!fsSync.existsSync(candidate)) continue;
+          if (!(await isPathWithinRoot(candidate, libraryRoot))) continue;
+          try {
+            const imageStat = await fs.stat(candidate);
+            if (!imageStat.isFile() || imageStat.size <= 0 || imageStat.size > 10 * 1024 * 1024) continue;
+            const imageBuffer = await fs.readFile(candidate);
+            const mime =
+              ext === '.png'
+                ? 'image/png'
+                : ext === '.webp'
+                  ? 'image/webp'
+                  : 'image/jpeg';
+            artworkPath = await this.saveArtworkBuffer(imageBuffer, mime);
+            found = true;
+            break;
+          } catch {
+            // Ignore unreadable sidecar artwork and continue to the next candidate.
+          }
+        }
+        if (found) break;
       }
     }
 
