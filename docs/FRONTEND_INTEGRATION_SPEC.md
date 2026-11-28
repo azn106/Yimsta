@@ -193,8 +193,8 @@ All song assets are directly inside the artist folder; do not create per-song fo
 5. yt-dlp verifies the actual source metadata before acquiring audio; the resolved URL is persisted on the track job.
 6. FFmpeg normalizes/transcodes and tags the original. Lyrics and artwork are retrieved.
 7. If automatic separation is enabled, Demucs runs through the Python Audio Engine; the instrumental is tagged and validated.
-8. Both audio variants are validated before a new song is registered in the catalogue. If separation fails, no partial new library song is registered.
-9. Original and instrumental are installed in the artist folder; song artwork/LRC/eLRC sidecars are written.
+8. The original is installed in the artist folder before Demucs. The LibraryWatcher may independently index it while processing continues. The worker validates the instrumental before its explicit catalogue/media activation and before marking the room request ready.
+9. The instrumental is installed after validation; song artwork and LRC/eLRC sidecars are written. A failed Demucs job may leave an original-only catalogue entry through the watcher, but the job and room queue item remain failed. The frontend must use job/queue status, not catalogue presence alone, to decide readiness.
 10. PostgreSQL catalogue records and immutable media versions/active pointers are committed; outbox events update room placeholders and clients.
 
 Original-audio replacement always regenerates the instrumental. Replacement activation is versioned and rollback-aware; a failed replacement must leave the previous active audio intact.
