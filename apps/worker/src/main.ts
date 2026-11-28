@@ -52,38 +52,62 @@ export async function reEnqueueQueuedJobs(params: {
   let reEnqueuedReplacements = 0;
 
   const queuedTracks = await params.pipelineRepo.listQueuedDownloadTracks();
-  for (const track of queuedTracks) {
-    try {
-      const existing = await params.downloadQueue.getJob(track.id);
-      if (existing) continue;
-
-      if (typeof params.pipelineRepo.findDownloadJob === 'function') {
-        const latest = await params.pipelineRepo.findDownloadJob(track.downloadJobId);
-        const latestTrack = latest?.tracks.find((t) => t.id === track.id);
-        if (
-          !latest ||
-          !latestTrack ||
-          latest.job.status === 'cancelled' ||
-          latest.job.status === 'ready' ||
-          latest.job.status === 'failed' ||
-          latestTrack.status !== 'queued'
-        ) {
-          continue;
-        }
-      }
-
-      await params.downloadQueue.add('process-track', { trackJobId: track.id }, { jobId: track.id });
-      reEnqueuedTracks++;
-    } catch (err) {
-      params.logger?.warn?.(
-        { trackJobId: track.id, err },
-        'Failed to re-enqueue queued download track during recovery',
-      );
-    }
-  }
-
   const queuedReplacements = await params.pipelineRepo.listQueuedReplacementJobs();
-  for (const rep of queuedReplacements) {
+  const pending = [
+    ...queuedTracks.map((track) => ({
+      kind: 'track' as const,
+      createdAt: track.createdAt,
+      id: track.id,
+      track,
+    })),
+    ...queuedReplacements.map((rep) => ({
+      kind: 'replacement' as const,
+      createdAt: rep.createdAt,
+      id: rep.id,
+      rep,
+    })),
+  ].sort(
+    (a, b) =>
+      new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime() ||
+      a.id.localeCompare(b.id),
+  );
+
+  // Rebuild one shared FIFO in original creation order across normal downloads
+  // and both replacement types; never enqueue each category in separate batches.
+  for (const item of pending) {
+    if (item.kind === 'track') {
+      const track = item.track;
+      try {
+        const existing = await params.downloadQueue.getJob(track.id);
+        if (existing) continue;
+
+        if (typeof params.pipelineRepo.findDownloadJob === 'function') {
+          const latest = await params.pipelineRepo.findDownloadJob(track.downloadJobId);
+          const latestTrack = latest?.tracks.find((t) => t.id === track.id);
+          if (
+            !latest ||
+            !latestTrack ||
+            latest.job.status === 'cancelled' ||
+            latest.job.status === 'ready' ||
+            latest.job.status === 'failed' ||
+            latestTrack.status !== 'queued'
+          ) {
+            continue;
+          }
+        }
+
+        await params.downloadQueue.add('process-track', { trackJobId: track.id }, { jobId: track.id });
+        reEnqueuedTracks++;
+      } catch (err) {
+        params.logger?.warn?.(
+          { trackJobId: track.id, err },
+          'Failed to re-enqueue queued download track during recovery',
+        );
+      }
+      continue;
+    }
+
+    const rep = item.rep;
     try {
       const existing = await params.downloadQueue.getJob(rep.id);
       if (existing) continue;
@@ -97,11 +121,7 @@ export async function reEnqueueQueuedJobs(params: {
 
       const jobName =
         rep.type === 'replace_instrumental' ? 'replace-instrumental' : 'replace-audio';
-      await params.downloadQueue.add(
-        jobName,
-        { replacementJobId: rep.id },
-        { jobId: rep.id },
-      );
+      await params.downloadQueue.add(jobName, { replacementJobId: rep.id }, { jobId: rep.id });
       reEnqueuedReplacements++;
     } catch (err) {
       params.logger?.warn?.(
