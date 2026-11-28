@@ -57,7 +57,7 @@ class DemucsTwoStemPipelineTests(unittest.TestCase):
         self.assertEqual(capabilities["device_name"], "Test CUDA GPU")
         self.assertTrue(fake_torch.cuda.synchronized)
 
-    def test_cli_matches_yimly_two_stem_settings(self) -> None:
+    def test_cli_uses_approved_two_stem_settings(self) -> None:
         cli = _build_demucs_cli(
             "/input/SZA - Saturn.mp3",
             "/tmp/demucs-output",
