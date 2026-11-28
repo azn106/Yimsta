@@ -15,11 +15,14 @@ export class LibraryWatcher {
   private readonly watchers = new Map<number, fs.FSWatcher>();
   private pollTimer: NodeJS.Timeout | null = null;
   private readonly pendingDirs = new Set<number>();
+  private readonly scanningLibraries = new Set<number>();
+  private lastFullReconcileAt = 0;
 
   constructor(
     private readonly catalog: CatalogService,
     private readonly logger: YimstaLogger,
-    private readonly pollIntervalMs = 60_000,
+    private readonly pollIntervalMs = 3_000,
+    private readonly reconciliationIntervalMs = 60_000,
   ) {}
 
   start(libraryListProvider: () => Promise<Array<{ id: number; path: string }>>): void {
@@ -40,6 +43,7 @@ export class LibraryWatcher {
               }
             });
             this.watchers.set(lib.id, watcher);
+            this.pendingDirs.add(lib.id);
           } catch (err) {
             this.logger.warn({ libraryId: lib.id, err }, 'Failed recursive fs.watch; relying on periodic poll');
           }
@@ -52,9 +56,24 @@ export class LibraryWatcher {
       try {
         await syncWatchers();
         const libs = await libraryListProvider();
+        const now = Date.now();
+        const fullReconcileDue = now - this.lastFullReconcileAt >= this.reconciliationIntervalMs;
+        if (fullReconcileDue) this.lastFullReconcileAt = now;
+
         for (const lib of libs) {
-          if (this.pendingDirs.delete(lib.id) || true) {
+          const pending = this.pendingDirs.has(lib.id);
+          if (!pending && !fullReconcileDue) continue;
+          if (this.scanningLibraries.has(lib.id)) {
+            this.pendingDirs.add(lib.id);
+            continue;
+          }
+
+          this.pendingDirs.delete(lib.id);
+          this.scanningLibraries.add(lib.id);
+          try {
             await this.catalog.scanLibrary(lib.id);
+          } finally {
+            this.scanningLibraries.delete(lib.id);
           }
         }
       } catch (err) {
