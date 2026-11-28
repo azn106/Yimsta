@@ -258,6 +258,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     const jobState = await h.pipelineRepo.findDownloadJob(created.job.id);
     expect(jobState?.tracks[0].status).toBe('ready');
     expect(jobState?.tracks[0].error).toBeNull();
+    expect(jobState?.tracks[0].youtubeUrl).toBe('https://www.youtube.com/watch?v=good1234567');
 
     const songs = await h.catalogRepo.listSongs();
     expect(songs).toHaveLength(1);
