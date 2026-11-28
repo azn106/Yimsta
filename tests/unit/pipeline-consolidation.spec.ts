@@ -647,6 +647,7 @@ process.exit(0);
       youtubeUrl: 'https://www.youtube.com/watch?v=repFail1234',
       refetchLyrics: false,
     });
+    expect(failRepJob.reSeparateInstrumental).toBe(true);
     // Per-song conflict while active
     await expect(
       pipelineService.scheduleReplacement(song.id, {
@@ -675,6 +676,7 @@ process.exit(0);
       youtubeUrl: 'https://www.youtube.com/watch?v=repOk123456',
       refetchLyrics: false,
     });
+    expect(okRepJob.reSeparateInstrumental).toBe(true);
     await processor.processReplaceAudioJob(okRepJob.id);
     const okRepAfter = await pipelineRepo.findReplacementJob(okRepJob.id);
     expect(okRepAfter?.status).toBe('completed');
