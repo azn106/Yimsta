@@ -153,7 +153,16 @@ Automated tests have been added/updated for:
 - room/user-scoped pipeline progress events;
 - replacement always re-separating.
 
-CI must pass on the final branch head before the changes are considered accepted. A green CI run proves the automated suite and deployment checks, not the live third-party provider or local GPU workflow.
+CI passed on the final audited branch head e8a0b032a875ce217f25e18a21dcf0d5b7469a13:
+- 33 test files and 194 tests passed.
+- Workspace build and type-check passed.
+- Python audio-engine tests passed, including real FFmpeg MP3 transcode/verification and Demucs configuration/CUDA fail-closed checks.
+- API/Worker images and CUDA audio-engine image built; the audio-engine container smoke test passed.
+- PostgreSQL, Redis, API and Caddy deployment smoke test passed; API health and OpenAPI docs responded, and the backend root returned 404.
+
+A green CI run proves the automated suite and deployment checks, not the live third-party provider or local GPU workflow.
+
+Known non-core artwork parity difference: original Yimly supports MusicBrainz candidate disambiguation/manual artist selection and cancellable bulk artist-image refresh. Yimsta currently performs exact-name MusicBrainz matching and exposes per-artist admin refresh; it does not yet expose the same interactive candidate-selection or bulk-refresh workflow. This does not block the audio download/separation/lyrics/replacement pipeline, but should be restored if the new frontend needs that artwork-management workflow.
 
 Still required on the user's local deployment after merge:
 1. Resolve a track using the live provider path.
