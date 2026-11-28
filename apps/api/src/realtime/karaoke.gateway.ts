@@ -636,8 +636,29 @@ export class KaraokeGateway implements OnGatewayInit, OnGatewayConnection, OnGat
     status: string;
     progress?: number;
     songId?: number;
+    userId?: number | null;
+    sessionId?: string | null;
   }): void {
     if (!this.server) return;
-    this.server.emit('pipeline:job-updated', payload);
+
+    // Pipeline progress is private to the owning user or the associated room.
+    // Never publish download job identifiers globally to every connected client.
+    const event = {
+      jobId: payload.jobId,
+      status: payload.status,
+      ...(payload.progress !== undefined ? { progress: payload.progress } : {}),
+      ...(payload.songId !== undefined ? { songId: payload.songId } : {}),
+    };
+
+    if (payload.sessionId) {
+      this.server.to(this.roomChannel(payload.sessionId)).emit('pipeline:job-updated', event);
+      return;
+    }
+
+    if (typeof payload.userId !== 'number') return;
+    for (const [socketId, identity] of this.socketIdentity.entries()) {
+      if (identity.kind !== 'user' || identity.userId !== payload.userId) continue;
+      this.connectedSockets.get(socketId)?.emit('pipeline:job-updated', event);
+    }
   }
 }
