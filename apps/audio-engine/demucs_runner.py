@@ -40,8 +40,6 @@ def _build_demucs_cli(
         "--device", "cuda",
         "--shifts", "1",
         "--overlap", "0.250",
-        "--clip-mode", "none",
-        "--float32",
         "--two-stems=vocals",
         str(input_audio_path),
     ]
