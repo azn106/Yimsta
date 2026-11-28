@@ -40,6 +40,7 @@ services:
       FFMPEG_BIN: ffmpeg
       DEMUCS_MODEL: ${DEMUCS_MODEL:-htdemucs}
       DATA_DIR: /data
+      FANART_TV_API_KEY: ${FANART_TV_API_KEY:-}
       TORCH_HOME: /data/cache/torch
       HF_HOME: /data/cache/huggingface
     volumes:
