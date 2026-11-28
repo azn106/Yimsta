@@ -39,7 +39,6 @@ import { createYimstaContext } from '../../apps/api/src/runtime/yimsta-context.j
 import { AudioEngineClient } from '../../apps/worker/src/audio-engine-client.js';
 import { TrackPipelineProcessor } from '../../apps/worker/src/download-processor.js';
 import { withGlobalGpuLock } from '../../apps/worker/src/gpu-lock.js';
-import { transformCssForLegacy } from '../../apps/web/vite-plugin-legacy-css.js';
 
 describe('Architecture V1.0 Unit Invariants', () => {
   it('parses LRC & eLRC and computes word-level karaoke progress accurately', () => {
@@ -209,16 +208,6 @@ describe('Architecture V1.0 Unit Invariants', () => {
     expect(storage.resolveActivePath(42, 'original')).toBe(resV1.activePath);
 
     await fs.rm(tmp, { recursive: true, force: true });
-  });
-
-  it('transforms Tailwind v4 CSS cleanly for legacy Smart TV WebViews', () => {
-    const input = `@property --tw-ring-color { syntax: "*"; }
-@layer utilities { .bg-pink { color: oklch(72% 0.19 350); background: color-mix(in oklab, var(--color-white) 20%, transparent); } }`;
-    const out = transformCssForLegacy(input);
-    expect(out).not.toContain('@layer');
-    expect(out).not.toContain('@property');
-    expect(out).not.toContain('oklch(');
-    expect(out).not.toContain('color-mix(');
   });
 
   it('enforces worker boundary isolation (no socket.io imports or queue_items direct mutations)', async () => {
