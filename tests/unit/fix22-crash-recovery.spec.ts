@@ -754,4 +754,21 @@ describe('Fix 2.2: Complete Replacement Crash-Recovery Integrity', () => {
     expect(queries.some((q) => q.sql.includes('UPDATE media_activation_journals SET pg_committed = TRUE'))).toBe(true);
     expect(queries.some((q) => q.sql.includes('rollback_error = CASE WHEN'))).toBe(true);
   });
+
+  it('14. Fails closed when unresolved-journal inspection fails and preserves recovery backups', async () => {
+    const h = await createCrashHarness(path.join(tmpRoot, 'case-14-journal-read-failure'));
+    const backupDir = path.join(h.downloadsDir, 'tmp_bak_preserve_on_journal_error');
+    await fs.mkdir(backupDir, { recursive: true });
+    await fs.writeFile(path.join(backupDir, 'original.mp3'), Buffer.from('recovery-backup'));
+
+    vi.spyOn(h.mediaStorage, 'hasUnresolvedJournals').mockRejectedValue(
+      new Error('journal database unavailable'),
+    );
+
+    await expect(h.processor.reconcileInterruptedJobsOnStartup()).rejects.toThrow(
+      'journal database unavailable',
+    );
+    expect(fsSync.existsSync(path.join(backupDir, 'original.mp3'))).toBe(true);
+  });
+
 });

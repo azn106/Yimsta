@@ -548,34 +548,80 @@ export class TrackPipelineProcessor {
     }
 
     const runGpu = this.deps.withGpuLock ?? ((fn) => fn());
-    const sep = await runGpu(() =>
-      this.deps.audioEngine.separateInstrumental({
-        inputPath: params.inputPath,
-        outputInstrumentalPath: params.outputInstrumentalPath,
-        title: params.title,
-        artist: params.artist,
-        album: params.album,
-        albumArtist: params.albumArtist,
-        track: params.track,
-        disc: params.disc,
-        date: params.date,
-        genre: params.genre,
-        isrc: params.isrc,
-        artworkPath: params.artworkPath,
-        bitrate: params.bitrate,
-      }),
-    );
+    const retryDelaysMs = [1200, 2400];
+    let lastError: Error | null = null;
 
-    if (params.signal?.aborted) {
-      throw new JobCancelledError('separation');
+    for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+      if (params.signal?.aborted) throw new JobCancelledError('separation');
+      try {
+        await fs.rm(params.outputInstrumentalPath, { force: true });
+        const sep = await runGpu(() =>
+          this.deps.audioEngine.separateInstrumental({
+            inputPath: params.inputPath,
+            outputInstrumentalPath: params.outputInstrumentalPath,
+            title: params.title,
+            artist: params.artist,
+            album: params.album,
+            albumArtist: params.albumArtist,
+            track: params.track,
+            disc: params.disc,
+            date: params.date,
+            genre: params.genre,
+            isrc: params.isrc,
+            artworkPath: params.artworkPath,
+            bitrate: params.bitrate,
+            signal: params.signal,
+          }),
+        );
+
+        if (params.signal?.aborted) throw new JobCancelledError('separation');
+        if (!sep.ok || !sep.instrumental_mp3_path) {
+          const error = new Error(sep.error || sep.code || 'Audio engine rejected instrumental separation');
+          if (
+            sep.code === 'CUDA_UNAVAILABLE' ||
+            sep.code === 'INVALID_RESPONSE' ||
+            sep.code === 'CANCELLED' ||
+            (sep.code ?? '').startsWith('HTTP_4')
+          ) {
+            throw error;
+          }
+          throw error;
+        }
+
+        await verifyValidMp3File(sep.instrumental_mp3_path);
+        return sep.instrumental_mp3_path;
+      } catch (err) {
+        if (params.signal?.aborted || err instanceof JobCancelledError) {
+          throw new JobCancelledError('separation');
+        }
+        lastError = err instanceof Error ? err : new Error(String(err));
+        if (lastError.name === 'TimeoutError' || lastError.name === 'AbortError') {
+          throw lastError;
+        }
+        const message = lastError.message.toLowerCase();
+        if (message.includes('cuda') && (message.includes('unavailable') || message.includes('required'))) {
+          throw lastError;
+        }
+        if (attempt >= retryDelaysMs.length) break;
+
+        await new Promise<void>((resolve, reject) => {
+          let timer: ReturnType<typeof setTimeout>;
+          const onAbort = () => {
+            clearTimeout(timer);
+            params.signal?.removeEventListener('abort', onAbort);
+            reject(new JobCancelledError('separation'));
+          };
+          timer = setTimeout(() => {
+            params.signal?.removeEventListener('abort', onAbort);
+            resolve();
+          }, retryDelaysMs[attempt]);
+          params.signal?.addEventListener('abort', onAbort, { once: true });
+          if (params.signal?.aborted) onAbort();
+        });
+      }
     }
 
-    if (!sep.ok || !sep.instrumental_mp3_path) {
-      throw new Error(sep.error || sep.code || 'Audio engine rejected instrumental separation');
-    }
-
-    await verifyValidMp3File(sep.instrumental_mp3_path);
-    return sep.instrumental_mp3_path;
+    throw lastError ?? new Error('Audio separation failed after bounded retries');
   }
 
   private async fetchDualLyrics(params: {
@@ -768,9 +814,9 @@ export class TrackPipelineProcessor {
       reconciledReplacements++;
     }
 
-    const hasUnresolvedRecovery = await this.deps.mediaStorage
-      .hasUnresolvedJournals()
-      .catch(() => false);
+    // Fail closed: if journal state cannot be read, do not delete backups that
+    // may still be required to complete or roll back a replacement.
+    const hasUnresolvedRecovery = await this.deps.mediaStorage.hasUnresolvedJournals();
 
     try {
       const entries = await fs.readdir(this.deps.downloadsDir, { withFileTypes: true });

@@ -54,9 +54,35 @@ export async function reEnqueueQueuedJobs(params: {
   const queuedTracks = await params.pipelineRepo.listQueuedDownloadTracks();
   for (const track of queuedTracks) {
     try {
-      const existing = await params.downloadQueue.getJob(track.id);
-      if (existing) continue;
+      if (typeof params.pipelineRepo.findDownloadJob === 'function') {
+        const latest = await params.pipelineRepo.findDownloadJob(track.downloadJobId);
+        const latestTrack = latest?.tracks.find((t) => t.id === track.id);
+        if (
+          !latest ||
+          !latestTrack ||
+          latest.job.status === 'cancelled' ||
+          latest.job.status === 'ready' ||
+          latest.job.status === 'failed' ||
+          latestTrack.status !== 'queued'
+        ) {
+          continue;
+        }
+      }
 
+      const existing = await params.downloadQueue.getJob(track.id);
+      if (existing) {
+        let state: string;
+        try {
+          state = await existing.getState();
+        } catch (err) {
+          params.logger?.warn?.({ trackJobId: track.id, err }, 'Unable to inspect existing BullMQ track job; leaving it untouched');
+          continue;
+        }
+        if (state !== 'completed' && state !== 'failed') continue;
+        await existing.remove();
+      }
+
+      // Queue lookups/removal are asynchronous: cancellation may happen after the first DB check.
       if (typeof params.pipelineRepo.findDownloadJob === 'function') {
         const latest = await params.pipelineRepo.findDownloadJob(track.downloadJobId);
         const latestTrack = latest?.tracks.find((t) => t.id === track.id);
@@ -85,9 +111,27 @@ export async function reEnqueueQueuedJobs(params: {
   const queuedReplacements = await params.pipelineRepo.listQueuedReplacementJobs();
   for (const rep of queuedReplacements) {
     try {
-      const existing = await params.downloadQueue.getJob(rep.id);
-      if (existing) continue;
+      if (typeof params.pipelineRepo.findReplacementJob === 'function') {
+        const latestRep = await params.pipelineRepo.findReplacementJob(rep.id);
+        if (!latestRep || latestRep.status !== 'queued') {
+          continue;
+        }
+      }
 
+      const existing = await params.downloadQueue.getJob(rep.id);
+      if (existing) {
+        let state: string;
+        try {
+          state = await existing.getState();
+        } catch (err) {
+          params.logger?.warn?.({ replacementJobId: rep.id, err }, 'Unable to inspect existing BullMQ replacement job; leaving it untouched');
+          continue;
+        }
+        if (state !== 'completed' && state !== 'failed') continue;
+        await existing.remove();
+      }
+
+      // Revalidate after asynchronous queue operations so terminal DB state wins over recovery.
       if (typeof params.pipelineRepo.findReplacementJob === 'function') {
         const latestRep = await params.pipelineRepo.findReplacementJob(rep.id);
         if (!latestRep || latestRep.status !== 'queued') {
@@ -204,19 +248,6 @@ async function bootstrap(): Promise<void> {
     { connection: redis, concurrency: 1 },
   );
 
-  const separationWorker = new Worker(
-    'yimsta-separation',
-    async (job) => {
-      await withGlobalGpuLock(redis, config.audioEngineTimeoutMs, async () => {
-        const sep = await audioEngine.separateInstrumental(job.data);
-        if (!sep.ok) {
-          throw new Error(sep.error || sep.code || 'Audio separation failed');
-        }
-      });
-    },
-    { connection: redis, concurrency: 1 },
-  );
-
   const scanWorker = new Worker(
     'yimsta-library-scan',
     async (job) => {
@@ -238,7 +269,6 @@ async function bootstrap(): Promise<void> {
     clearInterval(recoveryInterval);
     watcher.stop();
     await downloadWorker.close();
-    await separationWorker.close();
     await scanWorker.close();
     await downloadQueue.close();
     await redis.quit();

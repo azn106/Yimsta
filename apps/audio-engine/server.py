@@ -1,9 +1,9 @@
 import json
 import os
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Optional
 
-from demucs_runner import CudaUnavailableError, RUNNER_SINGLETON
+from demucs_runner import CudaUnavailableError, RUNNER_SINGLETON, SeparationCancelledError
 from transcoder import TranscodeError, transcode_to_320k_mp3
 
 
@@ -64,6 +64,7 @@ def handle_separate(body: dict[str, Any], runner: Any = RUNNER_SINGLETON) -> tup
             isrc=body.get("isrc"),
             artwork_path=body.get("artwork_path"),
             bitrate=body.get("bitrate", "320k"),
+            request_id=body.get("request_id"),
         )
         return 200, {
             "ok": True,
@@ -75,8 +76,15 @@ def handle_separate(body: dict[str, Any], runner: Any = RUNNER_SINGLETON) -> tup
         }
     except CudaUnavailableError as exc:
         return 503, {"ok": False, "code": "CUDA_UNAVAILABLE", "error": str(exc)}
+    except SeparationCancelledError as exc:
+        return 409, {"ok": False, "code": "CANCELLED", "error": str(exc)}
     except Exception as exc:
         return 500, {"ok": False, "error": str(exc)}
+
+
+def handle_cancel(request_id: str, runner: Any = RUNNER_SINGLETON) -> tuple[int, dict[str, Any]]:
+    cancelled = runner.cancel(request_id)
+    return 200, {"ok": True, "cancel_requested": cancelled, "request_id": request_id}
 
 
 class FallbackHttpHandler(BaseHTTPRequestHandler):
@@ -109,6 +117,9 @@ class FallbackHttpHandler(BaseHTTPRequestHandler):
             code, payload = handle_transcode(body)
         elif path == "/separate":
             code, payload = handle_separate(body)
+        elif path.startswith("/separate/") and path.endswith("/cancel"):
+            request_id = path.removeprefix("/separate/").removesuffix("/cancel").strip("/")
+            code, payload = handle_cancel(request_id)
         else:
             code, payload = 404, {"error": "Not found"}
         self._send(code, payload)
@@ -152,6 +163,7 @@ def create_app():
             isrc: Optional[str] = None
             artwork_path: Optional[str] = None
             bitrate: str = "320k"
+            request_id: Optional[str] = None
 
         @app.get("/health")
         def health():
@@ -166,6 +178,11 @@ def create_app():
         @app.post("/separate")
         def separate(req: SeparateReq):
             code, payload = handle_separate(req.model_dump())
+            return JSONResponse(status_code=code, content=payload)
+
+        @app.post("/separate/{request_id}/cancel")
+        def cancel_separation(request_id: str):
+            code, payload = handle_cancel(request_id)
             return JSONResponse(status_code=code, content=payload)
 
         return app
@@ -184,7 +201,7 @@ def main() -> None:
 
         uvicorn.run(app, host=host, port=port)
     else:
-        server = HTTPServer((host, port), FallbackHttpHandler)
+        server = ThreadingHTTPServer((host, port), FallbackHttpHandler)
         print(f"Yimsta audio engine stdlib fallback listening on {host}:{port}")
         server.serve_forever()
 

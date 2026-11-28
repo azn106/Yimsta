@@ -941,6 +941,119 @@ fs.copyFileSync(${JSON.stringify(realSamplePath)}, target);
   });
 });
 
+
+describe('Fix 1 acquisition/download recovery regressions', () => {
+  it('cancels an in-flight audio-engine request through its independent cancellation endpoint', async () => {
+    const controller = new AbortController();
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const client = new AudioEngineClient('http://audio-engine', 60_000, async (input, init) => {
+      const url = String(input);
+      calls.push({ url, init });
+      if (url.endsWith('/cancel')) {
+        return new Response(JSON.stringify({ ok: true, cancel_requested: true }), { status: 200 });
+      }
+      return await new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+      });
+    });
+
+    const pending = client.separateInstrumental({
+      inputPath: '/media/original.mp3',
+      outputInstrumentalPath: '/media/instrumental.mp3',
+      signal: controller.signal,
+    });
+    await Promise.resolve();
+    controller.abort();
+
+    await expect(pending).rejects.toThrow();
+    await vi.waitFor(() => {
+      expect(calls.some((call) => call.url.endsWith('/cancel'))).toBe(true);
+    });
+    const request = calls.find((call) => call.url.endsWith('/separate'));
+    expect(JSON.parse(String(request?.init?.body)).request_id).toBeTruthy();
+  });
+
+  it('removes terminal BullMQ replacement jobs before re-enqueueing them', async () => {
+    const terminal = {
+      getState: vi.fn().mockResolvedValue('failed'),
+      remove: vi.fn().mockResolvedValue(undefined),
+    };
+    const added: Array<{ name: string; data: Record<string, unknown> }> = [];
+    const result = await reEnqueueQueuedJobs({
+      pipelineRepo: {
+        listQueuedDownloadTracks: async () => [],
+        listQueuedReplacementJobs: async () => [
+          { id: 'replacement-failed', type: 'replace_audio' },
+        ],
+      } as any,
+      downloadQueue: {
+        getJob: async () => terminal as any,
+        add: async (name: string, data: Record<string, unknown>) => {
+          added.push({ name, data });
+          return {} as any;
+        },
+      } as any,
+    });
+
+    expect(terminal.remove).toHaveBeenCalledOnce();
+    expect(added).toEqual([
+      { name: 'replace-audio', data: { replacementJobId: 'replacement-failed' } },
+    ]);
+    expect(result.reEnqueuedReplacements).toBe(1);
+  });
+
+  it('keeps instrumental separation on the single download-worker path', async () => {
+    const mainPath = path.resolve(path.dirname(fileURLToPathSafe()), '../../apps/worker/src/main.ts');
+    const mainSource = await fs.readFile(mainPath, 'utf8');
+    expect(mainSource).not.toContain("new Worker(\n    'yimsta-separation'");
+    expect(mainSource).toContain("new Worker(\n    'yimsta-download'");
+  });
+
+  it('removes terminal BullMQ jobs before re-enqueueing still-queued database work', async () => {
+    const terminalCompleted = {
+      getState: vi.fn().mockResolvedValue('completed'),
+      remove: vi.fn().mockResolvedValue(undefined),
+    };
+    const terminalFailed = {
+      getState: vi.fn().mockResolvedValue('failed'),
+      remove: vi.fn().mockResolvedValue(undefined),
+    };
+    const active = {
+      getState: vi.fn().mockResolvedValue('active'),
+      remove: vi.fn(),
+    };
+    const jobs = new Map([
+      ['track-completed', terminalCompleted],
+      ['track-failed', terminalFailed],
+      ['track-active', active],
+    ]);
+    const added: Array<{ name: string; data: Record<string, unknown> }> = [];
+    const result = await reEnqueueQueuedJobs({
+      pipelineRepo: {
+        listQueuedDownloadTracks: async () => [
+          { id: 'track-completed', downloadJobId: 'download-1' },
+          { id: 'track-failed', downloadJobId: 'download-1' },
+          { id: 'track-active', downloadJobId: 'download-1' },
+        ],
+        listQueuedReplacementJobs: async () => [],
+      } as any,
+      downloadQueue: {
+        getJob: async (id: string) => jobs.get(id) as any,
+        add: async (name: string, data: Record<string, unknown>) => {
+          added.push({ name, data });
+          return {} as any;
+        },
+      } as any,
+    });
+
+    expect(terminalCompleted.remove).toHaveBeenCalledOnce();
+    expect(terminalFailed.remove).toHaveBeenCalledOnce();
+    expect(active.remove).not.toHaveBeenCalled();
+    expect(added.map((job) => job.data.trackJobId)).toEqual(['track-completed', 'track-failed']);
+    expect(result.reEnqueuedTracks).toBe(2);
+  });
+});
+
 function fileURLToPathSafe(): string {
   return fileURLToPath(import.meta.url);
 }
