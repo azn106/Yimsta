@@ -20,6 +20,9 @@
 - Media files are downloaded/separated into staging directories, verified with SHA-256 digests (`activeAssetVersion`), and swapped via atomic versioned pointer updates before legacy cleanup.
 - Startup reconciliation audits staged vs active pointers idempotently.
 
-## ADR-005: Legacy Compatibility Without Legacy Baggage
-- Preserves `@vitejs/plugin-legacy` + `fixSafari12LegacyDetector` + CSS flattening for Smart TVs and iOS 12 WebKit.
-- Retires `downloader_concurrency` completely from API contracts, persistence, and UI in favor of server-managed BullMQ worker concurrency.
+## ADR-005: Backend / Frontend Deployment Boundary
+- This repository owns backend services only: NestJS HTTP API, Socket.IO, worker, Python audio engine, domain packages, PostgreSQL, Redis and media storage.
+- User-facing clients are separate applications and communicate only through documented HTTP APIs and Socket.IO. No client accesses PostgreSQL, Redis, BullMQ or filesystem paths directly.
+- The backend must not serve static SPA assets, run Vite middleware, or require a frontend container for health or deployment.
+- Frontend browser and Smart TV compatibility is owned by the separately developed client; the legacy UI is not carried forward as a runtime dependency.
+- Retires `downloader_concurrency` completely from API contracts and persistence in favour of server-managed BullMQ worker concurrency.
