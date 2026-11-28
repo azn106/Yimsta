@@ -106,7 +106,8 @@ if errorlevel 1 (
     goto FAILED
 )
 
-docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% up -d
+echo [INFO] Removing obsolete Compose containers. Persistent volumes and media are preserved.
+docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% up -d --remove-orphans
 if errorlevel 1 (
     echo [ERROR] Yimsta deployment failed. Recent logs:
     docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% logs --tail=100
