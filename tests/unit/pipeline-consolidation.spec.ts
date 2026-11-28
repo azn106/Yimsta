@@ -774,6 +774,28 @@ process.exit(0);
       ),
     ).toBe(true);
 
+    // Recovery must rebuild one FIFO across tracks and both replacement types.
+    const fifoOrder: string[] = [];
+    await reEnqueueQueuedJobs({
+      pipelineRepo: {
+        listQueuedDownloadTracks: async () => [
+          { id: 'track-late', downloadJobId: 'dl-late', createdAt: new Date('2026-01-01T00:03:00Z') },
+          { id: 'track-early', downloadJobId: 'dl-early', createdAt: new Date('2026-01-01T00:01:00Z') },
+        ],
+        listQueuedReplacementJobs: async () => [
+          { id: 'rep-middle', type: 'replace_audio', createdAt: new Date('2026-01-01T00:02:00Z') },
+        ],
+      } as any,
+      downloadQueue: {
+        getJob: async () => undefined,
+        add: async (name: string, data: any) => {
+          fifoOrder.push(data.trackJobId ?? data.replacementJobId);
+          return {} as any;
+        },
+      },
+    });
+    expect(fifoOrder).toEqual(['track-early', 'rep-middle', 'track-late']);
+
     // Worker architecture boundary: zero socket.io or queue_items coupling
     const workerSrcDir = path.resolve(path.dirname(fileURLToPathSafe()), '../../apps/worker/src');
     for (const file of await fs.readdir(workerSrcDir)) {
