@@ -54,7 +54,7 @@ Controllers are the source of truth for route names and DTO validation:
 5. Preserve role authorization: host, stage, display and guest capabilities must follow backend authorization responses.
 6. Preserve background music/Jukebox as a mode using the shared catalogue, database, session and backend services.
 7. Preserve all library, lyrics, replacement and processing workflows; do not silently omit a legacy capability just because the new UI is redesigned.
-8. New frontend may be deployed on a different host/origin. Configure the backend `APP_ORIGIN` allowlist and cookie/security policy deliberately.
+8. New frontend is deployed independently and calls the backend using configured HTTP and Socket.IO base URLs. Configure the backend `APP_ORIGIN` allowlist for the exact frontend origin. The current auth cookie is `SameSite=Lax`; host the frontend and API on the same site (for example, sibling subdomains) unless a separately reviewed cross-site cookie and CSRF design is implemented.
 
 ## Known gaps to verify during frontend implementation
 
