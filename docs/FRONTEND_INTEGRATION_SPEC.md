@@ -186,16 +186,16 @@ All song assets are directly inside the artist folder; do not create per-song fo
 
 ## Processing lifecycle
 
-1. Resolve track metadata from Spotify/iTunes catalogue search (up to 50 results; no YouTube results are shown in text search).
+1. Resolve track metadata from iTunes catalogue search (up to 50 results; no YouTube results are shown in text search).
 2. Create a download job or room queue placeholder.
 3. One BullMQ download queue serializes normal tracks, original-audio replacements and instrumental replacements with worker concurrency 1.
 4. Worker matches a high-confidence YouTube Music/YouTube candidate using title, primary artist, channel/label and duration.
 5. yt-dlp verifies the actual source metadata before acquiring audio; the resolved URL is persisted on the track job.
 6. FFmpeg normalizes/transcodes and tags the original. Lyrics and artwork are retrieved.
 7. If automatic separation is enabled, Demucs runs through the Python Audio Engine; the instrumental is tagged and validated.
-8. The original is installed in the artist folder before Demucs. The LibraryWatcher may independently index it while processing continues. The worker validates the instrumental before its explicit catalogue/media activation and before marking the room request ready.
-9. The instrumental is installed after validation; song artwork and LRC/eLRC sidecars are written. A failed Demucs job may leave an original-only catalogue entry through the watcher, but the job and room queue item remain failed. The frontend must use job/queue status, not catalogue presence alone, to decide readiness.
-10. PostgreSQL catalogue records and immutable media versions/active pointers are committed; outbox events update room placeholders and clients.
+8. The validated original is installed in the artist folder before Demucs so the acquired recording is preserved if separation fails. Cancellation removes an original installed by that cancelled attempt.
+9. The instrumental is installed only after validation. The worker registers the song in PostgreSQL only after the required audio variants are valid, then persists artwork, LRC/eLRC sidecars, immutable media versions and active pointers.
+10. The worker commits the ready state/outbox event only after catalogue and media activation succeed. A failed Demucs job leaves no partial catalogue song or instrumental; the room placeholder remains failed. The frontend must use job/queue status, not file presence alone, to decide readiness.
 
 Original-audio replacement always regenerates the instrumental. Replacement activation is versioned and rollback-aware; a failed replacement must leave the previous active audio intact.
 
