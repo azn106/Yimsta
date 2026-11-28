@@ -59,3 +59,21 @@ Controllers are the source of truth for route names and DTO validation:
 ## Known gaps to verify during frontend implementation
 
 This inventory is a route/screen capability map, not proof that every legacy interaction is complete or that every API contract is already sufficient. Verify each flow against the OpenAPI document and live backend integration tests. Add or change backend contracts when required rather than implementing business rules in the frontend.
+
+## Product UX and playback invariants for the new frontend
+
+- Build a fresh frontend; this inventory preserves behaviours and capabilities, not the old visual layout or component implementation.
+- Desktop Home remains deliberately minimal: a clear **Start Session** action. The collapsible left navigation is Home, Library and Settings. Do not add dashboard widgets, recently played lists or recommendations without a later product decision.
+- Desktop Host owns setup, library management and session control. TV Stage owns the single primary audio playback clock and lyrics presentation. Mobile Guest joins by QR/room code and requests songs.
+- No microphone capture, microphone scoring or voice analysis. Microphones are handled independently by the connected speaker; Yimsta provides the music output.
+- Full-screen karaoke lyrics must support LRC line timing and eLRC word timing, continuous highlighting and stable geometry: highlighted/unhighlighted text must not change font size, line-height or spacing.
+- Jukebox/background music remains a mode within the current karaoke platform. It shares the same catalogue, database, media store and backend services.
+
+## Legacy visual assets (reference only)
+
+The removed frontend included these font assets. They may be recovered from the pre-conversion Git history if the new frontend needs them; do not reintroduce them into this backend repository:
+
+- LTKaraoke: Bold, Light, Medium, Regular, SemiBold.
+- CormorantGaramond, Dongle (Bold/Light/Regular), Huggable, InstrumentSerif, Lobster, Manrope, PlusJakartaSans, Sora, Super Sale and Urbanist.
+
+The former karaoke palette included rose-pink accents `#F472B6` and `#FF4FA3`; treat this as a design reference rather than a backend concern.
