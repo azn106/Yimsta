@@ -204,19 +204,6 @@ async function bootstrap(): Promise<void> {
     { connection: redis, concurrency: 1 },
   );
 
-  const separationWorker = new Worker(
-    'yimsta-separation',
-    async (job) => {
-      await withGlobalGpuLock(redis, config.audioEngineTimeoutMs, async () => {
-        const sep = await audioEngine.separateInstrumental(job.data);
-        if (!sep.ok) {
-          throw new Error(sep.error || sep.code || 'Audio separation failed');
-        }
-      });
-    },
-    { connection: redis, concurrency: 1 },
-  );
-
   const scanWorker = new Worker(
     'yimsta-library-scan',
     async (job) => {
@@ -238,7 +225,6 @@ async function bootstrap(): Promise<void> {
     clearInterval(recoveryInterval);
     watcher.stop();
     await downloadWorker.close();
-    await separationWorker.close();
     await scanWorker.close();
     await downloadQueue.close();
     await redis.quit();
