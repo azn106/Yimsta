@@ -217,6 +217,15 @@ async function bootstrap(): Promise<void> {
     withGpuLock: (fn) => withGlobalGpuLock(redis, config.audioEngineTimeoutMs, fn),
   });
 
+  const cancellationSubscriber = redis.duplicate();
+  cancellationSubscriber.on('message', (channel, message) => {
+    if (channel !== 'yimsta:pipeline:cancel') return;
+    const entityId = message.trim();
+    if (!entityId) return;
+    trackProcessor.abortJobsByEntityId(entityId);
+  });
+  await cancellationSubscriber.subscribe('yimsta:pipeline:cancel');
+
   const startupJobRecon = await trackProcessor.reconcileInterruptedJobsOnStartup();
   logger.info({ startupJobRecon }, 'Interrupted download/replacement job reconciliation complete');
 
@@ -271,6 +280,8 @@ async function bootstrap(): Promise<void> {
     await downloadWorker.close();
     await scanWorker.close();
     await downloadQueue.close();
+    await cancellationSubscriber.unsubscribe('yimsta:pipeline:cancel').catch(() => {});
+    await cancellationSubscriber.quit().catch(() => {});
     await redis.quit();
     await dbHandle.close();
     process.exit(0);
