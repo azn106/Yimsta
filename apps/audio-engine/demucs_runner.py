@@ -10,7 +10,7 @@ from typing import Optional
 from transcoder import Mp3VerificationResult, transcode_to_320k_mp3
 
 
-# Match the approved Yimly separation output: encode the no_vocals stem as-is.
+# Encode the no_vocals stem as-is; apply no additional EQ or bass processing.
 # Do not apply EQ, bass reduction, loudness normalization, or compression.
 INSTRUMENTAL_AUDIO_FILTER: Optional[str] = None
 
@@ -33,7 +33,7 @@ def _build_demucs_cli(
     output_dir: str | Path,
     model_name: str = "htdemucs",
 ) -> list[str]:
-    """Build the same two-stem Demucs CLI request used by Yimly Karaoke."""
+    """Build the approved two-stem Demucs CLI request."""
     return [
         "-n", model_name,
         "-o", str(output_dir),
