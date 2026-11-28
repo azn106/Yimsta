@@ -192,7 +192,7 @@ async function writeArtworkJpegSidecar(params: {
   }
 }
 
-function verifyYouTubeTrackMetadata(
+export function verifyYouTubeTrackMetadata(
   info: Record<string, unknown>,
   expected: DownloadTrackJobRecord,
 ): void {
