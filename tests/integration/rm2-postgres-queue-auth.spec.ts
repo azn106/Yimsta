@@ -768,4 +768,93 @@ describePostgres('RM2 PostgreSQL Room Queue Authorisation Regression Suite', () 
     expect(pgAllFailFinal?.job.completedTracks).toBe(0);
     expect(pgAllFailFinal?.job.failedTracks).toBe(2);
   });
+
+  it('enforces PostgreSQL downloader ownership for listing, cancellation and history while preserving admin/system visibility', async () => {
+    const pgRepo = new PgPipelineRepository(scopedDbHandle);
+    const hostClaims = await handle.ctx.authService.authenticateUserToken(hostToken);
+    const plainClaims = await handle.ctx.authService.authenticateUserToken(plainUserToken);
+
+    const createJob = async (token: string, title: string): Promise<string> => {
+      const response = await request(httpServer)
+        .post('/api/downloader/jobs')
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          tracks: [{
+            title,
+            artist: 'PG Ownership',
+            youtubeUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+          }],
+        })
+        .expect(201);
+      return response.body.job.id;
+    };
+
+    const hostJobId = await createJob(hostToken, 'PG host-owned job');
+    const plainJobId = await createJob(plainUserToken, 'PG plain-user-owned job');
+    const systemJob = await handle.ctx.pipelineService.createDownloadJob({
+      userId: null,
+      defaultLibraryId: 1,
+      deferQueueDispatch: true,
+      request: {
+        libraryId: 1,
+        tracks: [{
+          title: 'PG system-owned job',
+          artist: 'PG Ownership',
+          youtubeUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        }],
+      },
+    });
+
+    const hostList = await request(httpServer)
+      .get('/api/downloader/jobs')
+      .set('Authorization', `Bearer ${hostToken}`)
+      .expect(200);
+    const hostIds = hostList.body.jobs.map((job: { id: string }) => job.id);
+    expect(hostIds).toContain(hostJobId);
+    expect(hostIds).not.toContain(plainJobId);
+    expect(hostIds).not.toContain(systemJob.job.id);
+
+    const plainList = await request(httpServer)
+      .get('/api/downloader/jobs')
+      .set('Authorization', `Bearer ${plainUserToken}`)
+      .expect(200);
+    const plainIds = plainList.body.jobs.map((job: { id: string }) => job.id);
+    expect(plainIds).toContain(plainJobId);
+    expect(plainIds).not.toContain(hostJobId);
+    expect(plainIds).not.toContain(systemJob.job.id);
+
+    await request(httpServer)
+      .delete(`/api/downloader/jobs/${plainJobId}`)
+      .set('Authorization', `Bearer ${hostToken}`)
+      .expect(404);
+    expect((await pgRepo.findDownloadJob(plainJobId))?.job.status).toBe('queued');
+
+    await request(httpServer)
+      .delete(`/api/downloader/jobs/${hostJobId}`)
+      .set('Authorization', `Bearer ${hostToken}`)
+      .expect(200);
+    await request(httpServer)
+      .delete(`/api/downloader/jobs/${plainJobId}`)
+      .set('Authorization', `Bearer ${plainUserToken}`)
+      .expect(200);
+
+    const cleared = await request(httpServer)
+      .delete('/api/downloader/jobs/history')
+      .set('Authorization', `Bearer ${hostToken}`)
+      .expect(200);
+    expect(cleared.body.deletedJobs).toBeGreaterThanOrEqual(1);
+    expect(await pgRepo.findDownloadJob(hostJobId)).toBeNull();
+    expect((await pgRepo.findDownloadJob(plainJobId))?.job.status).toBe('cancelled');
+    expect((await pgRepo.findDownloadJob(systemJob.job.id))?.job.userId).toBeNull();
+
+    const adminList = await request(httpServer)
+      .get('/api/downloader/jobs')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    const adminIds = adminList.body.jobs.map((job: { id: string }) => job.id);
+    expect(adminIds).toContain(plainJobId);
+    expect(adminIds).toContain(systemJob.job.id);
+    expect(hostClaims.claims.sub).not.toBe(plainClaims.claims.sub);
+  });
+
 });

@@ -1973,6 +1973,38 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
     }));
   }
 
+  async listDownloadJobsForUser(userId: number): Promise<
+    Array<{ job: DownloadJobRecord; tracks: DownloadTrackJobRecord[] }>
+  > {
+    const jobs = await this.db.query(
+      'SELECT * FROM download_jobs WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50',
+      [userId],
+    );
+    const tracks = await this.db.query(
+      `SELECT dtj.* FROM download_track_jobs dtj
+       INNER JOIN download_jobs dj ON dj.id = dtj.download_job_id
+       WHERE dj.user_id = $1`,
+      [userId],
+    );
+    return jobs.rows.map((j) => ({
+      job: this.mapJob(j),
+      tracks: tracks.rows.filter((t) => t.download_job_id === j.id).map((t) => this.mapTrack(t)),
+    }));
+  }
+
+  async findDownloadJobForUser(jobId: string, userId: number) {
+    const jobRes = await this.db.query(
+      'SELECT * FROM download_jobs WHERE id = $1 AND user_id = $2 LIMIT 1',
+      [jobId, userId],
+    );
+    if (!jobRes.rows[0]) return null;
+    const tRes = await this.db.query(
+      'SELECT * FROM download_track_jobs WHERE download_job_id = $1',
+      [jobId],
+    );
+    return { job: this.mapJob(jobRes.rows[0]), tracks: tRes.rows.map((t) => this.mapTrack(t)) };
+  }
+
   async findDownloadJob(jobId: string) {
     const jobRes = await this.db.query('SELECT * FROM download_jobs WHERE id = $1 LIMIT 1', [
       jobId,
@@ -1999,10 +2031,18 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
   }
 
   async cancelDownloadJob(jobId: string): Promise<boolean> {
+    return this.cancelDownloadJobInternal(jobId);
+  }
+
+  async cancelDownloadJobForUser(jobId: string, userId: number): Promise<boolean> {
+    return this.cancelDownloadJobInternal(jobId, userId);
+  }
+
+  private async cancelDownloadJobInternal(jobId: string, userId?: number): Promise<boolean> {
     return this.db.withTransaction(async (_tx, client) => {
       const parentRes = await client.query<{ status: DownloadJobRecord['status'] }>(
-        `SELECT status FROM download_jobs WHERE id = $1 FOR UPDATE`,
-        [jobId],
+        `SELECT status FROM download_jobs WHERE id = $1${userId === undefined ? '' : ' AND user_id = $2'} FOR UPDATE`,
+        userId === undefined ? [jobId] : [jobId, userId],
       );
       const parent = parentRes.rows[0];
       if (!parent) return false;
@@ -2114,6 +2154,16 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
     // track-history rows only for terminal parent jobs.
     const res = await this.db.query(
       `DELETE FROM download_jobs WHERE status IN ('ready', 'failed', 'cancelled') RETURNING id`,
+    );
+    return res.rowCount ?? res.rows.length;
+  }
+
+  async clearTerminalDownloadHistoryForUser(userId: number): Promise<number> {
+    const res = await this.db.query(
+      `DELETE FROM download_jobs
+       WHERE user_id = $1 AND status IN ('ready', 'failed', 'cancelled')
+       RETURNING id`,
+      [userId],
     );
     return res.rowCount ?? res.rows.length;
   }

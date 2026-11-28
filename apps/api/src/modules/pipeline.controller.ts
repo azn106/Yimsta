@@ -6,6 +6,7 @@ import {
   Get,
   HttpException,
   HttpStatus,
+  InternalServerErrorException,
   Inject,
   NotFoundException,
   Param,
@@ -60,8 +61,13 @@ export class PipelineController {
 
   @Get('downloader/jobs')
   async listJobs(@Req() req: Request) {
-    await requireUser(this.ctx, req);
-    const entries = await this.ctx.pipelineRepo.listDownloadJobs();
+    const user = await requireUser(this.ctx, req);
+    const entries =
+      user.role === 'admin'
+        ? await this.ctx.pipelineRepo.listDownloadJobs()
+        : this.ctx.pipelineRepo.listDownloadJobsForUser
+          ? await this.ctx.pipelineRepo.listDownloadJobsForUser(user.sub)
+          : (() => { throw new InternalServerErrorException('User-scoped downloader listing is unavailable'); })();
     const jobs = entries.map((entry) => {
       const done = entry.job.completedTracks + entry.job.failedTracks;
       const total = entry.job.totalTracks;
@@ -106,23 +112,40 @@ export class PipelineController {
 
   @Delete('downloader/jobs/history')
   async clearDownloadHistory(@Req() req: Request) {
-    await requireUser(this.ctx, req);
-    const deletedJobs = await this.ctx.pipelineRepo.clearTerminalDownloadHistory();
+    const user = await requireUser(this.ctx, req);
+    const deletedJobs =
+      user.role === 'admin'
+        ? await this.ctx.pipelineRepo.clearTerminalDownloadHistory()
+        : this.ctx.pipelineRepo.clearTerminalDownloadHistoryForUser
+          ? await this.ctx.pipelineRepo.clearTerminalDownloadHistoryForUser(user.sub)
+          : (() => { throw new InternalServerErrorException('User-scoped downloader history is unavailable'); })();
     return { ok: true, deletedJobs };
   }
 
   @Delete('downloader/jobs/:id')
   async cancelJob(@Req() req: Request, @Param('id') id: string) {
-    await requireUser(this.ctx, req);
-    const ok = await this.ctx.pipelineRepo.cancelDownloadJob(id);
+    const user = await requireUser(this.ctx, req);
+    const isAdmin = user.role === 'admin';
+    const ok = isAdmin
+      ? await this.ctx.pipelineRepo.cancelDownloadJob(id)
+      : this.ctx.pipelineRepo.cancelDownloadJobForUser
+        ? await this.ctx.pipelineRepo.cancelDownloadJobForUser(id, user.sub)
+        : (() => { throw new InternalServerErrorException('User-scoped downloader cancellation is unavailable'); })();
     if (!ok) {
-      const existing = await this.ctx.pipelineRepo.findDownloadJob(id);
+      const existing = isAdmin
+        ? await this.ctx.pipelineRepo.findDownloadJob(id)
+        : this.ctx.pipelineRepo.findDownloadJobForUser
+          ? await this.ctx.pipelineRepo.findDownloadJobForUser(id, user.sub)
+          : (() => { throw new InternalServerErrorException('User-scoped downloader lookup is unavailable'); })();
       if (existing) {
         throw new ConflictException(`Download job ${id} is already ${existing.job.status}`);
       }
+      // Do not disclose whether a job owned by another user exists.
       throw new NotFoundException(`Download job ${id} not found`);
     }
-    const updated = await this.ctx.pipelineRepo.findDownloadJob(id);
+    const updated = isAdmin
+      ? await this.ctx.pipelineRepo.findDownloadJob(id)
+      : await this.ctx.pipelineRepo.findDownloadJobForUser!(id, user.sub);
     await removeQueuedPipelineJobs(this.ctx, updated?.tracks.map((track) => track.id) ?? []);
     const status = updated?.job.status ?? 'cancelling';
     return {
