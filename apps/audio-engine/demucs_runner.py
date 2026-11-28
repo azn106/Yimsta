@@ -177,8 +177,8 @@ class DemucsRunner:
                         else f"{cleaned_title} (Instrumental)"
                     )
 
-                # Preserve the measured overall gain trim and gently reduce
-                # low bass without changing Demucs separation settings.
+                # Encode the no-vocals stem without EQ, gain trim, bass reduction,
+                # loudness normalization, or compression.
                 verification = transcode_to_320k_mp3(
                     instrumental_wav,
                     out_inst_path,
