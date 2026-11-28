@@ -420,7 +420,7 @@ describe('Stage 6: 5-Provider Decryptors & Dual-Format Lyrics Cascade', () => {
         content: res.lrcContent!,
       });
 
-      expect(elrcPath.endsWith('.elrc.lrc')).toBe(true);
+      expect(elrcPath.endsWith('.elrc')).toBe(true);
       expect(lrcPath.endsWith('.lrc')).toBe(true);
       expect(await fs.readFile(elrcPath, 'utf8')).toBe(res.elrcContent);
       expect(await fs.readFile(lrcPath, 'utf8')).toBe(res.lrcContent);
