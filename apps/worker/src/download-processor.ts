@@ -235,15 +235,17 @@ export function verifyYouTubeTrackMetadata(
   }
 
   const sourceDuration = Number(info.duration);
-  if (
-    expected.duration > 0 &&
-    Number.isFinite(sourceDuration) &&
-    sourceDuration > 0 &&
-    Math.abs(sourceDuration - expected.duration) > 30
-  ) {
-    throw new Error(
-      'YouTube source duration differs too much from the requested recording. The source was rejected.',
-    );
+  if (expected.duration > 0) {
+    if (!Number.isFinite(sourceDuration) || sourceDuration <= 0) {
+      throw new Error(
+        'YouTube source is missing a reliable duration for the requested recording. The source was rejected.',
+      );
+    }
+    if (Math.abs(sourceDuration - expected.duration) > 30) {
+      throw new Error(
+        'YouTube source duration differs too much from the requested recording. The source was rejected.',
+      );
+    }
   }
 }
 
