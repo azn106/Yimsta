@@ -22,6 +22,7 @@ import {
 } from '@yimsta/contracts';
 import { extractGuestToken, requireAdmin, requireUser, tryOptionalUser } from '../runtime/auth-guards.js';
 import { YIMSTA_CONTEXT, type YimstaContext } from '../runtime/yimsta-context.js';
+import { removeQueuedPipelineJobs } from './pipeline-queue-cleanup.js';
 
 @Controller('api')
 export class PipelineController {
@@ -122,6 +123,7 @@ export class PipelineController {
       throw new NotFoundException(`Download job ${id} not found`);
     }
     const updated = await this.ctx.pipelineRepo.findDownloadJob(id);
+    await removeQueuedPipelineJobs(this.ctx, updated?.tracks.map((track) => track.id) ?? []);
     const status = updated?.job.status ?? 'cancelling';
     return {
       ok: true,
@@ -189,6 +191,7 @@ export class PipelineController {
       throw new NotFoundException(`Active replacement job ${jobId} for song ${id} not found`);
     }
     const updated = await this.ctx.pipelineRepo.findReplacementJob(jobId);
+    await removeQueuedPipelineJobs(this.ctx, [jobId]);
     const status = updated?.status ?? 'cancelling';
     return {
       ok: true,
@@ -210,6 +213,7 @@ export class PipelineController {
       throw new NotFoundException(`Active replacement job ${jobId} not found`);
     }
     const updated = await this.ctx.pipelineRepo.findReplacementJob(jobId);
+    await removeQueuedPipelineJobs(this.ctx, [jobId]);
     const status = updated?.status ?? 'cancelling';
     return {
       ok: true,
