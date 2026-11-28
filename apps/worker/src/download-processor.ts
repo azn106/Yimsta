@@ -114,6 +114,87 @@ function sanitizeYtDlpError(err: unknown, url?: string): string {
   return compact || 'yt-dlp execution failed';
 }
 
+function normalizeYouTubeArtistChannel(value: string): string {
+  return (value || '')
+    .trim()
+    .replace(/\s*-\s*topic$/i, '')
+    .replace(/\s*vevo$/i, '')
+    .replace(/\s+official(?:\s+artist\s+channel)?$/i, '')
+    .toLocaleLowerCase()
+    .replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+function primaryYouTubeArtist(value: string): string {
+  return (value || '')
+    .split(/\s+(?:feat\.?|ft\.?|featuring|with)\s+|[,;&]/i)[0]
+    .trim();
+}
+
+function normalizeYouTubeTrackTitle(value: string): string {
+  let title = (value || '').trim();
+  title = title.replace(/\s*[\(\[\{]\s*(?:official\s+)?(?:audio|music video|video|lyrics|lyric video|visualizer)\s*[\)\]\}]\s*$/i, '');
+  title = title.replace(/\s+(?:official audio|official music video|lyrics|lyric video|visualizer)$/i, '');
+  title = title.replace(/\s*[-–—]\s*$/, '');
+  title = title.replace(/\s*[\(\[\{]\s*(?:feat\.?|ft\.?|featuring|with)\s+[^)\]\}]+[\)\]\}]/i, '');
+  title = title.replace(/\s+(?:feat\.?|ft\.?|featuring|with)\s+.+$/i, '');
+  return normalizeSongTitle(title);
+}
+
+function verifyYouTubeTrackMetadata(
+  info: Record<string, unknown>,
+  expected: DownloadTrackJobRecord,
+): void {
+  const sourceTitle = typeof info.track === 'string' ? info.track.trim() : '';
+  const sourceArtist = typeof info.artist === 'string' ? info.artist.trim() : '';
+  const channel =
+    typeof info.channel === 'string' && info.channel.trim()
+      ? info.channel.trim()
+      : typeof info.uploader === 'string'
+        ? info.uploader.trim()
+        : '';
+
+  if (!sourceTitle || !sourceArtist || !channel) {
+    throw new Error(
+      'YouTube source is missing reliable track, artist, or channel metadata. Choose an official artist upload or search by song name.',
+    );
+  }
+
+  const sourceArtistKey = normalizeYouTubeArtistChannel(primaryYouTubeArtist(sourceArtist));
+  const channelArtistKey = normalizeYouTubeArtistChannel(channel);
+  if (!sourceArtistKey || sourceArtistKey !== channelArtistKey) {
+    throw new Error(
+      'YouTube source artist does not match its uploader/channel. The source was rejected.',
+    );
+  }
+
+  const expectedTitleKey = normalizeYouTubeTrackTitle(expected.title);
+  const sourceTitleKey = normalizeYouTubeTrackTitle(sourceTitle);
+  if (!expectedTitleKey || !sourceTitleKey || expectedTitleKey !== sourceTitleKey) {
+    throw new Error(
+      'YouTube source title does not match the requested song. The source was rejected.',
+    );
+  }
+
+  const expectedArtistKey = normalizeYouTubeArtistChannel(primaryYouTubeArtist(expected.artist));
+  if (!expectedArtistKey || expectedArtistKey !== sourceArtistKey) {
+    throw new Error(
+      'YouTube source artist does not match the requested artist. The source was rejected.',
+    );
+  }
+
+  const sourceDuration = Number(info.duration);
+  if (
+    expected.duration > 0 &&
+    Number.isFinite(sourceDuration) &&
+    sourceDuration > 0 &&
+    Math.abs(sourceDuration - expected.duration) > 30
+  ) {
+    throw new Error(
+      'YouTube source duration differs too much from the requested recording. The source was rejected.',
+    );
+  }
+}
+
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) {
     return Promise.reject(new Error('Aborted'));
@@ -140,6 +221,47 @@ export class YtDlpTrackExecutor implements TrackDownloadExecutor {
     private readonly executablePrefixArgs: string[] = [],
   ) {}
 
+  private async verifySourceMetadata(
+    bin: string,
+    sourceArg: string,
+    track: DownloadTrackJobRecord,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    let stdout: string;
+    try {
+      const result = await execFileAsync(
+        bin,
+        [
+          ...this.executablePrefixArgs,
+          '--no-warnings',
+          '--quiet',
+          '--no-playlist',
+          '--dump-single-json',
+          '--skip-download',
+          '--js-runtimes',
+          'node',
+          '--extractor-args',
+          'youtube:player_client=android,web',
+          sourceArg,
+        ],
+        { timeout: 45_000, signal, maxBuffer: 2 * 1024 * 1024 },
+      );
+      stdout = result.stdout;
+    } catch (err) {
+      throw new Error(
+        'Could not inspect YouTube source metadata: ' + sanitizeYtDlpError(err, sourceArg),
+      );
+    }
+
+    let info: Record<string, unknown>;
+    try {
+      info = JSON.parse(stdout) as Record<string, unknown>;
+    } catch {
+      throw new Error('YouTube source returned invalid metadata. The source was rejected.');
+    }
+    verifyYouTubeTrackMetadata(info, track);
+  }
+
   async downloadAudio(params: {
     track: DownloadTrackJobRecord;
     targetAudioPath: string;
@@ -160,18 +282,18 @@ export class YtDlpTrackExecutor implements TrackDownloadExecutor {
     }
 
     const effectiveUrl = params.youtubeUrl || params.track.youtubeUrl;
-    let sourceArg: string;
-    if (effectiveUrl) {
-      const check = validateAndCanonicalizeYouTubeUrl(effectiveUrl, { allowPlaylist: false });
-      if (!check.valid || !check.canonicalUrl) {
-        throw new Error(check.error ?? 'Blocked YouTube URL');
-      }
-      sourceArg = check.canonicalUrl;
-    } else {
-      sourceArg = `ytsearch1:${params.track.artist} ${params.track.title} audio`;
+    if (!effectiveUrl) {
+      throw new Error('No verified YouTube source was selected for this track.');
     }
-
+    const check = validateAndCanonicalizeYouTubeUrl(effectiveUrl, { allowPlaylist: false });
+    if (!check.valid || !check.canonicalUrl) {
+      throw new Error(check.error ?? 'Blocked YouTube URL');
+    }
+    const sourceArg = check.canonicalUrl;
     const bin = fsSync.existsSync(this.ytdlpBinPath) ? this.ytdlpBinPath : 'yt-dlp';
+
+    await this.verifySourceMetadata(bin, sourceArg, params.track, params.signal);
+
     const format = (params.format || 'mp3').replace(/^\./, '').toLowerCase() || 'mp3';
     const quality = bitrateToYtDlpQuality(params.bitrateKbps);
     const parsedTarget = path.parse(params.targetAudioPath);
@@ -909,28 +1031,65 @@ export class TrackPipelineProcessor {
 
       await this.assertNotCancelled(track.id, abortController.signal);
 
-      // Resolve YouTube URL via scored matcher when only Spotify/search metadata exists
+      // Resolve only a verified source: explicit URL, previously verified song source,
+      // then the scored YouTube matcher. Never delegate to an unranked ytsearch result.
       let effectiveYoutubeUrl = track.youtubeUrl ?? null;
-      if (!effectiveYoutubeUrl) {
-        try {
-          const matched = await matchSpotifyTrackToYouTube(
-            {
-              title: track.title,
-              artist: track.artist,
-              album: track.album ?? undefined,
-              duration: track.duration || undefined,
-            },
-            { fetchFn: this.deps.fetchFn },
-          );
-          if (matched?.candidate?.url) {
-            effectiveYoutubeUrl = matched.candidate.url;
+      let youtubeSourceVerified = false;
+
+      if (!effectiveYoutubeUrl && existingSong) {
+        const savedSource = await this.deps.pipelineRepo.getSongVerifiedSource(existingSong.id);
+        if (savedSource) {
+          const titleMatches =
+            !savedSource.sourceTitle ||
+            normalizeSongTitle(savedSource.sourceTitle) === targetNormTitle;
+          const artistMatches =
+            !savedSource.sourceArtist ||
+            normalizeYouTubeArtistChannel(savedSource.sourceArtist) ===
+              normalizeYouTubeArtistChannel(targetPrimaryArtist);
+          const savedUrl = validateAndCanonicalizeYouTubeUrl(savedSource.youtubeUrl, {
+            allowPlaylist: false,
+          });
+          if (titleMatches && artistMatches && savedUrl.valid && savedUrl.canonicalUrl) {
+            effectiveYoutubeUrl = savedUrl.canonicalUrl;
+            youtubeSourceVerified = true;
           }
-        } catch (matchErr) {
-          this.deps.logger.warn(
-            { trackJobId, err: matchErr },
-            'YouTube scorer fallback; delegating search to executor',
+        }
+      }
+
+      if (effectiveYoutubeUrl) {
+        const explicitCheck = validateAndCanonicalizeYouTubeUrl(effectiveYoutubeUrl, {
+          allowPlaylist: false,
+        });
+        if (!explicitCheck.valid || !explicitCheck.canonicalUrl) {
+          throw new Error(explicitCheck.error ?? 'Blocked YouTube URL');
+        }
+        effectiveYoutubeUrl = explicitCheck.canonicalUrl;
+      } else {
+        const matched = await matchSpotifyTrackToYouTube(
+          {
+            title: track.title,
+            artist: track.artist,
+            album: track.album ?? undefined,
+            duration: track.duration || undefined,
+          },
+          { fetchFn: this.deps.fetchFn },
+        );
+        if (!matched?.candidate?.url) {
+          throw new Error(
+            'No credible matching official YouTube audio source was found for "' +
+              track.title +
+              '" by "' +
+              track.artist +
+              '". The track was not downloaded.',
           );
         }
+        const matchedCheck = validateAndCanonicalizeYouTubeUrl(matched.candidate.url, {
+          allowPlaylist: false,
+        });
+        if (!matchedCheck.valid || !matchedCheck.canonicalUrl) {
+          throw new Error(matchedCheck.error ?? 'The matched YouTube source URL was rejected.');
+        }
+        effectiveYoutubeUrl = matchedCheck.canonicalUrl;
       }
 
       // Duplicate download guard: reuse already validated library file if intact
@@ -957,6 +1116,7 @@ export class TrackPipelineProcessor {
           bitrateKbps: runtimeSettings.downloader.audioBitrateKbps,
           youtubeUrl: effectiveYoutubeUrl ?? undefined,
         });
+        youtubeSourceVerified = Boolean(effectiveYoutubeUrl);
         await this.assertNotCancelled(track.id, abortController.signal);
         await validateOriginalRecordingFile(rawDownloadPath);
       } else {
@@ -1078,7 +1238,7 @@ export class TrackPipelineProcessor {
         sourceFilePath: finalOriginalPath,
       });
 
-      if (effectiveYoutubeUrl) {
+      if (effectiveYoutubeUrl && youtubeSourceVerified) {
         const ytCheck = validateAndCanonicalizeYouTubeUrl(effectiveYoutubeUrl, {
           allowPlaylist: false,
         });
