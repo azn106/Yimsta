@@ -5,6 +5,7 @@ from unittest import mock
 from pathlib import Path
 
 from demucs_runner import (
+    DemucsRunner,
     INSTRUMENTAL_AUDIO_FILTER,
     _build_demucs_cli,
     _expected_demucs_outputs,
