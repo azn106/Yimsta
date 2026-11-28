@@ -1774,40 +1774,40 @@ export class TrackPipelineProcessor {
 
 
       const stagedInstrumentalPath = path.join(stagingDir, path.basename(finalInstrumentalPath));
-        await this.deps.pipelineRepo.updateReplacementJob(job.id, {
-          status: 'separating',
-          progress: 55,
-          message: `Separating instrumental for "${song.title}"...`,
-        });
-        await this.assertReplacementNotCancelled(job.id, abortController.signal);
+      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+        status: 'separating',
+        progress: 55,
+        message: `Separating instrumental for "${song.title}"...`,
+      });
+      await this.assertReplacementNotCancelled(job.id, abortController.signal);
 
-        await this.runInstrumentalSeparation({
-          inputPath: stagedMainPath,
-          outputInstrumentalPath: stagedInstrumentalPath,
-          title: song.title,
-          artist: primaryArtist,
-          album: album?.title,
-          signal: abortController.signal,
-        });
-        await applyReplacementMp3Tags({
-          audioPath: stagedInstrumentalPath,
-          title: song.title,
-          artist: formatArtistsForTag(primaryArtist, artists.map((a) => a.name)),
-          artists: artists.map((a) => a.name),
-          album: album?.title,
-          albumArtist: song.albumArtist ?? primaryArtist,
-          trackNumber: song.trackNumber,
-          discNumber: song.discNumber,
-          year: song.year,
-          releaseDate: song.releaseDate,
-          genre: song.genre,
-          isrc: song.isrc,
-          provenance: song.metadataProvenance,
-          artworkPath: song.artworkPath ?? album?.artworkPath,
-          artworkResolver: (p) => this.deps.catalogService.resolveArtworkFile(p),
-          variant: 'instrumental',
-        });
-        await verifyValidMp3File(stagedInstrumentalPath);
+      await this.runInstrumentalSeparation({
+        inputPath: stagedMainPath,
+        outputInstrumentalPath: stagedInstrumentalPath,
+        title: song.title,
+        artist: primaryArtist,
+        album: album?.title,
+        signal: abortController.signal,
+      });
+      await applyReplacementMp3Tags({
+        audioPath: stagedInstrumentalPath,
+        title: song.title,
+        artist: formatArtistsForTag(primaryArtist, artists.map((a) => a.name)),
+        artists: artists.map((a) => a.name),
+        album: album?.title,
+        albumArtist: song.albumArtist ?? primaryArtist,
+        trackNumber: song.trackNumber,
+        discNumber: song.discNumber,
+        year: song.year,
+        releaseDate: song.releaseDate,
+        genre: song.genre,
+        isrc: song.isrc,
+        provenance: song.metadataProvenance,
+        artworkPath: song.artworkPath ?? album?.artworkPath,
+        artworkResolver: (p) => this.deps.catalogService.resolveArtworkFile(p),
+        variant: 'instrumental',
+      });
+      await verifyValidMp3File(stagedInstrumentalPath);
 
       await this.assertReplacementNotCancelled(job.id, abortController.signal);
 
@@ -1882,6 +1882,9 @@ export class TrackPipelineProcessor {
       }
       catalogPreUpdated = true;
 
+      if (!activatedOrig || !activatedInst) {
+        throw new Error('Replacement activation did not produce both original and instrumental assets');
+      }
       if (!activatedOrig || !activatedInst) {
         throw new Error('Replacement activation did not produce both original and instrumental assets');
       }
