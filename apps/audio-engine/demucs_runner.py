@@ -10,7 +10,9 @@ from typing import Optional
 from transcoder import Mp3VerificationResult, transcode_to_320k_mp3
 
 
-INSTRUMENTAL_AUDIO_FILTER = "volume=-7.4dB,bass=g=-1.5:f=100:width_type=q:width=0.7"
+# Match the approved Yimly separation output: encode the no_vocals stem as-is.
+# Do not apply EQ, bass reduction, loudness normalization, or compression.
+INSTRUMENTAL_AUDIO_FILTER: Optional[str] = None
 
 
 class CudaUnavailableError(RuntimeError):
