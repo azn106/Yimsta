@@ -222,7 +222,7 @@ export function verifyYouTubeTrackMetadata(
       isOfficialArtistOrLabel(channel, expected.artist));
   if (!sourceArtistKey || sourceArtistKey !== expectedArtistKey || !channelMatchesArtist) {
     throw new Error(
-      'YouTube source artist or uploader/channel does not match the requested artist. The source was rejected.',
+      'YouTube source artist does not match its uploader/channel or requested artist. The source was rejected.',
     );
   }
 
