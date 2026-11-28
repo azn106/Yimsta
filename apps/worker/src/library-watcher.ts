@@ -13,6 +13,7 @@ export function isLyricsSidecarPath(filePath: string): boolean {
  */
 export class LibraryWatcher {
   private readonly watchers = new Map<number, fs.FSWatcher>();
+  private readonly watcherAttempts = new Set<number>();
   private pollTimer: NodeJS.Timeout | null = null;
   private readonly pendingDirs = new Set<number>();
   private readonly scanningLibraries = new Set<number>();
@@ -29,7 +30,8 @@ export class LibraryWatcher {
     const syncWatchers = async () => {
       const libs = await libraryListProvider();
       for (const lib of libs) {
-        if (!this.watchers.has(lib.id) && fs.existsSync(lib.path)) {
+        if (!this.watcherAttempts.has(lib.id) && fs.existsSync(lib.path)) {
+          this.watcherAttempts.add(lib.id);
           try {
             const watcher = fs.watch(lib.path, { recursive: true }, (_ev, filename) => {
               if (!filename) return;
@@ -43,10 +45,10 @@ export class LibraryWatcher {
               }
             });
             this.watchers.set(lib.id, watcher);
-            this.pendingDirs.add(lib.id);
           } catch (err) {
             this.logger.warn({ libraryId: lib.id, err }, 'Failed recursive fs.watch; relying on periodic poll');
           }
+          this.pendingDirs.add(lib.id);
         }
       }
     };
@@ -93,5 +95,6 @@ export class LibraryWatcher {
       } catch {}
     }
     this.watchers.clear();
+    this.watcherAttempts.clear();
   }
 }
