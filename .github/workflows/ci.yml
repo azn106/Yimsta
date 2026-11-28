@@ -86,7 +86,7 @@ jobs:
       - name: Validate Python audio engine
         run: |
           python3 -m py_compile apps/audio-engine/server.py apps/audio-engine/demucs_runner.py apps/audio-engine/transcoder.py
-          python3 apps/audio-engine/tests/test_audio_engine.py -v
+          python3 -m unittest discover -s apps/audio-engine/tests -p 'test_*.py' -v
       - name: Validate Docker Compose configuration
         run: |
           cp .env.example .env
