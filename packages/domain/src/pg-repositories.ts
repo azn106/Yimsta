@@ -1537,9 +1537,35 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
     return this.db.withTransaction(async (_tx, client) => {
       const existing = await client.query(
         `SELECT * FROM songs
-         WHERE library_id = $1 AND (main_audio_path = $2 OR instrumental_audio_path = $2 OR (normalized_title = $3 AND artist_id = $4))
+         WHERE library_id = $1 AND (
+           main_audio_path = $2
+           OR instrumental_audio_path = $2
+           OR (
+             normalized_title = $3
+             AND artist_id = $4
+             AND (
+               ($6::text IS NOT NULL AND upper(isrc) = upper($6))
+               OR (
+                 album_id IS NOT DISTINCT FROM $5
+                 AND (isrc IS NULL OR $6::text IS NULL OR upper(isrc) = upper($6))
+                 AND (track_number IS NULL OR $7::int IS NULL OR track_number = $7)
+                 AND ($8::int <= 0 OR duration <= 0 OR abs(duration - $8::int) <= 30)
+               )
+             )
+           )
+         )
+         ORDER BY CASE WHEN main_audio_path = $2 OR instrumental_audio_path = $2 THEN 0 ELSE 1 END, id
          LIMIT 1`,
-        [params.libraryId, params.audioPath, params.normalizedTitle, params.primaryArtistId],
+        [
+          params.libraryId,
+          params.audioPath,
+          params.normalizedTitle,
+          params.primaryArtistId,
+          params.albumId,
+          params.isrc ?? null,
+          params.trackNumber ?? null,
+          params.duration,
+        ],
       );
 
       let songRow: any;
