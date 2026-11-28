@@ -354,6 +354,32 @@ export class CatalogController {
     res.sendFile(resolved);
   }
 
+  @Get('artists/:id/artwork')
+  async getArtistArtwork(@Param('id', ParseIntPipe) id: number, @Res() res: Response) {
+    const resolved = await this.ctx.catalogService.resolveArtistArtworkPath(id);
+    if (!resolved) {
+      res.status(404).json({ error: 'Artist artwork not found', code: 'ARTIST_ARTWORK_NOT_FOUND' });
+      return;
+    }
+    res.sendFile(resolved);
+  }
+
+  @Get('albums/:id/artwork')
+  async getAlbumArtwork(@Param('id', ParseIntPipe) id: number, @Res() res: Response) {
+    const resolved = await this.ctx.catalogService.resolveAlbumArtworkPath(id);
+    if (!resolved) {
+      res.status(404).json({ error: 'Album artwork not found', code: 'ALBUM_ARTWORK_NOT_FOUND' });
+      return;
+    }
+    res.sendFile(resolved);
+  }
+
+  @Post('artists/:id/refresh-artwork')
+  async refreshArtistArtwork(@Req() req: Request, @Param('id', ParseIntPipe) id: number) {
+    await requireAdmin(this.ctx, req);
+    return this.ctx.catalogService.refreshArtistArtwork(id);
+  }
+
   @Get('artists')
   async listArtists(@Req() req: Request) {
     await requireUser(this.ctx, req);
