@@ -56,8 +56,7 @@ async function enqueueRecoveredJob(
       state === 'active' ||
       state === 'delayed' ||
       state === 'waiting-children' ||
-      state === 'prioritized' ||
-      state === 'paused'
+      state === 'prioritized'
     ) {
       return false;
     }
