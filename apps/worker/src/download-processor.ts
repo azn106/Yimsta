@@ -1472,12 +1472,15 @@ export class TrackPipelineProcessor {
         const preInstSong = await this.deps.catalogRepo.findSongById(song.id);
         const previousSongActiveVersion =
           preInstSong?.activeAssetVersion ?? activatedOrig.asset.version;
-        const activatedInst = await this.deps.mediaStorage.stageAndActivate({
-          songId: song.id,
-          variant: 'instrumental',
-          sourceFilePath: instOut,
-        });
+        let activatedInst: Awaited<
+          ReturnType<typeof this.deps.mediaStorage.stageAndActivate>
+        > | null = null;
         try {
+          activatedInst = await this.deps.mediaStorage.stageAndActivate({
+            songId: song.id,
+            variant: 'instrumental',
+            sourceFilePath: instOut,
+          });
           if (
             !activatedInst?.activePath ||
             !this.deps.mediaStorage.resolveActivePath(song.id, 'instrumental')
@@ -1492,17 +1495,22 @@ export class TrackPipelineProcessor {
           }
           instrumentalInstalled = true;
         } catch (instErr) {
-          await this.deps.mediaStorage
-            .rollbackActivation(activatedInst, {
-              previousSongActiveVersion,
-              allowCatalogPreCommitRevert: true,
-            })
-            .catch((rbErr) => {
-              this.deps.logger.error(
-                { trackJobId: track.id, songId: song.id, err: rbErr },
-                'Failed to roll back generated instrumental activation',
-              );
-            });
+          if (activatedInst) {
+            await this.deps.mediaStorage
+              .rollbackActivation(activatedInst, {
+                previousSongActiveVersion,
+                allowCatalogPreCommitRevert: true,
+              })
+              .catch((rbErr) => {
+                this.deps.logger.error(
+                  { trackJobId: track.id, songId: song.id, err: rbErr },
+                  'Failed to roll back generated instrumental activation',
+                );
+              });
+          }
+          if (stagedInstrumentalOutput) {
+            await fs.rm(instOut, { force: true }).catch(() => {});
+          }
           throw instErr;
         }
       }
