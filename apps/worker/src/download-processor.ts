@@ -147,7 +147,7 @@ async function writeArtworkJpegSidecar(params: {
   trackId: string;
 }): Promise<boolean> {
   if (fsSync.existsSync(params.targetPath)) return false;
-  if (!(await isPathWithinRoot(params.targetPath, params.libraryRoot))) {
+  if (!(await isPathWithinRoot(path.dirname(params.targetPath), params.libraryRoot))) {
     throw new Error('Artwork sidecar path is outside the configured library root');
   }
 
