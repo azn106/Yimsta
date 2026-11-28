@@ -140,6 +140,9 @@ export class AudioEngineClient {
     requestId?: string;
   }): Promise<SeparateAudioResponse> {
     const requestId = params.requestId ?? randomUUID();
+    const signals: AbortSignal[] = [AbortSignal.timeout(this.timeoutMs)];
+    if (params.signal) signals.push(params.signal);
+    const requestSignal = AbortSignal.any(signals);
     let cancellationRequested = false;
     const requestCancellation = () => {
       if (cancellationRequested) return;
@@ -149,12 +152,10 @@ export class AudioEngineClient {
         signal: AbortSignal.timeout(5000),
       }).catch(() => {});
     };
-    params.signal?.addEventListener('abort', requestCancellation, { once: true });
-    if (params.signal?.aborted) requestCancellation();
+    requestSignal.addEventListener('abort', requestCancellation, { once: true });
+    if (requestSignal.aborted) requestCancellation();
 
     try {
-      const signals: AbortSignal[] = [AbortSignal.timeout(this.timeoutMs)];
-      if (params.signal) signals.push(params.signal);
       const res = await this.fetchFn(`${this.baseUrl}/separate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -175,11 +176,11 @@ export class AudioEngineClient {
           artwork_path: params.artworkPath,
           bitrate: params.bitrate ?? '320k',
         }),
-        signal: AbortSignal.any(signals),
+        signal: requestSignal,
       });
       return this.parseJsonResponse<SeparateAudioResponse>(res);
     } finally {
-      params.signal?.removeEventListener('abort', requestCancellation);
+      requestSignal.removeEventListener('abort', requestCancellation);
     }
   }
 }
