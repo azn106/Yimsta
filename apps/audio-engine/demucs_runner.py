@@ -83,7 +83,7 @@ class DemucsRunner:
                 }
 
             gpu_name = torch.cuda.get_device_name(0)
-            # Match Yimly's strict startup validation: prove a real CUDA tensor
+            # Match the required CUDA startup validation: prove a real CUDA tensor
             # operation works and synchronizes before advertising GPU readiness.
             probe = torch.ones((256, 256), device="cuda", dtype=torch.float32)
             result = torch.matmul(probe, probe)
