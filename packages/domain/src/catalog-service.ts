@@ -373,7 +373,26 @@ export class CatalogService {
   ): Promise<SongRecord> {
     const stat = await fs.stat(audioFullPath);
     const baseName = path.basename(audioFullPath, path.extname(audioFullPath));
-    let rawTitle = baseName;
+    const library = await this.repo.findLibraryById(libraryId);
+    if (!library) throw new Error(`Library ${libraryId} not found`);
+    const libraryRoot = path.resolve(library.path);
+    const parentDir = path.resolve(path.dirname(audioFullPath));
+    const parentRelative = path.relative(libraryRoot, parentDir);
+    const isArtistFolder =
+      Boolean(parentRelative) &&
+      !parentRelative.startsWith('..') &&
+      !path.isAbsolute(parentRelative) &&
+      !parentRelative.includes(path.sep);
+    const folderArtist = isArtistFolder ? path.basename(parentDir) : null;
+    let fallbackTitle = baseName;
+    if (folderArtist) {
+      const legacyPrefix = folderArtist + ' - ';
+      if (fallbackTitle.toLocaleLowerCase().startsWith(legacyPrefix.toLocaleLowerCase())) {
+        fallbackTitle = fallbackTitle.slice(legacyPrefix.length);
+      }
+      fallbackTitle = cleanSongTitle(fallbackTitle);
+    }
+    let rawTitle = fallbackTitle;
     let parsedArtists: string[] = [];
     let albumTitle = 'Unknown Album';
     let duration = 0;
@@ -421,12 +440,16 @@ export class CatalogService {
     }
 
     const variant = detectAudioVariant(baseName, rawTitle);
-    const dashMatch = baseName.match(
-      /^(.*?)\s*-\s*(.*?)(?:\s*[\(\[\{](?:Instrumental|Karaoke|Vocals|Backing|Inst|Inst\.)[^\)\]\}]*[\)\]\}])?$/i,
-    );
-    if (dashMatch) {
-      if (parsedArtists.length === 0 && dashMatch[1]) parsedArtists = parseArtists(dashMatch[1]);
-      if (rawTitle === baseName && dashMatch[2]) rawTitle = dashMatch[2].trim();
+    if (parsedArtists.length === 0 && folderArtist) {
+      parsedArtists = [folderArtist];
+    } else if (parsedArtists.length === 0 && !folderArtist) {
+      const dashMatch = baseName.match(
+        /^(.*?)\s*-\s*(.*?)(?:\s*[\(\[\{](?:Instrumental|Karaoke|Vocals|Backing|Inst|Inst\.)[^\)\]\}]*[\)\]\}])?$/i,
+      );
+      if (dashMatch) {
+        if (dashMatch[1]) parsedArtists = parseArtists(dashMatch[1]);
+        if (rawTitle === baseName && dashMatch[2]) rawTitle = dashMatch[2].trim();
+      }
     }
 
     if (canonical) {
@@ -448,6 +471,13 @@ export class CatalogService {
       }
     }
 
+    if (
+      folderArtist &&
+      (parsedArtists.length === 0 ||
+        parsedArtists.every((name) => name.trim().toLocaleLowerCase() === 'unknown artist'))
+    ) {
+      parsedArtists = [folderArtist];
+    }
     if (parsedArtists.length === 0) parsedArtists = ['Unknown Artist'];
     const title = cleanSongTitle(rawTitle);
     const normalizedTitle = normalizeSongTitle(title);
@@ -487,7 +517,8 @@ export class CatalogService {
       artworkPath,
     });
 
-    // Sidecar LRC / eLRC discovery in directory
+    // Sidecar LRC / eLRC discovery in directory. Prefer the canonical .elrc
+    // extension, but continue reading legacy .elrc.lrc files without migration.
     const dir = path.dirname(audioFullPath);
     const entries = await fs.readdir(dir, { withFileTypes: true });
     let lrcPath: string | undefined;
@@ -495,17 +526,25 @@ export class CatalogService {
     for (const entry of entries) {
       if (!entry.isFile()) continue;
       const lower = entry.name.toLowerCase();
-      if (!lower.endsWith('.elrc.lrc') && !lower.endsWith('.lrc')) continue;
-      const sideBase = lower.endsWith('.elrc.lrc')
+      const isLegacyElrc = lower.endsWith('.elrc.lrc');
+      const isElrc = lower.endsWith('.elrc') || isLegacyElrc;
+      const isLrc = lower.endsWith('.lrc') && !isLegacyElrc;
+      if (!isElrc && !isLrc) continue;
+      const sideBase = isLegacyElrc
         ? entry.name.slice(0, -9)
-        : entry.name.slice(0, -4);
+        : isElrc
+          ? entry.name.slice(0, -5)
+          : entry.name.slice(0, -4);
       if (matchesSidecarLyricStem(sideBase, baseName, normalizedTitle)) {
         const candidate = path.join(dir, entry.name);
         try {
           const content = await fs.readFile(candidate, 'utf8');
           if (isLrcContentValid(content)) {
-            if (lower.endsWith('.elrc.lrc')) elrcPath = candidate;
-            else lrcPath = candidate;
+            if (isElrc) {
+              if (!elrcPath || lower.endsWith('.elrc')) elrcPath = candidate;
+            } else {
+              lrcPath = candidate;
+            }
           }
         } catch {}
       }
