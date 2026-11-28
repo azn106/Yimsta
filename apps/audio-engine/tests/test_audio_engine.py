@@ -226,6 +226,17 @@ class AudioEngineTests(unittest.TestCase):
         self.assertTrue(cancel_payload["cancel_requested"])
         self.assertEqual(runner.cancelled_id, "request-123")
 
+    def test_cancel_received_before_separation_registration_is_not_lost(self) -> None:
+        runner = DemucsRunner()
+        self.assertTrue(runner.cancel("early-cancel"))
+        with self.assertRaises(SeparationCancelledError):
+            runner.separate_to_instrumental_mp3(
+                "/tmp/input.mp3",
+                "/tmp/output/instrumental.mp3",
+                request_id="early-cancel",
+            )
+        self.assertFalse(runner.cancel("early-cancel"))
+
     def test_cancellation_terminates_active_demucs_subprocess(self) -> None:
         class FakeProcess:
             def __init__(self, *args, **kwargs):
