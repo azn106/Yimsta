@@ -348,7 +348,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(jobState?.tracks[0].error).toMatch(/valid MP3 audio/i);
 
     expect(await h.catalogRepo.listSongs()).toHaveLength(0);
-    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze.mp3'))).toBe(true);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze.mp3'))).toBe(false);
     expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze - Instrumental.mp3'))).toBe(false);
     expect(await fs.readdir(h.downloadsDir)).toHaveLength(0);
   });
@@ -806,7 +806,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze.lrc'))).toBe(false);
   });
 
-  it('17. Lyrics and instrumental failures preserve the original recording and fail the track', async () => {
+  it('17. Lyrics and instrumental failures fail the track without registering partial library assets', async () => {
     const dir = path.join(tmpRoot, 'case-17-lyrics-and-instrumental-failure');
     const failingEngine = new AudioEngineClient('http://127.0.0.1:9999', 5000, async (input) => {
       if (String(input).endsWith('/health')) {
