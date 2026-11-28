@@ -32,9 +32,7 @@ import {
   normalizeSongTitle,
   resolvePrimaryArtistName,
   resolveReplacementDownloadFormat,
-  resolveReplacementTargetDir,
   resolveTrackLibraryPaths,
-  sanitizeMediaFilename,
   validateOriginalRecordingFile,
   verifyValidMp3File,
   writeMp3Tags,
@@ -1590,10 +1588,20 @@ export class TrackPipelineProcessor {
       const album = song.albumId ? await this.deps.catalogRepo.getAlbumById(song.albumId) : null;
       const lib = await this.deps.catalogRepo.findLibraryById(song.libraryId);
 
-      const safeArtist = sanitizeMediaFilename(primaryArtist);
-      const safeTitle = sanitizeMediaFilename(song.title || 'Unknown Title');
-      const baseFilename = `${safeArtist} - ${safeTitle}`;
       const formatExt = resolveReplacementDownloadFormat(song.format, song.mainAudioPath);
+      const libraryRoot = lib?.path ?? this.deps.downloadsDir;
+      const resolvedPaths = await resolveTrackLibraryPaths({
+        libraryRoot,
+        title: song.title,
+        artist: primaryArtist,
+        artists: artists.map((artist) => artist.name),
+        albumArtist: song.albumArtist ?? primaryArtist,
+        existingSong: song,
+        extension: formatExt,
+      });
+      const baseFilename = resolvedPaths.trackStem;
+      const finalMainPath = resolvedPaths.originalPath;
+      const finalInstrumentalPath = resolvedPaths.instrumentalPath;
 
       await this.deps.pipelineRepo.updateReplacementJob(job.id, {
         status: 'downloading',
@@ -1602,7 +1610,7 @@ export class TrackPipelineProcessor {
       });
       await this.assertReplacementNotCancelled(job.id, abortController.signal);
 
-      const stagedMainPath = path.join(stagingDir, `${baseFilename}.${formatExt}`);
+      const stagedMainPath = path.join(stagingDir, path.basename(finalMainPath));
       const syntheticTrack: DownloadTrackJobRecord = {
         id: job.id,
         downloadJobId: job.id,
@@ -1653,14 +1661,7 @@ export class TrackPipelineProcessor {
         variant: 'original',
       });
 
-      const targetDir = await resolveReplacementTargetDir({
-        libraryRoot: lib?.path ?? this.deps.downloadsDir,
-        primaryArtist,
-        existingMainPath: song.mainAudioPath,
-        existingInstrumentalPath: song.instrumentalAudioPath,
-      });
-      const finalMainPath = path.join(targetDir, `${baseFilename}.${formatExt}`);
-      const finalInstrumentalPath = path.join(targetDir, `${baseFilename} (Instrumental).mp3`);
+
 
       let stagedInstrumentalPath: string | null = null;
       if (job.reSeparateInstrumental) {
@@ -1671,7 +1672,7 @@ export class TrackPipelineProcessor {
         });
         await this.assertReplacementNotCancelled(job.id, abortController.signal);
 
-        stagedInstrumentalPath = path.join(stagingDir, `${baseFilename} (Instrumental).mp3`);
+        stagedInstrumentalPath = path.join(stagingDir, path.basename(finalInstrumentalPath));
         await this.runInstrumentalSeparation({
           inputPath: stagedMainPath,
           outputInstrumentalPath: stagedInstrumentalPath,
@@ -2088,17 +2089,17 @@ export class TrackPipelineProcessor {
       const album = song.albumId ? await this.deps.catalogRepo.getAlbumById(song.albumId) : null;
       const lib = await this.deps.catalogRepo.findLibraryById(song.libraryId);
 
-      const safeArtist = sanitizeMediaFilename(primaryArtist);
-      const safeTitle = sanitizeMediaFilename(song.title || 'Unknown Title');
-      const baseFilename = `${safeArtist} - ${safeTitle}`;
-      const targetDir = await resolveReplacementTargetDir({
+      const resolvedPaths = await resolveTrackLibraryPaths({
         libraryRoot: lib?.path ?? this.deps.downloadsDir,
-        primaryArtist,
-        existingMainPath: song.mainAudioPath,
-        existingInstrumentalPath: song.instrumentalAudioPath,
+        title: song.title,
+        artist: primaryArtist,
+        artists: artists.map((artist) => artist.name),
+        albumArtist: song.albumArtist ?? primaryArtist,
+        existingSong: song,
+        extension: song.format || 'mp3',
       });
-      const finalInstrumentalPath = path.join(targetDir, `${baseFilename} (Instrumental).mp3`);
-      const stagedInstrumentalPath = path.join(stagingDir, `${baseFilename} (Instrumental).mp3`);
+      const finalInstrumentalPath = resolvedPaths.instrumentalPath;
+      const stagedInstrumentalPath = path.join(stagingDir, path.basename(finalInstrumentalPath));
 
       await this.deps.pipelineRepo.updateReplacementJob(job.id, {
         status: 'separating',
