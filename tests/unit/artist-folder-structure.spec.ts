@@ -342,7 +342,8 @@ describe('Phase 2: Authoritative Artist Folder Structure & Legacy Flat Compatibi
     const song = await catalogService.importAudioFile(library.id, audioPath);
 
     expect(song.title).toBe('Song Title');
-    expect(song.artist).toBe('SZA');
+    const songArtists = await catalogRepo.getSongArtists(song.id);
+    expect(songArtists[0]?.name).toBe('SZA');
     expect(song.artworkPath).toBeTruthy();
     expect(fsSync.existsSync(path.join(artworkDir, song.artworkPath!))).toBe(true);
   });
