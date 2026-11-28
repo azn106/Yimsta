@@ -211,6 +211,81 @@ describe('Phase 2: Authoritative Artist Folder Structure & Legacy Flat Compatibi
     expect(dto.hasElrc).toBe(true);
   });
 
+  it('resolves local artist.jpg artwork from the artist folder and caches it', async () => {
+    const dir = path.join(tmpRoot, 'local-artist-artwork');
+    const libDir = path.join(dir, 'library');
+    const artistDir = path.join(libDir, 'SZA');
+    const artworkDir = path.join(dir, 'artwork');
+    await fs.mkdir(artistDir, { recursive: true });
+    await fs.writeFile(path.join(artistDir, 'artist.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+
+    const store = new InMemoryYimstaStore();
+    const catalogRepo = new InMemoryCatalogRepository(store);
+    const library = await catalogRepo.createLibrary('Main', libDir);
+    const artist = await catalogRepo.getOrCreateArtist('SZA');
+    const catalogService = new CatalogService(catalogRepo, artworkDir);
+
+    const resolved = await catalogService.resolveArtistArtworkPath(artist.id);
+    const updated = await catalogRepo.findArtistById(artist.id);
+
+    expect(resolved).toBeTruthy();
+    expect(fsSync.existsSync(resolved!)).toBe(true);
+    expect(updated?.artworkSource).toBe('local');
+    expect(updated?.artworkVerified).toBe(true);
+    expect(updated?.artworkPath).toBeTruthy();
+    expect(library.path).toBe(libDir);
+  });
+
+  it('refreshes artist artwork through exact MusicBrainz matching and Fanart.tv', async () => {
+    const dir = path.join(tmpRoot, 'fanart-artist-artwork');
+    const libDir = path.join(dir, 'library');
+    const artworkDir = path.join(dir, 'artwork');
+    await fs.mkdir(libDir, { recursive: true });
+
+    const store = new InMemoryYimstaStore();
+    const catalogRepo = new InMemoryCatalogRepository(store);
+    const artist = await catalogRepo.getOrCreateArtist('SZA');
+    const fanartImageUrl = 'https://assets.fanart.tv/fanart/music/mbid-sza/artistthumb/sza.jpg';
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+    const fetchFn = (async (input: string | URL) => {
+      const url = String(input);
+      if (url.includes('musicbrainz.org')) {
+        return new Response(JSON.stringify({ artists: [{ id: 'mbid-sza', name: 'SZA' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes('webservice.fanart.tv')) {
+        return new Response(JSON.stringify({ artistthumb: [{ url: fanartImageUrl }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url === fanartImageUrl) {
+        return new Response(jpeg, {
+          status: 200,
+          headers: { 'content-type': 'image/jpeg' },
+        });
+      }
+      throw new Error('Unexpected artwork provider URL: ' + url);
+    }) as typeof fetch;
+    const catalogService = new CatalogService(catalogRepo, artworkDir, {
+      fetchFn,
+      fanartApiKey: 'test-fanart-key',
+    });
+
+    const result = await catalogService.refreshArtistArtwork(artist.id);
+    const updated = await catalogRepo.findArtistById(artist.id);
+
+    expect(result.status).toBe('updated');
+    expect(result.artworkUrl).toBe('/api/artists/' + artist.id + '/artwork');
+    expect(updated?.musicbrainzId).toBe('mbid-sza');
+    expect(updated?.artworkSource).toBe('fanart.tv');
+    expect(updated?.artworkSourceUrl).toBe(fanartImageUrl);
+    expect(updated?.artworkVerified).toBe(true);
+    expect(updated?.artworkPath).toBeTruthy();
+  });
+
   it('keeps same-title recordings separate when album or ISRC identifies a different recording', async () => {
     const dir = path.join(tmpRoot, 'same-title-distinct-recordings');
     const libDir = path.join(dir, 'library');
