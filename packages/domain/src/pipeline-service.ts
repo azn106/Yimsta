@@ -53,7 +53,7 @@ export interface PipelineRepositoryPort {
   updateDownloadTrackSource(trackJobId: string, youtubeUrl: string): Promise<void>;
   cancelDownloadJob(jobId: string): Promise<boolean>;
   deleteDownloadJobArtifacts(jobId: string): Promise<void>;
-  clearTerminalDownloadHistory(): Promise<number>;
+  clearTerminalDownloadHistory(userId?: number): Promise<number>;
   updateDownloadTrackStatusWithOutbox(params: {
     trackJobId: string;
     status: DownloadTrackJobRecord['status'];
