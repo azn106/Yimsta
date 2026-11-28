@@ -114,6 +114,7 @@ export interface YimstaContext {
   memoryStore: InMemoryYimstaStore | null;
   redis: Redis | null;
   redisSub: Redis | null;
+  downloadQueue: Queue | null;
   coordination: ResilientRoomCoordinator;
   outboxStore: OutboxStorePort;
   outboxDispatcher: OutboxDispatcher;
@@ -532,6 +533,7 @@ export async function createYimstaContext(
     memoryStore,
     redis,
     redisSub,
+    downloadQueue,
     coordination,
     outboxStore,
     outboxDispatcher: new OutboxDispatcher(
