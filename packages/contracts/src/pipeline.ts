@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 export const ResolveQuerySchema = z.object({
   query: z.string().trim().min(1).max(500),
-  limit: z.coerce.number().int().min(1).max(50).default(10),
+  limit: z.coerce.number().int().min(1).max(50).default(50),
   offset: z.coerce.number().int().min(0).default(0),
 });
 export type ResolveQueryRequest = z.infer<typeof ResolveQuerySchema>;
