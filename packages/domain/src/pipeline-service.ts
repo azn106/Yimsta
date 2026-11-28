@@ -456,7 +456,7 @@ export class PipelineService {
       songId,
       type: 'replace_audio',
       youtubeUrl: yt.canonicalUrl,
-      reSeparateInstrumental: req.reSeparateInstrumental,
+      reSeparateInstrumental: true,
       refetchLyrics: req.refetchLyrics,
       status: 'queued',
       progress: 0,
