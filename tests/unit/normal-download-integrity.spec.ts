@@ -73,6 +73,7 @@ async function createTestHarness(baseDir: string, options?: {
   mediaStorage?: MediaAssetStorage;
   mediaRepo?: InMemoryMediaAssetRepository;
   executor?: TrackDownloadExecutor;
+  fetchFn?: typeof fetch;
   notifyOutbox?: (channel: string, payload: string) => Promise<void>;
 }) {
   const libDir = path.join(baseDir, 'library');
@@ -158,6 +159,7 @@ async function createTestHarness(baseDir: string, options?: {
     defaultLibraryId: library.id,
     logger,
     previewMode: false,
+    fetchFn: options?.fetchFn,
     notifyOutbox: options?.notifyOutbox,
   });
 
@@ -853,4 +855,50 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(notifyOutbox).toHaveBeenCalledTimes(2);
     expect(await fs.readdir(h.downloadsDir)).toHaveLength(0);
   });
+  it('19. fails a track when no credible YouTube match exists instead of downloading the first search result', async () => {
+    const dir = path.join(tmpRoot, 'case-19-no-verified-youtube-match');
+    const executor: TrackDownloadExecutor = {
+      downloadAudio: vi.fn(async () => {
+        throw new Error('Executor must not be called without a verified source');
+      }),
+    };
+    const fetchFn = (async () =>
+      new Response(
+        JSON.stringify({
+          contents: {
+            twoColumnSearchResultsRenderer: {
+              primaryContents: {
+                sectionListRenderer: { contents: [] },
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )) as typeof fetch;
+    const h = await createTestHarness(dir, {
+      autoSeparateInstrumental: false,
+      executor,
+      fetchFn,
+    });
+    const created = await h.pipelineService.createDownloadJob({
+      userId: 1,
+      defaultLibraryId: h.library.id,
+      request: {
+        tracks: [
+          {
+            title: 'Very Obscure Track',
+            artist: 'Unheard Artist',
+            duration: 180,
+          },
+        ],
+      },
+    });
+
+    await h.processor.processTrackJob(created.tracks[0].id);
+    const state = await h.pipelineRepo.findDownloadJob(created.job.id);
+    expect(state?.tracks[0].status).toBe('failed');
+    expect(state?.tracks[0].error).toContain('No credible matching official YouTube audio source');
+    expect(executor.downloadAudio).not.toHaveBeenCalled();
+  });
+
 });
