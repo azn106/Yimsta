@@ -990,12 +990,58 @@ export class TrackPipelineProcessor {
       (s) => s.normalizedTitle === targetNormTitle,
     );
     let existingSong = null;
+    let bestExistingScore = -1;
+    const targetIsrc = track.metadata?.isrc?.trim().toUpperCase() || null;
+    const targetAlbumTitle = (track.album || '').trim().toLocaleLowerCase().replace(/\\s+/g, ' ');
     for (const cand of titleMatches) {
       const candArtists = await this.deps.catalogRepo.getSongArtists(cand.id);
       const candPrimary = candArtists[0]?.name?.trim().toLocaleLowerCase();
-      if (candPrimary === targetPrimaryArtist.toLocaleLowerCase()) {
+      if (candPrimary !== targetPrimaryArtist.toLocaleLowerCase()) continue;
+
+      const candidateIsrc = cand.isrc?.trim().toUpperCase() || null;
+      const exactIsrc = Boolean(targetIsrc && candidateIsrc && targetIsrc === candidateIsrc);
+      if (targetIsrc && candidateIsrc && targetIsrc !== candidateIsrc) continue;
+
+      let candidateAlbumTitle = '';
+      if (cand.albumId != null) {
+        const candidateAlbum = await this.deps.catalogRepo.getAlbumById(cand.albumId);
+        const title = candidateAlbum?.title?.trim() || '';
+        if (title && title.toLocaleLowerCase() !== 'unknown album') {
+          candidateAlbumTitle = title.toLocaleLowerCase().replace(/\\s+/g, ' ');
+        }
+      }
+      if (
+        !exactIsrc &&
+        targetAlbumTitle !== candidateAlbumTitle &&
+        (targetAlbumTitle || candidateAlbumTitle)
+      ) {
+        continue;
+      }
+
+      if (
+        !exactIsrc &&
+        track.metadata?.trackNumber != null &&
+        cand.trackNumber != null &&
+        track.metadata.trackNumber !== cand.trackNumber
+      ) {
+        continue;
+      }
+      const durationDifference =
+        track.duration > 0 && cand.duration > 0
+          ? Math.abs(track.duration - cand.duration)
+          : 0;
+      if (!exactIsrc && durationDifference > 30) continue;
+
+      const score =
+        (exactIsrc ? 1000 : 0) +
+        (targetAlbumTitle && targetAlbumTitle === candidateAlbumTitle ? 100 : 0) +
+        (track.metadata?.trackNumber != null && track.metadata.trackNumber === cand.trackNumber
+          ? 20
+          : 0) +
+        (durationDifference > 0 ? Math.max(0, 30 - durationDifference) : 0);
+      if (score > bestExistingScore) {
+        bestExistingScore = score;
         existingSong = cand;
-        break;
       }
     }
 
