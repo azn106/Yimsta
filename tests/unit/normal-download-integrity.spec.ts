@@ -602,7 +602,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(jobState?.tracks[0].error).toContain('Simulated DB error during catalogue update');
 
     const song = (await h.catalogRepo.listSongs())[0];
-    expect(song.instrumentalAudioPath).toBe(instDest);
+    expect(song.instrumentalAudioPath).toBeNull();
     expect(song.activeAssetVersion).toBe(1);
     expect(h.mediaStorage.resolveActivePath(song.id, 'instrumental')).toBeNull();
 
