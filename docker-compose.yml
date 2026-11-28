@@ -40,7 +40,6 @@ services:
       FFMPEG_BIN: ffmpeg
       DEMUCS_MODEL: ${DEMUCS_MODEL:-htdemucs}
       DATA_DIR: /data
-      FANART_TV_API_KEY: ${FANART_TV_API_KEY:-}
       TORCH_HOME: /data/cache/torch
       HF_HOME: /data/cache/huggingface
     volumes:
@@ -81,6 +80,7 @@ services:
       AUDIO_ENGINE_TIMEOUT_MS: ${AUDIO_ENGINE_TIMEOUT_MS:-600000}
       GPU_SEPARATION_ENABLED: ${GPU_SEPARATION_ENABLED:-true}
       DATA_DIR: /data
+      FANART_TV_API_KEY: ${FANART_TV_API_KEY:-}
       PREVIEW_MODE: "false"
       TRUST_PROXY: ${TRUST_PROXY:-true}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (min 32 chars) in .env before starting Yimsta}
