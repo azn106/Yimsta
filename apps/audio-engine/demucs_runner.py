@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import tempfile
 import threading
 from dataclasses import dataclass
@@ -14,6 +16,10 @@ INSTRUMENTAL_AUDIO_FILTER = "volume=-7.4dB,bass=g=-1.5:f=100:width_type=q:width=
 
 
 class CudaUnavailableError(RuntimeError):
+    pass
+
+
+class SeparationCancelledError(RuntimeError):
     pass
 
 
@@ -63,6 +69,18 @@ class DemucsRunner:
     def __init__(self, model_name: str = "htdemucs") -> None:
         self.model_name = model_name
         self._lock = threading.Lock()
+        self._cancellations: dict[str, threading.Event] = {}
+        self._cancellations_lock = threading.Lock()
+
+    def cancel(self, request_id: str) -> bool:
+        if not request_id:
+            return False
+        with self._cancellations_lock:
+            event = self._cancellations.get(request_id)
+            if event is None:
+                return False
+            event.set()
+            return True
 
     def get_capabilities(self) -> dict:
         try:
@@ -111,27 +129,52 @@ class DemucsRunner:
         isrc: Optional[str] = None,
         artwork_path: Optional[str | Path] = None,
         bitrate: str = "320k",
+        request_id: Optional[str] = None,
     ) -> SeparationResult:
         input_path = Path(input_audio_path)
         out_inst_path = Path(output_instrumental_path)
         out_inst_path.parent.mkdir(parents=True, exist_ok=True)
+        cancellation = threading.Event()
+        if request_id:
+            with self._cancellations_lock:
+                self._cancellations[request_id] = cancellation
 
-        with self._lock:
+        acquired = False
+        try:
+            # Poll lock acquisition so cancellation also works while waiting for
+            # the single-process GPU mutex.
+            while not acquired:
+                if cancellation.is_set():
+                    raise SeparationCancelledError("Demucs separation cancelled before start")
+                acquired = self._lock.acquire(timeout=0.2)
+
             self._ensure_cuda()
-            import demucs.separate  # type: ignore
-
             with tempfile.TemporaryDirectory(prefix="yimsta-demucs-") as temp_dir:
                 output_dir = Path(temp_dir)
                 cli = _build_demucs_cli(input_path, output_dir, self.model_name)
-
-                try:
-                    demucs.separate.main(cli)
-                except SystemExit as exc:
-                    # Demucs' CLI parser exits on completion and on parser errors.
-                    if exc.code not in (None, 0):
-                        raise RuntimeError(
-                            f"Demucs CLI exited with status {exc.code}"
-                        ) from exc
+                command = [sys.executable, "-m", "demucs.separate", *cli]
+                process = subprocess.Popen(
+                    command,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.STDOUT,
+                )
+                while process.poll() is None:
+                    if cancellation.wait(0.2):
+                        process.terminate()
+                        try:
+                            process.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait()
+                        raise SeparationCancelledError(
+                            "Demucs subprocess terminated after cancellation"
+                        )
+                if process.returncode != 0:
+                    raise RuntimeError(
+                        f"Demucs CLI exited with status {process.returncode}"
+                    )
+                if cancellation.is_set():
+                    raise SeparationCancelledError("Demucs separation cancelled after process exit")
 
                 instrumental_wav, vocals_wav = _expected_demucs_outputs(
                     input_path, output_dir, self.model_name
@@ -154,8 +197,6 @@ class DemucsRunner:
                         else f"{cleaned_title} (Instrumental)"
                     )
 
-                # Preserve the measured overall gain trim and gently reduce
-                # low bass without changing Demucs separation settings.
                 verification = transcode_to_320k_mp3(
                     instrumental_wav,
                     out_inst_path,
@@ -180,6 +221,9 @@ class DemucsRunner:
                     transcode_to_320k_mp3(vocals_wav, out_voc)
                     vocal_mp3_str = str(out_voc)
 
+                if cancellation.is_set():
+                    raise SeparationCancelledError("Demucs separation cancelled before output was accepted")
+
             return SeparationResult(
                 instrumental_mp3_path=str(out_inst_path),
                 vocal_mp3_path=vocal_mp3_str,
@@ -187,6 +231,12 @@ class DemucsRunner:
                 device="cuda",
                 verification=verification,
             )
+        finally:
+            if acquired:
+                self._lock.release()
+            if request_id:
+                with self._cancellations_lock:
+                    self._cancellations.pop(request_id, None)
 
 
 RUNNER_SINGLETON = DemucsRunner(
