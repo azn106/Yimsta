@@ -171,6 +171,7 @@ async function createTestHarness(baseDir: string, options?: {
     samplePath,
     store,
     catalogRepo,
+    catalogService,
     mediaRepo,
     pipelineRepo,
     mediaStorage,
