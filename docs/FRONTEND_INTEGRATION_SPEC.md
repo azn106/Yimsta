@@ -6,7 +6,7 @@ Status: source-audited against the backend-only Yimsta repository. The live Open
 
 - Backend repository: this repository (azn106/Yimsta).
 - HTTP base path: /api.
-- OpenAPI UI: /api/docs.
+- OpenAPI landing page: /api/docs.
 - OpenAPI JSON: /api/docs.json.
 - Socket.IO namespace: default namespace on the backend origin.
 - The frontend is a separate application/repository. It must not connect directly to PostgreSQL, Redis, BullMQ, Docker volumes or backend filesystem paths.
@@ -16,7 +16,7 @@ The current authentication cookie is HTTP-only and SameSite=Lax. Send browser re
 
 ## HTTP route inventory
 
-The controller source and /api/docs.json define exact DTOs, validation and response schemas.
+The controller source and /api/docs.json define exact DTOs, validation and response schemas. The /api/docs page is a small HTML landing page linking to the JSON document; it is not an interactive Swagger UI.
 
 ### Setup and authentication
 
@@ -37,8 +37,8 @@ The controller source and /api/docs.json define exact DTOs, validation and respo
 | Method | Route | Purpose |
 |---|---|---|
 | GET | /api/health | Database, Redis, storage, audio-engine and optional-provider readiness |
-| GET | /api/docs | Swagger UI |
-| GET | /api/docs.json | OpenAPI document |
+| GET | /api/docs | OpenAPI documentation landing page |
+| GET | /api/docs.json | Machine-readable OpenAPI JSON document |
 | GET / PUT | /api/settings | Application settings |
 | GET / PUT | /api/karaoke/settings/lyrics | Lyrics appearance defaults |
 | GET / PUT | /api/karaoke/settings/background-music | Background music/Jukebox settings |
