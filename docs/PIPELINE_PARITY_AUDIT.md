@@ -40,7 +40,7 @@ Yimsta remains responsible for API, authentication, rooms, queues, database, med
 
 ## Canonical normal-download lifecycle
 
-1. Search/resolve metadata through the backend. Text search returns catalogue metadata (Spotify/iTunes paths), not raw YouTube search results. The default result count is 50.
+1. Search/resolve metadata through the backend. Text search returns iTunes catalogue metadata only, not raw YouTube search results. The default result count is 50.
 2. A host creates a download job through the downloader API. A room guest requests a track through the room queue endpoint, which creates a queue placeholder and a room-associated download job.
 3. The worker resolves a YouTube Music/YouTube candidate using title, primary artist, channel/label and duration scoring. Low-confidence matches are rejected.
 4. yt-dlp inspects the selected URL before downloading. Actual title, artist, channel/uploader and duration must match the requested track. The selected URL is persisted on the download-track job for provenance and retry stability.
@@ -77,7 +77,7 @@ Yimly separates acquisition and processing into serialized queue stages. Yimsta 
 | Behaviour | Yimsta implementation |
 |---|---|
 | Search metadata and return more than 20 results | Resolve API default limit 50 |
-| Do not show YouTube results in search | Spotify/iTunes metadata search; YouTube matching is worker-side |
+| Do not show YouTube results in search | iTunes catalogue metadata search; YouTube matching is worker-side |
 | Artist/channel-aware YouTube matching | resolver candidate scoring, high-confidence threshold and yt-dlp metadata verification |
 | Official artist/Topic/label channels | shared official-channel classification used by matching and source verification |
 | Sequential download and processing | one BullMQ queue, concurrency 1 |
