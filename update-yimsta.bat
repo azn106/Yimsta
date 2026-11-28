@@ -49,11 +49,15 @@ if not exist ".env" (
     goto FAILED
 )
 
+set "COMPOSE_OVERLAY="
 docker network inspect cloudflared_bridge >nul 2>&1
-if errorlevel 1 (
-    echo [ERROR] External Docker network "cloudflared_bridge" does not exist.
-    echo Start your Cloudflare Tunnel stack before updating Yimsta.
-    goto FAILED
+if not errorlevel 1 (
+    if exist "docker-compose.cloudflare.yml" (
+        set "COMPOSE_OVERLAY=-f docker-compose.cloudflare.yml"
+        echo [INFO] Cloudflare network found. Updating with optional tunnel attachment.
+    )
+) else (
+    echo [INFO] Cloudflare network not found. Updating local/LAN backend deployment.
 )
 
 echo.
@@ -88,7 +92,7 @@ if errorlevel 1 (
 
 echo.
 echo [5/6] Validating Compose configuration...
-docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" config --quiet
+docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% config --quiet
 if errorlevel 1 (
     echo [ERROR] Docker Compose configuration is invalid.
     goto FAILED
@@ -110,12 +114,12 @@ if errorlevel 1 (
 )
 
 echo.
-echo Waiting for all seven Yimsta services to become healthy (up to 180 seconds)...
+echo Waiting for all six backend services to become healthy (up to 180 seconds)...
 set /a ELAPSED=0
 
 :HEALTH_LOOP
 set "ALL_HEALTHY=1"
-for %%S in (postgres redis audio-engine api worker web caddy) do (
+for %%S in (postgres redis audio-engine api worker caddy) do (
     set "HEALTH_STATUS="
     for /f "delims=" %%H in ('docker inspect --format="{{if .State.Health}}{{.State.Health.Status}}{{else}}no-healthcheck{{end}}" %COMPOSE_PROJECT%-%%S-1 2^>nul') do set "HEALTH_STATUS=%%H"
     if not "!HEALTH_STATUS!"=="healthy" set "ALL_HEALTHY=0"
