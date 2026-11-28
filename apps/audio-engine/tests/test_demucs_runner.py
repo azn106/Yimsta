@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from demucs_runner import (
@@ -13,6 +14,48 @@ from demucs_runner import (
 class DemucsTwoStemPipelineTests(unittest.TestCase):
     def test_instrumental_does_not_apply_eq_bass_reduction_or_loudness_normalization(self) -> None:
         self.assertIsNone(INSTRUMENTAL_AUDIO_FILTER)
+
+    def test_capabilities_require_a_real_cuda_tensor_operation(self) -> None:
+        class FakeCuda:
+            def __init__(self) -> None:
+                self.synchronized = False
+
+            def is_available(self) -> bool:
+                return True
+
+            def device_count(self) -> int:
+                return 1
+
+            def get_device_name(self, index: int) -> str:
+                return "Test CUDA GPU"
+
+            def synchronize(self) -> None:
+                self.synchronized = True
+
+            def empty_cache(self) -> None:
+                return None
+
+        class FakeTorch:
+            float32 = "float32"
+
+            def __init__(self) -> None:
+                self.cuda = FakeCuda()
+
+            def ones(self, shape, *, device, dtype):
+                self.assertions = (shape, device, dtype)
+                return object()
+
+            def matmul(self, left, right):
+                return object()
+
+        fake_torch = FakeTorch()
+        runner = DemucsRunner()
+        with mock.patch.dict("sys.modules", {"torch": fake_torch}):
+            capabilities = runner.get_capabilities()
+
+        self.assertTrue(capabilities["cuda_available"])
+        self.assertEqual(capabilities["device_name"], "Test CUDA GPU")
+        self.assertTrue(fake_torch.cuda.synchronized)
 
     def test_cli_matches_yimly_two_stem_settings(self) -> None:
         cli = _build_demucs_cli(
