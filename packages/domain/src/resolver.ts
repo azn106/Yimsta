@@ -1182,7 +1182,7 @@ export function parseDurationSeconds(text?: string): number {
   return 0;
 }
 
-function isTopicChannel(uploader: string, queryOrArtist: string): boolean {
+export function isTopicChannel(uploader: string, queryOrArtist: string): boolean {
   const cleanUploader = cleanString(uploader);
   const cleanTarget = cleanString(queryOrArtist);
   if (!cleanUploader.includes('topic')) return false;
@@ -1221,7 +1221,7 @@ const KNOWN_OFFICIAL_LABELS = [
   'ultra records',
 ];
 
-function isOfficialArtistOrLabel(uploader: string, queryOrArtist: string): boolean {
+export function isOfficialArtistOrLabel(uploader: string, queryOrArtist: string): boolean {
   const cleanUploader = cleanString(uploader.replace(/([a-z])([A-Z])/g, '$1 $2'));
   const cleanTarget = cleanString(queryOrArtist);
   if (!cleanUploader) return false;
