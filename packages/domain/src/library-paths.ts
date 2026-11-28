@@ -299,10 +299,28 @@ export async function resolveTrackLibraryPaths(params: {
       params.existingSong.instrumentalAudioPath,
     ];
     for (const candidate of existingCandidates) {
-      if (!candidate || !fsSync.existsSync(candidate)) continue;
-      if (!(await isPathWithinRoot(candidate, absRoot))) continue;
+      if (!candidate) continue;
       const existingDir = path.dirname(candidate);
-      const isFlat = path.resolve(existingDir) === absRoot;
+      const resolvedDir = path.resolve(existingDir);
+      const relativeDir = path.relative(absRoot, resolvedDir);
+      const lexicallyWithinRoot =
+        relativeDir === '' ||
+        (!relativeDir.startsWith('..') && !path.isAbsolute(relativeDir));
+      if (!lexicallyWithinRoot) continue;
+      if (
+        fsSync.existsSync(existingDir) &&
+        !(await isPathWithinRoot(existingDir, absRoot))
+      ) {
+        continue;
+      }
+      if (
+        fsSync.existsSync(candidate) &&
+        !(await isPathWithinRoot(candidate, absRoot))
+      ) {
+        continue;
+      }
+
+      const isFlat = resolvedDir === absRoot;
       const existingBase = stripAudioVariantSuffix(
         path.basename(candidate, path.extname(candidate)),
       );
@@ -310,23 +328,32 @@ export async function resolveTrackLibraryPaths(params: {
         existingBase.toLocaleLowerCase().startsWith((displayArtist + ' - ').toLocaleLowerCase()) ||
         existingBase.toLocaleLowerCase().startsWith((primaryArtist + ' - ').toLocaleLowerCase());
       const instrumentalSuffix = isLegacyPrefixed ? ' (Instrumental)' : ' - Instrumental';
+      const mainPath = params.existingSong.mainAudioPath;
+      const instrumentalPath = params.existingSong.instrumentalAudioPath;
+      const mainPathIsSafe =
+        Boolean(mainPath) &&
+        path.relative(absRoot, path.resolve(mainPath!)) !== '..' &&
+        !path.relative(absRoot, path.resolve(mainPath!)).startsWith('..') &&
+        (!fsSync.existsSync(mainPath!) || (await isPathWithinRoot(mainPath!, absRoot)));
+      const instrumentalPathIsSafe =
+        Boolean(instrumentalPath) &&
+        !path.relative(absRoot, path.resolve(instrumentalPath!)).startsWith('..') &&
+        (!fsSync.existsSync(instrumentalPath!) || (await isPathWithinRoot(instrumentalPath!, absRoot)));
       const originalExt =
-        candidate === params.existingSong.mainAudioPath
-          ? path.extname(candidate).replace(/^\./, '') || ext
+        mainPath && mainPathIsSafe
+          ? path.extname(mainPath).replace(/^\./, '') || ext
           : ext;
       return {
         artistDir: existingDir,
         primaryArtist,
         trackStem: existingBase || titleTrackStem,
         originalPath:
-          params.existingSong.mainAudioPath &&
-          (await isPathWithinRoot(params.existingSong.mainAudioPath, absRoot))
-            ? params.existingSong.mainAudioPath
+          mainPath && mainPathIsSafe
+            ? mainPath
             : path.join(existingDir, (existingBase || titleTrackStem) + '.' + originalExt),
         instrumentalPath:
-          params.existingSong.instrumentalAudioPath &&
-          (await isPathWithinRoot(params.existingSong.instrumentalAudioPath, absRoot))
-            ? params.existingSong.instrumentalAudioPath
+          instrumentalPath && instrumentalPathIsSafe
+            ? instrumentalPath
             : path.join(existingDir, (existingBase || titleTrackStem) + instrumentalSuffix + '.mp3'),
         artworkPath: path.join(existingDir, (existingBase || titleTrackStem) + '.jpg'),
         reusedLegacyFlat: isFlat,
