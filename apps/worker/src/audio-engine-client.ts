@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 export interface SeparateAudioResponse {
   ok: boolean;
   instrumental_mp3_path?: string;
@@ -134,28 +136,50 @@ export class AudioEngineClient {
     isrc?: string;
     artworkPath?: string;
     bitrate?: string;
+    signal?: AbortSignal;
+    requestId?: string;
   }): Promise<SeparateAudioResponse> {
-    const res = await this.fetchFn(`${this.baseUrl}/separate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        input_path: params.inputPath,
-        output_instrumental_path: params.outputInstrumentalPath,
-        output_vocal_path: params.outputVocalPath,
-        title: params.title,
-        artist: params.artist,
-        album: params.album,
-        album_artist: params.albumArtist,
-        track: params.track,
-        disc: params.disc,
-        date: params.date,
-        genre: params.genre,
-        isrc: params.isrc,
-        artwork_path: params.artworkPath,
-        bitrate: params.bitrate ?? '320k',
-      }),
-      signal: AbortSignal.timeout(this.timeoutMs),
-    });
-    return this.parseJsonResponse<SeparateAudioResponse>(res);
+    const requestId = params.requestId ?? randomUUID();
+    let cancellationRequested = false;
+    const requestCancellation = () => {
+      if (cancellationRequested) return;
+      cancellationRequested = true;
+      void this.fetchFn(`${this.baseUrl}/separate/${encodeURIComponent(requestId)}/cancel`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(5000),
+      }).catch(() => {});
+    };
+    params.signal?.addEventListener('abort', requestCancellation, { once: true });
+    if (params.signal?.aborted) requestCancellation();
+
+    try {
+      const signals: AbortSignal[] = [AbortSignal.timeout(this.timeoutMs)];
+      if (params.signal) signals.push(params.signal);
+      const res = await this.fetchFn(`${this.baseUrl}/separate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          request_id: requestId,
+          input_path: params.inputPath,
+          output_instrumental_path: params.outputInstrumentalPath,
+          output_vocal_path: params.outputVocalPath,
+          title: params.title,
+          artist: params.artist,
+          album: params.album,
+          album_artist: params.albumArtist,
+          track: params.track,
+          disc: params.disc,
+          date: params.date,
+          genre: params.genre,
+          isrc: params.isrc,
+          artwork_path: params.artworkPath,
+          bitrate: params.bitrate ?? '320k',
+        }),
+        signal: AbortSignal.any(signals),
+      });
+      return this.parseJsonResponse<SeparateAudioResponse>(res);
+    } finally {
+      params.signal?.removeEventListener('abort', requestCancellation);
+    }
   }
 }
