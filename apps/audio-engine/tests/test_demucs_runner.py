@@ -28,8 +28,6 @@ class DemucsTwoStemPipelineTests(unittest.TestCase):
                 "--device", "cuda",
                 "--shifts", "1",
                 "--overlap", "0.250",
-                "--clip-mode", "none",
-                "--float32",
                 "--two-stems=vocals",
                 "/input/SZA - Saturn.mp3",
             ],
