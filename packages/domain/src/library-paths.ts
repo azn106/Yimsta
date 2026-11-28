@@ -343,10 +343,19 @@ export async function resolveTrackLibraryPaths(params: {
     artistDirCandidate,
     legacyTrackStem + ' - Instrumental.mp3',
   );
+  const legacyNestedOriginalExists =
+    fsSync.existsSync(legacyNested.originalPath) &&
+    (await isPathWithinRoot(legacyNested.originalPath, absRoot));
+  const legacyNestedInstrumentalExists =
+    fsSync.existsSync(legacyNested.instrumentalPath) &&
+    (await isPathWithinRoot(legacyNested.instrumentalPath, absRoot));
+  const legacyNestedAltInstrumentalExists =
+    fsSync.existsSync(legacyNestedAltInstrumental) &&
+    (await isPathWithinRoot(legacyNestedAltInstrumental, absRoot));
   if (
-    fsSync.existsSync(legacyNested.originalPath) ||
-    fsSync.existsSync(legacyNested.instrumentalPath) ||
-    fsSync.existsSync(legacyNestedAltInstrumental)
+    legacyNestedOriginalExists ||
+    legacyNestedInstrumentalExists ||
+    legacyNestedAltInstrumentalExists
   ) {
     const ensuredDir = await resolveArtistDirectory(absRoot, primaryArtist, {
       createIfMissing: true,
@@ -357,9 +366,9 @@ export async function resolveTrackLibraryPaths(params: {
       trackStem: legacyTrackStem,
       originalPath: path.join(ensuredDir, legacyTrackStem + '.' + ext),
       instrumentalPath:
-        (fsSync.existsSync(path.join(ensuredDir, legacyTrackStem + ' (Instrumental).mp3'))
+        (legacyNestedInstrumentalExists
           ? path.join(ensuredDir, legacyTrackStem + ' (Instrumental).mp3')
-          : fsSync.existsSync(path.join(ensuredDir, legacyTrackStem + ' - Instrumental.mp3'))
+          : legacyNestedAltInstrumentalExists
             ? path.join(ensuredDir, legacyTrackStem + ' - Instrumental.mp3')
             : path.join(ensuredDir, legacyTrackStem + ' (Instrumental).mp3')),
       artworkPath: path.join(ensuredDir, legacyTrackStem + '.jpg'),
