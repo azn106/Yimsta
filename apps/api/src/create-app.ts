@@ -308,7 +308,7 @@ export async function createYimstaNestApp(
   const dispatchOutboxOnce = async () => {
     const run = dispatchQueue.catch(() => {}).then(async () => {
       const affectedSessions = new Set<string>();
-      const dlUpdates: Array<{ jobId: string; status: string; songId?: number }> = [];
+      const dlUpdates: Array<{ jobId: string; status: string; songId?: number; userId?: number | null; sessionId?: string | null }> = [];
 
       const summary = await ctx.outboxDispatcher.dispatchBatch(
         async (event) => {
@@ -372,10 +372,18 @@ export async function createYimstaNestApp(
           if (event.payload && typeof event.payload === 'object') {
             const p = event.payload as Record<string, unknown>;
             if (typeof p.downloadJobId === 'string') {
+              const found = await ctx.pipelineRepo.findDownloadJob(p.downloadJobId);
+              const trackJobId =
+                typeof p.trackJobId === 'string' ? p.trackJobId : event.aggregateId;
+              const track = found?.tracks.find((item) => item.id === trackJobId);
               dlUpdates.push({
                 jobId: p.downloadJobId,
                 status: String(p.status ?? event.eventType),
                 songId: typeof p.songId === 'number' ? p.songId : undefined,
+                userId: found?.job.userId ?? null,
+                sessionId:
+                  track?.sessionId ??
+                  (typeof p.sessionId === 'string' ? p.sessionId : null),
               });
             }
           }

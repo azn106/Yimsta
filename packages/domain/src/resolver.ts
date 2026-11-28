@@ -1182,7 +1182,7 @@ export function parseDurationSeconds(text?: string): number {
   return 0;
 }
 
-function isTopicChannel(uploader: string, queryOrArtist: string): boolean {
+export function isTopicChannel(uploader: string, queryOrArtist: string): boolean {
   const cleanUploader = cleanString(uploader);
   const cleanTarget = cleanString(queryOrArtist);
   if (!cleanUploader.includes('topic')) return false;
@@ -1221,7 +1221,7 @@ const KNOWN_OFFICIAL_LABELS = [
   'ultra records',
 ];
 
-function isOfficialArtistOrLabel(uploader: string, queryOrArtist: string): boolean {
+export function isOfficialArtistOrLabel(uploader: string, queryOrArtist: string): boolean {
   const cleanUploader = cleanString(uploader.replace(/([a-z])([A-Z])/g, '$1 $2'));
   const cleanTarget = cleanString(queryOrArtist);
   if (!cleanUploader) return false;
@@ -1864,7 +1864,7 @@ async function resolveYouTubeSingleVideo(
 export class DefaultExternalResolver implements ExternalResolverPort {
   constructor(private readonly fetchFn: typeof fetch = fetch) {}
 
-  async resolveQuery(query: string, limit = 10, offset = 0): Promise<ResolvedTrack[]> {
+  async resolveQuery(query: string, limit = 50, offset = 0): Promise<ResolvedTrack[]> {
     const trimmed = query.trim();
     if (!trimmed) return [];
 
@@ -1940,106 +1940,137 @@ export class DefaultExternalResolver implements ExternalResolverPort {
       return [];
     }
 
-    // 2. Text search: combine iTunes catalog metadata + YouTube Music search candidates
+    // 2. Text search returns catalogue metadata only. YouTube is resolved later by
+    // the worker's scored matcher; raw YouTube/InnerTube results are never shown as
+    // catalogue search results.
+    const pageLimit = Math.min(50, Math.max(1, Math.floor(limit || 10)));
+    const pageOffset = Math.min(200, Math.max(0, Math.floor(offset || 0)));
+    const fetchLimit = Math.min(200, pageLimit + pageOffset);
+    const unquoted = trimmed.replace(/^["'“”‘’]+|["'“”‘’]+$/g, '').trim();
+    const queryVariants = new Set<string>([trimmed]);
+    if (unquoted && unquoted !== trimmed) queryVariants.add(unquoted);
+
+    const dashParts = unquoted.match(/^(.+?)\s*[-–—]\s*(.+)$/);
+    if (dashParts) {
+      const left = dashParts[1].trim();
+      const right = dashParts[2].trim();
+      if (left && right) {
+        queryVariants.add(left + ' ' + right);
+        queryVariants.add(right + ' ' + left);
+      }
+    }
+
+    const words = unquoted.split(/\s+/).filter(Boolean);
+    for (let split = 1; split < words.length && queryVariants.size < 8; split += 1) {
+      const left = words.slice(0, split).join(' ').trim();
+      const right = words.slice(split).join(' ').trim();
+      if (left && right) queryVariants.add(right + ' ' + left);
+    }
+
+    const featureMatch = unquoted.match(/^(.*?)\s+(?:feat\.?|ft\.?|featuring|with)\s+(.*?)$/i);
+    if (featureMatch) {
+      const lead = featureMatch[1].trim();
+      const feature = featureMatch[2].trim();
+      if (lead) queryVariants.add(lead);
+      if (feature) queryVariants.add(feature + ' ' + lead);
+    }
+
+    const searchQueries = [...queryVariants].map((q) => q.trim()).filter(Boolean).slice(0, 8);
+    const queryTerms = cleanString(unquoted)
+      .split(/\s+/)
+      .filter((word) => word.length > 1 && !['the', 'and', 'with', 'feat', 'ft', 'featuring', 'official', 'audio', 'song', 'track'].includes(word));
+    const explicitlyRequestsAlternate = /\b(karaoke|cover|tribute|instrumental|backing)\b/i.test(unquoted);
     const results: ResolvedTrack[] = [];
     const seenKeys = new Set<string>();
 
-    try {
-      const itunesRes = await this.fetchFn(
-        `https://itunes.apple.com/search?term=${encodeURIComponent(trimmed)}&entity=song&limit=${Math.min(25, Math.max(10, limit + offset))}`,
-        { signal: AbortSignal.timeout(8000) },
-      );
-      if (itunesRes.ok) {
-        const itunesData = (await itunesRes.json()) as any;
-        for (const item of itunesData.results ?? []) {
-          const releaseDate =
-            typeof item.releaseDate === 'string' && item.releaseDate.trim()
-              ? item.releaseDate.slice(0, 10)
-              : undefined;
-          const releaseYear = releaseDate ? new Date(releaseDate).getFullYear() : undefined;
-          const canon = normalizeCanonicalMetadata({
-            title: item.trackName,
-            artist: item.artistName,
-            album: item.collectionName,
-            albumArtist: item.collectionArtistName,
-            trackNumber: item.trackNumber,
-            totalTracks: item.trackCount,
-            discNumber: item.discNumber,
-            releaseYear,
-            releaseDate,
-            genre: item.primaryGenreName,
-            duration: item.trackTimeMillis,
-            artworkUrl:
-              typeof item.artworkUrl100 === 'string'
-                ? item.artworkUrl100.replace('100x100bb', '600x600bb')
-                : undefined,
-            provenance: 'itunes',
-            sourceType: 'search',
-          });
-          const dedupKey = `${cleanString(canon.artist)}::${cleanString(canon.title)}`;
-          if (seenKeys.has(dedupKey)) continue;
-          seenKeys.add(dedupKey);
-          results.push({
-            id: `itunes_${item.trackId ?? results.length}`,
-            title: canon.title,
-            artist: canon.artist,
-            artists: canon.artists ?? [canon.artist],
-            albumArtist: canon.albumArtist ?? null,
-            album: canon.album ?? null,
-            trackNumber: canon.trackNumber ?? null,
-            totalTracks: canon.totalTracks ?? null,
-            discNumber: canon.discNumber ?? null,
-            releaseYear: canon.releaseYear ?? null,
-            releaseDate: canon.releaseDate ?? null,
-            genre: canon.genre ?? null,
-            provenance: 'itunes',
-            duration: canon.duration ?? 0,
-            source: 'youtube',
-            artworkUrl: canon.artworkUrl ?? null,
-          });
+    const itunesPages = await Promise.all(
+      searchQueries.map(async (searchQuery) => {
+        try {
+          const url =
+            'https://itunes.apple.com/search?term=' + encodeURIComponent(searchQuery) +
+            '&entity=song&limit=' + fetchLimit + '&offset=0';
+          const response = await this.fetchFn(url, { signal: AbortSignal.timeout(8000) });
+          if (!response.ok) return [];
+          const payload = (await response.json()) as { results?: any[] };
+          return Array.isArray(payload.results) ? payload.results : [];
+        } catch {
+          return [];
         }
-      }
-    } catch {
-      // Fall back to YouTube Music / InnerTube candidates below
-    }
+      }),
+    );
 
-    if (results.length < offset + limit) {
-      try {
-        const ytCandidates = await searchYouTubeCandidates(trimmed, this.fetchFn);
-        for (const cand of ytCandidates) {
-          const normalized = normalizeTopicTrackMetadata(cand.title, cand.artist);
-          const canon = normalizeCanonicalMetadata({
-            title: normalized.title,
-            artist: normalized.artist,
-            artists: normalized.artists,
-            album: cand.album,
-            duration: cand.duration,
-            artworkUrl: cand.thumbnailUrl,
-            provenance: 'youtube',
-            sourceType: 'youtube',
-          });
-          const dedupKey = `${cleanString(canon.artist)}::${cleanString(canon.title)}`;
-          if (seenKeys.has(dedupKey)) continue;
-          seenKeys.add(dedupKey);
-          results.push({
-            id: `yt_${cand.id}`,
-            title: canon.title,
-            artist: canon.artist,
-            artists: canon.artists ?? [canon.artist],
-            albumArtist: canon.albumArtist ?? null,
-            album: canon.album ?? null,
-            provenance: 'youtube',
-            duration: canon.duration ?? 0,
-            source: 'youtube',
-            youtubeUrl: cand.url,
-            artworkUrl: canon.artworkUrl ?? null,
-          });
+    for (const items of itunesPages) {
+      for (const item of items) {
+        const rawTitle = typeof item.trackName === 'string' ? item.trackName.trim() : '';
+        const rawArtist = typeof item.artistName === 'string' ? item.artistName.trim() : '';
+        if (!rawTitle || !rawArtist) continue;
+
+        const candidateText = rawTitle + ' ' + rawArtist;
+        if (
+          !explicitlyRequestsAlternate &&
+          /\b(karaoke|cover|tribute|made famous by|in the style of|instrumental|backing track)\b/i.test(candidateText)
+        ) {
+          continue;
         }
-      } catch {
-        // Ignore search error
+
+        const cleanTitle = cleanString(rawTitle);
+        const cleanArtist = cleanString(rawArtist);
+        if (queryTerms.length > 0 && !queryTerms.every((term) => cleanTitle.includes(term) || cleanArtist.includes(term))) {
+          continue;
+        }
+
+        const dedupKey = cleanArtist + '::' + cleanTitle;
+        if (seenKeys.has(dedupKey)) continue;
+        seenKeys.add(dedupKey);
+
+        const releaseDate =
+          typeof item.releaseDate === 'string' && item.releaseDate.trim()
+            ? item.releaseDate.slice(0, 10)
+            : undefined;
+        const releaseYear = releaseDate ? new Date(releaseDate).getFullYear() : undefined;
+        const artworkUrl =
+          typeof item.artworkUrl100 === 'string'
+            ? item.artworkUrl100.replace('100x100bb', '600x600bb')
+            : undefined;
+        const canon = normalizeCanonicalMetadata({
+          title: rawTitle,
+          artist: rawArtist,
+          album: item.collectionName,
+          albumArtist: item.collectionArtistName,
+          trackNumber: item.trackNumber,
+          totalTracks: item.trackCount,
+          discNumber: item.discNumber,
+          releaseYear,
+          releaseDate,
+          genre: item.primaryGenreName,
+          duration: item.trackTimeMillis,
+          artworkUrl: artworkUrl && isValidArtworkUrl(artworkUrl) ? artworkUrl : undefined,
+          provenance: 'itunes',
+          sourceType: 'search',
+        });
+
+        results.push({
+          id: 'itunes_' + (item.trackId ?? results.length),
+          title: canon.title,
+          artist: canon.artist,
+          artists: canon.artists ?? [canon.artist],
+          albumArtist: canon.albumArtist ?? null,
+          album: canon.album ?? null,
+          trackNumber: canon.trackNumber ?? null,
+          totalTracks: canon.totalTracks ?? null,
+          discNumber: canon.discNumber ?? null,
+          releaseYear: canon.releaseYear ?? null,
+          releaseDate: canon.releaseDate ?? null,
+          genre: canon.genre ?? null,
+          isrc: canon.isrc ?? null,
+          provenance: 'itunes',
+          duration: canon.duration ?? 0,
+          source: 'itunes',
+          artworkUrl: canon.artworkUrl ?? null,
+        });
       }
     }
 
-    return results.slice(offset, offset + limit);
+    return results.slice(pageOffset, pageOffset + pageLimit);
   }
 }

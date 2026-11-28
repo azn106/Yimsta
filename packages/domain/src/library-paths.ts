@@ -138,12 +138,16 @@ export function stripAudioVariantSuffix(stem: string): string {
       /\s*[\(\[\{]\s*(?:official\s+)?(?:instrumental|inst\.?|karaoke|backing\s+version|backing\s+track|backing|vocals?|vocal|acapella|acappella)\s*(?:version|track)?\s*[\)\]\}]\s*$/gi,
       '',
     )
+    .replace(
+      /\s*[-–—]\s*(?:official\s+)?(?:instrumental|inst\.?|karaoke|backing\s+version|backing\s+track|backing|vocals?|vocal|acapella|acappella)\s*$/gi,
+      '',
+    )
     .trim();
 }
 
 /**
- * Computes the canonical sidecar base path (without extension) for .lrc / .elrc.lrc files.
- * Ensures instrumental paths write `<Artist> - <Song>.lrc` rather than `<Artist> - <Song> (Instrumental).lrc`.
+ * Computes the canonical sidecar base path (without extension) for .lrc / .elrc files.
+ * Both legacy parenthesized and current dash-suffixed instrumental filenames resolve to the same song stem.
  */
 export function resolveSidecarStemPath(audioFilePath: string): string {
   const dir = path.dirname(audioFilePath);
@@ -250,13 +254,17 @@ export interface ResolvedTrackLibraryPaths {
   trackStem: string;
   originalPath: string;
   instrumentalPath: string;
+  artworkPath: string;
   reusedLegacyFlat: boolean;
 }
 
 /**
- * Resolves authoritative library file destinations for a track download:
- * - Reuses existing valid legacy flat files (`<libraryRoot>/<Artist> - <Title>.mp3`) in place without moving them
- * - Otherwise targets `<libraryRoot>/<Primary Artist>/<Artist> - <Title>.mp3` & `(Instrumental).mp3`
+ * Resolves authoritative library file destinations:
+ * - New files use <libraryRoot>/<Primary Artist>/<Title>.mp3
+ * - Instrumentals use <Title> - Instrumental.mp3
+ * - Artwork and lyric sidecars use <Title>.jpg, <Title>.lrc, and <Title>.elrc
+ * - Existing legacy names are reused in place and never moved
+ * - Collisions receive a numeric suffix instead of overwriting another song
  */
 export async function resolveTrackLibraryPaths(params: {
   libraryRoot: string;
@@ -274,95 +282,183 @@ export async function resolveTrackLibraryPaths(params: {
     params.albumArtist,
   );
   const displayArtist = (params.artist || '').trim() || primaryArtist;
-  const trackStem = sanitizeSafeFilename(`${displayArtist} - ${params.title}`);
+  const legacyTrackStem = sanitizeSafeFilename(displayArtist + ' - ' + params.title);
+  const titleTrackStem = sanitizeSafeFilename(params.title);
   const absRoot = path.resolve(params.libraryRoot);
 
-  // 1. Check if catalog already points to a valid path inside this library root
+  const pathsForStem = (dir: string, stem: string, instrumentalSuffix: string) => ({
+    originalPath: path.join(dir, stem + '.' + ext),
+    instrumentalPath: path.join(dir, stem + instrumentalSuffix + '.mp3'),
+    artworkPath: path.join(dir, stem + '.jpg'),
+  });
+
+  // 1. Preserve an existing catalog path exactly; never rename or migrate old media.
   if (params.existingSong) {
     const existingCandidates = [
       params.existingSong.mainAudioPath,
       params.existingSong.instrumentalAudioPath,
     ];
     for (const candidate of existingCandidates) {
-      if (!candidate || !fsSync.existsSync(candidate)) continue;
-      if (!(await isPathWithinRoot(candidate, absRoot))) continue;
+      if (!candidate) continue;
       const existingDir = path.dirname(candidate);
-      const isFlat = path.resolve(existingDir) === absRoot;
+      const resolvedDir = path.resolve(existingDir);
+      const relativeDir = path.relative(absRoot, resolvedDir);
+      const lexicallyWithinRoot =
+        relativeDir === '' ||
+        (!relativeDir.startsWith('..') && !path.isAbsolute(relativeDir));
+      if (!lexicallyWithinRoot) continue;
+      if (
+        fsSync.existsSync(existingDir) &&
+        !(await isPathWithinRoot(existingDir, absRoot))
+      ) {
+        continue;
+      }
+      if (
+        fsSync.existsSync(candidate) &&
+        !(await isPathWithinRoot(candidate, absRoot))
+      ) {
+        continue;
+      }
+
+      await fs.mkdir(existingDir, { recursive: true });
+      const isFlat = resolvedDir === absRoot;
       const existingBase = stripAudioVariantSuffix(
         path.basename(candidate, path.extname(candidate)),
       );
-      const origExt =
-        candidate === params.existingSong.mainAudioPath
-          ? path.extname(candidate).replace(/^\./, '') || ext
+      const isLegacyPrefixed =
+        existingBase.toLocaleLowerCase().startsWith((displayArtist + ' - ').toLocaleLowerCase()) ||
+        existingBase.toLocaleLowerCase().startsWith((primaryArtist + ' - ').toLocaleLowerCase());
+      const instrumentalSuffix = isLegacyPrefixed ? ' (Instrumental)' : ' - Instrumental';
+      const mainPath = params.existingSong.mainAudioPath;
+      const instrumentalPath = params.existingSong.instrumentalAudioPath;
+      const mainPathIsSafe =
+        Boolean(mainPath) &&
+        path.relative(absRoot, path.resolve(mainPath!)) !== '..' &&
+        !path.relative(absRoot, path.resolve(mainPath!)).startsWith('..') &&
+        (!fsSync.existsSync(mainPath!) || (await isPathWithinRoot(mainPath!, absRoot)));
+      const instrumentalPathIsSafe =
+        Boolean(instrumentalPath) &&
+        !path.relative(absRoot, path.resolve(instrumentalPath!)).startsWith('..') &&
+        (!fsSync.existsSync(instrumentalPath!) || (await isPathWithinRoot(instrumentalPath!, absRoot)));
+      const originalExt =
+        mainPath && mainPathIsSafe
+          ? path.extname(mainPath).replace(/^\./, '') || ext
           : ext;
       return {
         artistDir: existingDir,
         primaryArtist,
-        trackStem: existingBase || trackStem,
+        trackStem: existingBase || titleTrackStem,
         originalPath:
-          params.existingSong.mainAudioPath &&
-          (await isPathWithinRoot(params.existingSong.mainAudioPath, absRoot))
-            ? params.existingSong.mainAudioPath
-            : path.join(existingDir, `${existingBase || trackStem}.${origExt}`),
+          mainPath && mainPathIsSafe
+            ? mainPath
+            : path.join(existingDir, (existingBase || titleTrackStem) + '.' + originalExt),
         instrumentalPath:
-          params.existingSong.instrumentalAudioPath &&
-          (await isPathWithinRoot(params.existingSong.instrumentalAudioPath, absRoot))
-            ? params.existingSong.instrumentalAudioPath
-            : path.join(existingDir, `${existingBase || trackStem} (Instrumental).mp3`),
+          instrumentalPath && instrumentalPathIsSafe
+            ? instrumentalPath
+            : path.join(existingDir, (existingBase || titleTrackStem) + instrumentalSuffix + '.mp3'),
+        artworkPath: path.join(existingDir, (existingBase || titleTrackStem) + '.jpg'),
         reusedLegacyFlat: isFlat,
       };
     }
   }
 
-  // 2. Check existing artist subfolder match first
+  // 2. Reuse legacy nested artist-folder filenames in place.
   const artistDirCandidate = await resolveArtistDirectory(absRoot, primaryArtist, {
     createIfMissing: false,
   });
-  const nestedOriginal = path.join(artistDirCandidate, `${trackStem}.${ext}`);
-  const nestedInstrumental = path.join(artistDirCandidate, `${trackStem} (Instrumental).mp3`);
-  if (fsSync.existsSync(nestedOriginal) || fsSync.existsSync(nestedInstrumental)) {
+  const legacyNested = pathsForStem(artistDirCandidate, legacyTrackStem, ' (Instrumental)');
+  const legacyNestedAltInstrumental = path.join(
+    artistDirCandidate,
+    legacyTrackStem + ' - Instrumental.mp3',
+  );
+  const legacyNestedOriginalExists =
+    fsSync.existsSync(legacyNested.originalPath) &&
+    (await isPathWithinRoot(legacyNested.originalPath, absRoot));
+  const legacyNestedInstrumentalExists =
+    fsSync.existsSync(legacyNested.instrumentalPath) &&
+    (await isPathWithinRoot(legacyNested.instrumentalPath, absRoot));
+  const legacyNestedAltInstrumentalExists =
+    fsSync.existsSync(legacyNestedAltInstrumental) &&
+    (await isPathWithinRoot(legacyNestedAltInstrumental, absRoot));
+  if (
+    legacyNestedOriginalExists ||
+    legacyNestedInstrumentalExists ||
+    legacyNestedAltInstrumentalExists
+  ) {
     const ensuredDir = await resolveArtistDirectory(absRoot, primaryArtist, {
       createIfMissing: true,
     });
     return {
       artistDir: ensuredDir,
       primaryArtist,
-      trackStem,
-      originalPath: path.join(ensuredDir, `${trackStem}.${ext}`),
-      instrumentalPath: path.join(ensuredDir, `${trackStem} (Instrumental).mp3`),
+      trackStem: legacyTrackStem,
+      originalPath: path.join(ensuredDir, legacyTrackStem + '.' + ext),
+      instrumentalPath:
+        (legacyNestedInstrumentalExists
+          ? path.join(ensuredDir, legacyTrackStem + ' (Instrumental).mp3')
+          : legacyNestedAltInstrumentalExists
+            ? path.join(ensuredDir, legacyTrackStem + ' - Instrumental.mp3')
+            : path.join(ensuredDir, legacyTrackStem + ' (Instrumental).mp3')),
+      artworkPath: path.join(ensuredDir, legacyTrackStem + '.jpg'),
       reusedLegacyFlat: false,
     };
   }
 
-  // 3. Check legacy flat files in library root (preserve in place without moving!)
-  const flatOriginal = path.join(absRoot, `${trackStem}.${ext}`);
-  const flatInstrumental = path.join(absRoot, `${trackStem} (Instrumental).mp3`);
+  // 3. Reuse legacy flat filenames in the library root without moving them.
+  const legacyFlat = pathsForStem(absRoot, legacyTrackStem, ' (Instrumental)');
+  const legacyFlatAltInstrumental = path.join(absRoot, legacyTrackStem + ' - Instrumental.mp3');
   if (
-    (fsSync.existsSync(flatOriginal) && (await isPathWithinRoot(flatOriginal, absRoot))) ||
-    (fsSync.existsSync(flatInstrumental) && (await isPathWithinRoot(flatInstrumental, absRoot)))
+    (fsSync.existsSync(legacyFlat.originalPath) &&
+      (await isPathWithinRoot(legacyFlat.originalPath, absRoot))) ||
+    (fsSync.existsSync(legacyFlat.instrumentalPath) &&
+      (await isPathWithinRoot(legacyFlat.instrumentalPath, absRoot))) ||
+    (fsSync.existsSync(legacyFlatAltInstrumental) &&
+      (await isPathWithinRoot(legacyFlatAltInstrumental, absRoot)))
   ) {
     return {
       artistDir: absRoot,
       primaryArtist,
-      trackStem,
-      originalPath: flatOriginal,
-      instrumentalPath: flatInstrumental,
+      trackStem: legacyTrackStem,
+      originalPath: legacyFlat.originalPath,
+      instrumentalPath: fsSync.existsSync(legacyFlat.instrumentalPath)
+        ? legacyFlat.instrumentalPath
+        : fsSync.existsSync(legacyFlatAltInstrumental)
+          ? legacyFlatAltInstrumental
+          : legacyFlat.instrumentalPath,
+      artworkPath: legacyFlat.artworkPath,
       reusedLegacyFlat: true,
     };
   }
 
-  // 4. New track: place into `<libraryRoot>/<Primary Artist>/`
+  // 4. New files use title-only names. If any related asset already exists, pick
+  // a collision-safe suffix rather than overwriting a different song.
   const ensuredDir = await resolveArtistDirectory(absRoot, primaryArtist, {
     createIfMissing: true,
   });
-  return {
-    artistDir: ensuredDir,
-    primaryArtist,
-    trackStem,
-    originalPath: path.join(ensuredDir, `${trackStem}.${ext}`),
-    instrumentalPath: path.join(ensuredDir, `${trackStem} (Instrumental).mp3`),
-    reusedLegacyFlat: false,
-  };
+  let trackStem = titleTrackStem;
+  let suffix = 2;
+  while (true) {
+    const candidatePaths = pathsForStem(ensuredDir, trackStem, ' - Instrumental');
+    const collisionPaths = [
+      candidatePaths.originalPath,
+      candidatePaths.instrumentalPath,
+      candidatePaths.artworkPath,
+      path.join(ensuredDir, trackStem + '.lrc'),
+      path.join(ensuredDir, trackStem + '.elrc'),
+      path.join(ensuredDir, trackStem + '.elrc.lrc'),
+    ];
+    if (!collisionPaths.some((candidate) => fsSync.existsSync(candidate))) {
+      return {
+        artistDir: ensuredDir,
+        primaryArtist,
+        trackStem,
+        ...candidatePaths,
+        reusedLegacyFlat: false,
+      };
+    }
+    trackStem = sanitizeSafeFilename(titleTrackStem + ' (' + suffix + ')');
+    suffix += 1;
+  }
 }
 
 /**

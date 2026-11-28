@@ -30,6 +30,28 @@ import { DomainAuthError, type UserRepositoryPort } from './auth-service.js';
 import { StaleReplacementError, type MediaAssetRepositoryPort } from './media-storage.js';
 import { SessionDomainError, type SessionRepositoryPort } from './session-coordinator.js';
 import type { CatalogRepositoryPort } from './catalog-service.js';
+
+type ArtistDbRow = {
+  id: number;
+  name: string;
+  artwork_path?: string | null;
+  artwork_source?: string | null;
+  artwork_source_url?: string | null;
+  artwork_verified?: boolean | null;
+  musicbrainz_id?: string | null;
+};
+
+function mapArtistRecord(row: ArtistDbRow): ArtistRecord {
+  return {
+    id: row.id,
+    name: row.name,
+    artworkPath: row.artwork_path ?? null,
+    artworkSource: row.artwork_source ?? null,
+    artworkSourceUrl: row.artwork_source_url ?? null,
+    artworkVerified: row.artwork_verified ?? false,
+    musicbrainzId: row.musicbrainz_id ?? null,
+  };
+}
 import {
   DEFAULT_RUNTIME_PIPELINE_SETTINGS,
   getAllowedDownloadTrackSourceStatuses,
@@ -1394,18 +1416,47 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
       'SELECT * FROM artists WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 1',
       [trimmed],
     );
-    if (existing.rows[0]) {
-      return {
-        id: existing.rows[0].id,
-        name: existing.rows[0].name,
-        artworkPath: existing.rows[0].artwork_path,
-      };
-    }
+    if (existing.rows[0]) return mapArtistRecord(existing.rows[0]);
     const ins = await this.db.query(
       'INSERT INTO artists (name) VALUES ($1) ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING *',
       [trimmed],
     );
-    return { id: ins.rows[0].id, name: ins.rows[0].name, artworkPath: ins.rows[0].artwork_path };
+    return mapArtistRecord(ins.rows[0]);
+  }
+
+  async findArtistById(id: number): Promise<ArtistRecord | null> {
+    const result = await this.db.query('SELECT * FROM artists WHERE id = $1 LIMIT 1', [id]);
+    return result.rows[0] ? mapArtistRecord(result.rows[0]) : null;
+  }
+
+  async updateArtistArtwork(
+    id: number,
+    patch: Partial<Pick<ArtistRecord, 'artworkPath' | 'artworkSource' | 'artworkSourceUrl' | 'artworkVerified' | 'musicbrainzId'>>,
+  ): Promise<ArtistRecord | null> {
+    const result = await this.db.query(
+      `UPDATE artists SET
+         artwork_path = CASE WHEN $2::boolean THEN $3 ELSE artwork_path END,
+         artwork_source = CASE WHEN $4::boolean THEN $5 ELSE artwork_source END,
+         artwork_source_url = CASE WHEN $6::boolean THEN $7 ELSE artwork_source_url END,
+         artwork_verified = CASE WHEN $8::boolean THEN $9 ELSE artwork_verified END,
+         musicbrainz_id = CASE WHEN $10::boolean THEN $11 ELSE musicbrainz_id END
+       WHERE id = $1
+       RETURNING *`,
+      [
+        id,
+        patch.artworkPath !== undefined,
+        patch.artworkPath ?? null,
+        patch.artworkSource !== undefined,
+        patch.artworkSource ?? null,
+        patch.artworkSourceUrl !== undefined,
+        patch.artworkSourceUrl ?? null,
+        patch.artworkVerified !== undefined,
+        patch.artworkVerified ?? false,
+        patch.musicbrainzId !== undefined,
+        patch.musicbrainzId ?? null,
+      ],
+    );
+    return result.rows[0] ? mapArtistRecord(result.rows[0]) : null;
   }
 
   async getOrCreateAlbum(params: {
@@ -1441,9 +1492,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
        ORDER BY a.name ASC`,
     );
     return res.rows.map((r) => ({
-      id: r.id,
-      name: r.name,
-      artworkPath: r.artwork_path,
+      ...mapArtistRecord(r),
       songCount: r.song_count,
     }));
   }
@@ -1537,9 +1586,35 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
     return this.db.withTransaction(async (_tx, client) => {
       const existing = await client.query(
         `SELECT * FROM songs
-         WHERE library_id = $1 AND (main_audio_path = $2 OR instrumental_audio_path = $2 OR (normalized_title = $3 AND artist_id = $4))
+         WHERE library_id = $1 AND (
+           main_audio_path = $2
+           OR instrumental_audio_path = $2
+           OR (
+             normalized_title = $3
+             AND artist_id = $4
+             AND (
+               ($6::text IS NOT NULL AND upper(isrc) = upper($6))
+               OR (
+                 album_id IS NOT DISTINCT FROM $5
+                 AND (isrc IS NULL OR $6::text IS NULL OR upper(isrc) = upper($6))
+                 AND (track_number IS NULL OR $7::int IS NULL OR track_number = $7)
+                 AND ($8::int <= 0 OR duration <= 0 OR abs(duration - $8::int) <= 30)
+               )
+             )
+           )
+         )
+         ORDER BY CASE WHEN main_audio_path = $2 OR instrumental_audio_path = $2 THEN 0 ELSE 1 END, id
          LIMIT 1`,
-        [params.libraryId, params.audioPath, params.normalizedTitle, params.primaryArtistId],
+        [
+          params.libraryId,
+          params.audioPath,
+          params.normalizedTitle,
+          params.primaryArtistId,
+          params.albumId,
+          params.isrc ?? null,
+          params.trackNumber ?? null,
+          params.duration,
+        ],
       );
 
       let songRow: any;
@@ -1646,11 +1721,22 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
       `SELECT a.* FROM artists a INNER JOIN song_artists sa ON sa.artist_id = a.id WHERE sa.song_id = $1 ORDER BY sa.position ASC`,
       [songId],
     );
-    return res.rows.map((r) => ({ id: r.id, name: r.name, artworkPath: r.artwork_path }));
+    return res.rows.map((r) => mapArtistRecord(r));
   }
 
   async getAlbumById(albumId: number): Promise<AlbumRecord | null> {
     const res = await this.db.query('SELECT * FROM albums WHERE id = $1 LIMIT 1', [albumId]);
+    const r = res.rows[0];
+    return r
+      ? { id: r.id, artistId: r.artist_id, title: r.title, year: r.year, artworkPath: r.artwork_path }
+      : null;
+  }
+
+  async updateAlbumArtwork(id: number, artworkPath: string | null): Promise<AlbumRecord | null> {
+    const res = await this.db.query(
+      'UPDATE albums SET artwork_path = $2 WHERE id = $1 RETURNING *',
+      [id, artworkPath],
+    );
     const r = res.rows[0];
     return r
       ? { id: r.id, artistId: r.artist_id, title: r.title, year: r.year, artworkPath: r.artwork_path }
@@ -2007,13 +2093,26 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
     });
   }
 
-  async clearTerminalDownloadHistory(): Promise<number> {
-    // Active jobs are deliberately preserved. The FK cascade removes their
-    // track-history rows only for terminal parent jobs.
-    const res = await this.db.query(
-      `DELETE FROM download_jobs WHERE status IN ('ready', 'failed', 'cancelled') RETURNING id`,
-    );
+  async clearTerminalDownloadHistory(userId?: number): Promise<number> {
+    // Active jobs are deliberately preserved. Non-admin callers pass their
+    // own user id so history cleanup cannot affect another account.
+    const res =
+      userId === undefined
+        ? await this.db.query(
+            `DELETE FROM download_jobs WHERE status IN ('ready', 'failed', 'cancelled') RETURNING id`,
+          )
+        : await this.db.query(
+            `DELETE FROM download_jobs WHERE user_id = $1 AND status IN ('ready', 'failed', 'cancelled') RETURNING id`,
+            [userId],
+          );
     return res.rowCount ?? res.rows.length;
+  }
+
+  async updateDownloadTrackSource(trackJobId: string, youtubeUrl: string): Promise<void> {
+    await this.db.query(
+      'UPDATE download_track_jobs SET youtube_url = $2, updated_at = now() WHERE id = $1',
+      [trackJobId, youtubeUrl],
+    );
   }
 
   async updateDownloadTrackStatusWithOutbox(params: {

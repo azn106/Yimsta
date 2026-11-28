@@ -44,6 +44,7 @@ services:
       HF_HOME: /data/cache/huggingface
     volumes:
       - yimsta_storage:/data
+      - ./data/media:/library-media
     deploy:
       resources:
         reservations:
@@ -80,6 +81,12 @@ services:
       AUDIO_ENGINE_TIMEOUT_MS: ${AUDIO_ENGINE_TIMEOUT_MS:-600000}
       GPU_SEPARATION_ENABLED: ${GPU_SEPARATION_ENABLED:-true}
       DATA_DIR: /data
+      FANART_TV_API_KEY: ${FANART_TV_API_KEY:-}
+      SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
+      SPOTIFY_CLIENT_SECRET: ${SPOTIFY_CLIENT_SECRET:-}
+      MUSIXMATCH_USER_TOKEN: ${MUSIXMATCH_USER_TOKEN:-}
+      MUSIXMATCH_TOKEN: ${MUSIXMATCH_TOKEN:-}
+      MUSIXMATCH_TOKEN_PATH: ${MUSIXMATCH_TOKEN_PATH:-/data/cache/.musixmatch_token}
       PREVIEW_MODE: "false"
       TRUST_PROXY: ${TRUST_PROXY:-true}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (min 32 chars) in .env before starting Yimsta}
@@ -94,6 +101,7 @@ services:
     volumes:
       - yimsta_storage:/data
       - ./yimsta-media:/media
+      - ./data/media:/library-media
     healthcheck:
       test:
         - CMD-SHELL
@@ -127,14 +135,21 @@ services:
       AUDIO_ENGINE_TIMEOUT_MS: ${AUDIO_ENGINE_TIMEOUT_MS:-600000}
       GPU_SEPARATION_ENABLED: ${GPU_SEPARATION_ENABLED:-true}
       DATA_DIR: /data
+      YTDLP_BIN_PATH: ${YTDLP_BIN_PATH:-/usr/local/bin/yt-dlp}
+      SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
+      SPOTIFY_CLIENT_SECRET: ${SPOTIFY_CLIENT_SECRET:-}
+      MUSIXMATCH_USER_TOKEN: ${MUSIXMATCH_USER_TOKEN:-}
+      MUSIXMATCH_TOKEN: ${MUSIXMATCH_TOKEN:-}
+      MUSIXMATCH_TOKEN_PATH: ${MUSIXMATCH_TOKEN_PATH:-/data/cache/.musixmatch_token}
       PREVIEW_MODE: "false"
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (min 32 chars) in .env before starting Yimsta}
       GUEST_JWT_SECRET: ${GUEST_JWT_SECRET:?Set GUEST_JWT_SECRET (min 32 chars, distinct) in .env before starting Yimsta}
     volumes:
       - yimsta_storage:/data
       - ./yimsta-media:/media
+      - ./data/media:/library-media
     healthcheck:
-      test: ["CMD-SHELL", "grep -qa 'apps/worker/dist/main.js' /proc/1/cmdline || exit 1"]
+      test: ["CMD-SHELL", "grep -qa 'apps/worker/dist/main.js' /proc/1/cmdline && test -x \"${YTDLP_BIN_PATH:-/usr/local/bin/yt-dlp}\" && command -v ffmpeg >/dev/null 2>&1 || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 5

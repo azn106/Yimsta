@@ -293,12 +293,12 @@ describe('Phase 3: Download & Instrumental Metadata, Artwork & Lyrics Parity', (
     expect(typeof capturedSeparateBody?.artwork_path).toBe('string');
 
     const song = (await catalogRepo.listSongs())[0];
-    expect(song.mainAudioPath).toBe(path.join(libDir, 'SZA', 'SZA, Justin Bieber - Snooze.mp3'));
+    expect(song.mainAudioPath).toBe(path.join(libDir, 'SZA', 'Snooze.mp3'));
     expect(song.instrumentalAudioPath).toBe(
-      path.join(libDir, 'SZA', 'SZA, Justin Bieber - Snooze (Instrumental).mp3'),
+      path.join(libDir, 'SZA', 'Snooze - Instrumental.mp3'),
     );
-    expect(fsSync.existsSync(path.join(libDir, 'SZA', 'SZA, Justin Bieber - Snooze.lrc'))).toBe(true);
-    expect(fsSync.existsSync(path.join(libDir, 'SZA', 'SZA, Justin Bieber - Snooze.elrc.lrc'))).toBe(
+    expect(fsSync.existsSync(path.join(libDir, 'SZA', 'Snooze.lrc'))).toBe(true);
+    expect(fsSync.existsSync(path.join(libDir, 'SZA', 'Snooze.elrc'))).toBe(
       true,
     );
 

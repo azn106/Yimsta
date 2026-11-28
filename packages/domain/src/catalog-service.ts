@@ -9,7 +9,7 @@ import {
   parseArtists,
   isLrcContentValid,
 } from '@yimsta/shared';
-import { matchesSidecarLyricStem } from './library-paths.js';
+import { isPathWithinRoot, matchesSidecarLyricStem, resolveArtistDirectory } from './library-paths.js';
 import type {
   SongDto,
   SongFilterQuery,
@@ -89,6 +89,12 @@ export interface CatalogRepositoryPort {
   updateLibraryScanTimestamp(id: number, at: Date): Promise<void>;
 
   getOrCreateArtist(name: string): Promise<ArtistRecord>;
+  findArtistById(id: number): Promise<ArtistRecord | null>;
+  updateArtistArtwork(
+    id: number,
+    patch: Partial<Pick<ArtistRecord, 'artworkPath' | 'artworkSource' | 'artworkSourceUrl' | 'artworkVerified' | 'musicbrainzId'>>,
+  ): Promise<ArtistRecord | null>;
+  updateAlbumArtwork(id: number, artworkPath: string | null): Promise<AlbumRecord | null>;
   getOrCreateAlbum(params: {
     artistId: number;
     title: string;
@@ -174,11 +180,27 @@ export interface CanonicalImportMetadata {
   artworkMime?: string;
 }
 
+export interface ArtistArtworkRefreshResult {
+  status: 'updated' | 'existing' | 'not_found' | 'skipped' | 'failed';
+  artistId: number;
+  artworkUrl: string | null;
+  musicbrainzId?: string | null;
+  reason?: string;
+}
+
 export class CatalogService {
+  private static musicBrainzRequestAt = 0;
+  private readonly fetchFn: typeof fetch;
+  private readonly fanartApiKey: string;
+
   constructor(
     private readonly repo: CatalogRepositoryPort,
     private readonly artworkDir: string,
-  ) {}
+    options: { fetchFn?: typeof fetch; fanartApiKey?: string } = {},
+  ) {
+    this.fetchFn = options.fetchFn ?? fetch;
+    this.fanartApiKey = options.fanartApiKey ?? process.env.FANART_TV_API_KEY ?? '';
+  }
 
   async saveArtworkBuffer(data: Buffer, mime?: string): Promise<string> {
     await fs.mkdir(this.artworkDir, { recursive: true });
@@ -202,6 +224,251 @@ export class CatalogService {
     const full = path.resolve(this.artworkDir, safeBase);
     if (!full.startsWith(path.resolve(this.artworkDir))) return null;
     return fsSync.existsSync(full) ? full : null;
+  }
+
+  async resolveArtistArtworkPath(artistId: number): Promise<string | null> {
+    const artist = await this.repo.findArtistById(artistId);
+    if (!artist) return null;
+
+    if (artist.artworkPath) {
+      const cached = await this.resolveArtworkFile(artist.artworkPath);
+      if (cached) return cached;
+    }
+
+    const localPath = await this.findLocalArtistArtwork(artist);
+    if (!localPath) return null;
+    try {
+      const buffer = await fs.readFile(localPath);
+      const artworkPath = await this.saveArtworkBuffer(buffer, this.imageMimeFromPath(localPath));
+      await this.repo.updateArtistArtwork(artistId, {
+        artworkPath,
+        artworkSource: 'local',
+        artworkSourceUrl: null,
+        artworkVerified: true,
+      });
+      return this.resolveArtworkFile(artworkPath);
+    } catch {
+      return null;
+    }
+  }
+
+  async resolveAlbumArtworkPath(albumId: number): Promise<string | null> {
+    const album = await this.repo.getAlbumById(albumId);
+    if (!album?.artworkPath) return null;
+    return this.resolveArtworkFile(album.artworkPath);
+  }
+
+  async refreshArtistArtwork(artistId: number): Promise<ArtistArtworkRefreshResult> {
+    const artist = await this.repo.findArtistById(artistId);
+    if (!artist) {
+      return { status: 'not_found', artistId, artworkUrl: null, reason: 'Artist not found' };
+    }
+
+    const localPath = await this.findLocalArtistArtwork(artist);
+    if (localPath) {
+      try {
+        const buffer = await fs.readFile(localPath);
+        const artworkPath = await this.saveArtworkBuffer(buffer, this.imageMimeFromPath(localPath));
+        await this.repo.updateArtistArtwork(artistId, {
+          artworkPath,
+          artworkSource: 'local',
+          artworkSourceUrl: null,
+          artworkVerified: true,
+        });
+        return {
+          status: 'updated',
+          artistId,
+          artworkUrl: '/api/artists/' + artistId + '/artwork',
+          musicbrainzId: artist.musicbrainzId ?? null,
+        };
+      } catch (error) {
+        return {
+          status: 'failed',
+          artistId,
+          artworkUrl: null,
+          reason: error instanceof Error ? error.message : 'Local artist artwork could not be read',
+        };
+      }
+    }
+
+    let musicbrainzId = artist.musicbrainzId ?? null;
+    try {
+      if (!musicbrainzId) {
+        musicbrainzId = await this.lookupMusicBrainzArtist(artist.name);
+        if (!musicbrainzId) {
+          return {
+            status: 'not_found',
+            artistId,
+            artworkUrl: null,
+            reason: 'No exact MusicBrainz artist match was found',
+          };
+        }
+        await this.repo.updateArtistArtwork(artistId, { musicbrainzId });
+      }
+
+      if (!this.fanartApiKey) {
+        return {
+          status: artist.artworkPath ? 'existing' : 'skipped',
+          artistId,
+          artworkUrl: artist.artworkPath ? '/api/artists/' + artistId + '/artwork' : null,
+          musicbrainzId,
+          reason: 'FANART_TV_API_KEY is not configured; local artwork remains available',
+        };
+      }
+
+      const fanartApiUrl = new URL('https://webservice.fanart.tv/v3/music/' + encodeURIComponent(musicbrainzId));
+      fanartApiUrl.searchParams.set('api-key', this.fanartApiKey);
+      const fanartResponse = await this.fetchFn(fanartApiUrl.toString(), {
+        headers: { 'User-Agent': 'Yimsta/1.0' },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!fanartResponse.ok) {
+        return {
+          status: 'failed',
+          artistId,
+          artworkUrl: null,
+          musicbrainzId,
+          reason: 'Fanart.tv request failed with HTTP ' + fanartResponse.status,
+        };
+      }
+
+      const fanartPayload = (await fanartResponse.json()) as {
+        artistthumb?: Array<{ url?: string }>;
+        artistbackground?: Array<{ url?: string }>;
+      };
+      const imageUrl =
+        fanartPayload.artistthumb?.find((item) => typeof item.url === 'string')?.url ??
+        fanartPayload.artistbackground?.find((item) => typeof item.url === 'string')?.url;
+      if (!imageUrl) {
+        return {
+          status: 'not_found',
+          artistId,
+          artworkUrl: null,
+          musicbrainzId,
+          reason: 'Fanart.tv has no artist thumbnail or background for this artist',
+        };
+      }
+
+      let parsedImageUrl: URL;
+      try {
+        parsedImageUrl = new URL(imageUrl);
+      } catch {
+        return { status: 'failed', artistId, artworkUrl: null, musicbrainzId, reason: 'Fanart.tv returned an invalid image URL' };
+      }
+      if (parsedImageUrl.protocol !== 'https:' || parsedImageUrl.hostname !== 'assets.fanart.tv') {
+        return { status: 'failed', artistId, artworkUrl: null, musicbrainzId, reason: 'Fanart.tv image host was rejected' };
+      }
+
+      const imageResponse = await this.fetchFn(parsedImageUrl.toString(), {
+        headers: { 'User-Agent': 'Yimsta/1.0' },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!imageResponse.ok) {
+        return {
+          status: 'failed',
+          artistId,
+          artworkUrl: null,
+          musicbrainzId,
+          reason: 'Artist artwork download failed with HTTP ' + imageResponse.status,
+        };
+      }
+      const mime = (imageResponse.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(mime)) {
+        return {
+          status: 'failed',
+          artistId,
+          artworkUrl: null,
+          musicbrainzId,
+          reason: 'Fanart.tv returned an unsupported image content type',
+        };
+      }
+      const buffer = Buffer.from(await imageResponse.arrayBuffer());
+      if (buffer.length === 0 || buffer.length > 10 * 1024 * 1024) {
+        return {
+          status: 'failed',
+          artistId,
+          artworkUrl: null,
+          musicbrainzId,
+          reason: 'Artist artwork size is invalid',
+        };
+      }
+
+      const artworkPath = await this.saveArtworkBuffer(buffer, mime);
+      await this.repo.updateArtistArtwork(artistId, {
+        artworkPath,
+        artworkSource: 'fanart.tv',
+        artworkSourceUrl: parsedImageUrl.toString(),
+        artworkVerified: true,
+        musicbrainzId,
+      });
+      return {
+        status: 'updated',
+        artistId,
+        artworkUrl: '/api/artists/' + artistId + '/artwork',
+        musicbrainzId,
+      };
+    } catch (error) {
+      return {
+        status: 'failed',
+        artistId,
+        artworkUrl: null,
+        musicbrainzId,
+        reason: error instanceof Error ? error.message : 'Artist artwork refresh failed',
+      };
+    }
+  }
+
+  private async findLocalArtistArtwork(artist: ArtistRecord): Promise<string | null> {
+    const libraries = await this.repo.listLibraries();
+    const names = ['artist.jpg', 'artist.jpeg', 'artist.png', 'artist.webp', 'folder.jpg'];
+    for (const library of libraries) {
+      const artistDir = await resolveArtistDirectory(library.path, artist.name, {
+        createIfMissing: false,
+      });
+      if (!fsSync.existsSync(artistDir)) continue;
+      for (const name of names) {
+        const candidate = path.join(artistDir, name);
+        if (!fsSync.existsSync(candidate)) continue;
+        if (await isPathWithinRoot(candidate, library.path)) return candidate;
+      }
+    }
+    return null;
+  }
+
+  private imageMimeFromPath(filePath: string): string {
+    const ext = path.extname(filePath).toLowerCase();
+    if (ext === '.png') return 'image/png';
+    if (ext === '.webp') return 'image/webp';
+    return 'image/jpeg';
+  }
+
+  private async lookupMusicBrainzArtist(artistName: string): Promise<string | null> {
+    const waitMs = Math.max(0, 1100 - (Date.now() - CatalogService.musicBrainzRequestAt));
+    if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+    CatalogService.musicBrainzRequestAt = Date.now();
+
+    const query = 'artist:"' + artistName.replace(/"/g, '') + '"';
+    const url =
+      'https://musicbrainz.org/ws/2/artist/?query=' +
+      encodeURIComponent(query) +
+      '&fmt=json&limit=10';
+    const response = await this.fetchFn(url, {
+      headers: { 'User-Agent': 'Yimsta/1.0' },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) return null;
+    const payload = (await response.json()) as {
+      artists?: Array<{ id?: string; name?: string; aliases?: Array<{ name?: string }> }>;
+    };
+    const normalize = (value: string) =>
+      value.normalize('NFKD').replace(/\p{M}/gu, '').toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    const target = normalize(artistName);
+    const exact = payload.artists?.find((candidate) => {
+      if (!candidate.id) return false;
+      if (candidate.name && normalize(candidate.name) === target) return true;
+      return Boolean(candidate.aliases?.some((alias) => alias.name && normalize(alias.name) === target));
+    });
+    return exact?.id ?? null;
   }
 
   async toSongDto(song: SongRecord): Promise<SongDto> {
@@ -233,8 +500,8 @@ export class CatalogService {
       lrcOffsetMs: song.lrcOffsetMs,
       elrcOffsetMs: song.elrcOffsetMs,
       artworkUrl: song.artworkPath ? `/api/songs/${song.id}/artwork` : null,
-      artistArtworkUrl: artistRows[0]?.artworkPath ? `/api/artists/${artistRows[0].id}/artwork` : null,
-      albumArtworkUrl: album?.artworkPath ? `/api/albums/${album.id}/artwork` : null,
+      artistArtworkUrl: artistRows[0] ? `/api/artists/${artistRows[0].id}/artwork` : null,
+      albumArtworkUrl: album ? `/api/albums/${album.id}/artwork` : null,
       year: song.year ?? null,
       trackNumber: song.trackNumber ?? null,
       discNumber: song.discNumber ?? null,
@@ -373,7 +640,26 @@ export class CatalogService {
   ): Promise<SongRecord> {
     const stat = await fs.stat(audioFullPath);
     const baseName = path.basename(audioFullPath, path.extname(audioFullPath));
-    let rawTitle = baseName;
+    const library = await this.repo.findLibraryById(libraryId);
+    if (!library) throw new Error(`Library ${libraryId} not found`);
+    const libraryRoot = path.resolve(library.path);
+    const parentDir = path.resolve(path.dirname(audioFullPath));
+    const parentRelative = path.relative(libraryRoot, parentDir);
+    const isArtistFolder =
+      Boolean(parentRelative) &&
+      !parentRelative.startsWith('..') &&
+      !path.isAbsolute(parentRelative) &&
+      !parentRelative.includes(path.sep);
+    const folderArtist = isArtistFolder ? path.basename(parentDir) : null;
+    let fallbackTitle = baseName;
+    if (folderArtist) {
+      const legacyPrefix = folderArtist + ' - ';
+      if (fallbackTitle.toLocaleLowerCase().startsWith(legacyPrefix.toLocaleLowerCase())) {
+        fallbackTitle = fallbackTitle.slice(legacyPrefix.length);
+      }
+      fallbackTitle = cleanSongTitle(fallbackTitle);
+    }
+    let rawTitle = fallbackTitle;
     let parsedArtists: string[] = [];
     let albumTitle = 'Unknown Album';
     let duration = 0;
@@ -421,12 +707,16 @@ export class CatalogService {
     }
 
     const variant = detectAudioVariant(baseName, rawTitle);
-    const dashMatch = baseName.match(
-      /^(.*?)\s*-\s*(.*?)(?:\s*[\(\[\{](?:Instrumental|Karaoke|Vocals|Backing|Inst|Inst\.)[^\)\]\}]*[\)\]\}])?$/i,
-    );
-    if (dashMatch) {
-      if (parsedArtists.length === 0 && dashMatch[1]) parsedArtists = parseArtists(dashMatch[1]);
-      if (rawTitle === baseName && dashMatch[2]) rawTitle = dashMatch[2].trim();
+    if (parsedArtists.length === 0 && folderArtist) {
+      parsedArtists = [folderArtist];
+    } else if (parsedArtists.length === 0 && !folderArtist) {
+      const dashMatch = baseName.match(
+        /^(.*?)\s*-\s*(.*?)(?:\s*[\(\[\{](?:Instrumental|Karaoke|Vocals|Backing|Inst|Inst\.)[^\)\]\}]*[\)\]\}])?$/i,
+      );
+      if (dashMatch) {
+        if (dashMatch[1]) parsedArtists = parseArtists(dashMatch[1]);
+        if (rawTitle === baseName && dashMatch[2]) rawTitle = dashMatch[2].trim();
+      }
     }
 
     if (canonical) {
@@ -448,6 +738,44 @@ export class CatalogService {
       }
     }
 
+    if (!artworkPath) {
+      const artworkDir = path.dirname(audioFullPath);
+      const artworkStems = [...new Set([cleanSongTitle(rawTitle), cleanSongTitle(baseName), baseName])].filter(Boolean);
+      const artworkExtensions = ['.jpg', '.jpeg', '.png', '.webp'];
+      for (const stem of artworkStems) {
+        let found = false;
+        for (const ext of artworkExtensions) {
+          const candidate = path.join(artworkDir, stem + ext);
+          if (!fsSync.existsSync(candidate)) continue;
+          if (!(await isPathWithinRoot(candidate, libraryRoot))) continue;
+          try {
+            const imageStat = await fs.stat(candidate);
+            if (!imageStat.isFile() || imageStat.size <= 0 || imageStat.size > 10 * 1024 * 1024) continue;
+            const imageBuffer = await fs.readFile(candidate);
+            const mime =
+              ext === '.png'
+                ? 'image/png'
+                : ext === '.webp'
+                  ? 'image/webp'
+                  : 'image/jpeg';
+            artworkPath = await this.saveArtworkBuffer(imageBuffer, mime);
+            found = true;
+            break;
+          } catch {
+            // Ignore unreadable sidecar artwork and continue to the next candidate.
+          }
+        }
+        if (found) break;
+      }
+    }
+
+    if (
+      folderArtist &&
+      (parsedArtists.length === 0 ||
+        parsedArtists.every((name) => name.trim().toLocaleLowerCase() === 'unknown artist'))
+    ) {
+      parsedArtists = [folderArtist];
+    }
     if (parsedArtists.length === 0) parsedArtists = ['Unknown Artist'];
     const title = cleanSongTitle(rawTitle);
     const normalizedTitle = normalizeSongTitle(title);
@@ -487,7 +815,8 @@ export class CatalogService {
       artworkPath,
     });
 
-    // Sidecar LRC / eLRC discovery in directory
+    // Sidecar LRC / eLRC discovery in directory. Prefer the canonical .elrc
+    // extension, but continue reading legacy .elrc.lrc files without migration.
     const dir = path.dirname(audioFullPath);
     const entries = await fs.readdir(dir, { withFileTypes: true });
     let lrcPath: string | undefined;
@@ -495,17 +824,25 @@ export class CatalogService {
     for (const entry of entries) {
       if (!entry.isFile()) continue;
       const lower = entry.name.toLowerCase();
-      if (!lower.endsWith('.elrc.lrc') && !lower.endsWith('.lrc')) continue;
-      const sideBase = lower.endsWith('.elrc.lrc')
+      const isLegacyElrc = lower.endsWith('.elrc.lrc');
+      const isElrc = lower.endsWith('.elrc') || isLegacyElrc;
+      const isLrc = lower.endsWith('.lrc') && !isLegacyElrc;
+      if (!isElrc && !isLrc) continue;
+      const sideBase = isLegacyElrc
         ? entry.name.slice(0, -9)
-        : entry.name.slice(0, -4);
+        : isElrc
+          ? entry.name.slice(0, -5)
+          : entry.name.slice(0, -4);
       if (matchesSidecarLyricStem(sideBase, baseName, normalizedTitle)) {
         const candidate = path.join(dir, entry.name);
         try {
           const content = await fs.readFile(candidate, 'utf8');
           if (isLrcContentValid(content)) {
-            if (lower.endsWith('.elrc.lrc')) elrcPath = candidate;
-            else lrcPath = candidate;
+            if (isElrc) {
+              if (!elrcPath || lower.endsWith('.elrc')) elrcPath = candidate;
+            } else {
+              lrcPath = candidate;
+            }
           }
         } catch {}
       }

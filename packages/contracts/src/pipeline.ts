@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 export const ResolveQuerySchema = z.object({
   query: z.string().trim().min(1).max(500),
-  limit: z.coerce.number().int().min(1).max(50).default(10),
+  limit: z.coerce.number().int().min(1).max(50).default(50),
   offset: z.coerce.number().int().min(0).default(0),
 });
 export type ResolveQueryRequest = z.infer<typeof ResolveQuerySchema>;
@@ -38,7 +38,7 @@ export const ResolvedTrackSchema = z.object({
   isrc: z.string().nullable().optional(),
   spotifyId: z.string().nullable().optional(),
   provenance: z.string().nullable().optional(),
-  source: z.enum(['spotify', 'youtube']),
+  source: z.enum(['spotify', 'itunes', 'youtube']),
   spotifyUrl: z.string().optional(),
   youtubeUrl: z.string().optional(),
   artworkUrl: z.string().nullable().default(null),
@@ -79,7 +79,6 @@ export type CreateDownloadJobRequest = z.infer<typeof CreateDownloadJobSchema>;
 
 export const ReplaceAudioRequestSchema = z.object({
   youtubeUrl: z.string().trim().min(1).max(500),
-  reSeparateInstrumental: z.boolean().default(true),
   refetchLyrics: z.boolean().default(false),
 });
 export type ReplaceAudioRequest = z.infer<typeof ReplaceAudioRequestSchema>;

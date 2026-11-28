@@ -7,6 +7,7 @@ import path from 'node:path';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createLogger } from '@yimsta/config';
+import { ResolveQuerySchema } from '@yimsta/contracts';
 import { InMemoryYimstaStore } from '@yimsta/db';
 import {
   CatalogService,
@@ -273,6 +274,15 @@ describe('Stages 3/4/5/7: Pipeline Consolidation Regression Suite', () => {
       `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
+if (args.includes('--dump-single-json')) {
+  process.stdout.write(JSON.stringify({
+    track: 'Snooze',
+    artist: 'SZA',
+    channel: 'SZA - Topic',
+    duration: 202,
+  }));
+  process.exit(0);
+}
 const c = fs.existsSync(${JSON.stringify(countFile)}) ? Number(fs.readFileSync(${JSON.stringify(countFile)}, 'utf8')) : 0;
 fs.writeFileSync(${JSON.stringify(countFile)}, String(c + 1));
 fs.writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify(args));
@@ -327,6 +337,136 @@ fs.copyFileSync(${JSON.stringify(realSamplePath)}, target);
     const capturedArgs = JSON.parse(await fs.readFile(argsFile, 'utf8')) as string[];
     expect(capturedArgs).toContain('--audio-quality');
     expect(capturedArgs[capturedArgs.indexOf('--audio-quality') + 1]).toBe('2');
+  });
+
+  it('Stage 3: rejects YouTube sources whose artist/channel metadata does not match', async () => {
+    const execDir = path.join(tmpRoot, 'ytdlp-reject-mismatch');
+    await fs.mkdir(execDir, { recursive: true });
+    const fakeBin = path.join(execDir, 'bad-ytdlp.cjs');
+    await fs.writeFile(
+      fakeBin,
+      `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args.includes('--dump-single-json')) {
+  process.stdout.write(JSON.stringify({
+    track: 'Snooze',
+    artist: 'SZA',
+    channel: 'RandomUploader',
+    duration: 202,
+  }));
+  process.exit(0);
+}
+process.exit(0);
+`,
+      { mode: 0o755 },
+    );
+
+    const executor = new YtDlpTrackExecutor(
+      process.platform === 'win32' ? process.execPath : fakeBin,
+      false,
+      1,
+      1,
+      process.platform === 'win32' ? [fakeBin] : [],
+    );
+    await expect(
+      executor.downloadAudio({
+        track: {
+          id: 'trk-bad-source',
+          downloadJobId: 'job-bad-source',
+          title: 'Snooze',
+          artist: 'SZA',
+          album: 'SOS',
+          duration: 202,
+          spotifyUrl: null,
+          youtubeUrl: 'https://www.youtube.com/watch?v=abcdefghijk',
+          artworkUrl: null,
+          status: 'queued',
+          songId: null,
+          sessionId: null,
+          queueItemId: null,
+          error: null,
+          aggregateVersion: 1,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+        targetAudioPath: path.join(execDir, 'rejected.mp3'),
+        youtubeUrl: 'https://www.youtube.com/watch?v=abcdefghijk',
+      }),
+    ).rejects.toThrow(/artist or uploader\/channel does not match/i);
+    expect(fsSync.existsSync(path.join(execDir, 'rejected.mp3'))).toBe(false);
+  });
+
+  it('Stage 3: refuses an unselected YouTube source instead of running raw ytsearch', async () => {
+    const executor = new YtDlpTrackExecutor('yt-dlp-not-needed', false);
+    await expect(
+      executor.downloadAudio({
+        track: {
+          id: 'trk-no-source',
+          downloadJobId: 'job-no-source',
+          title: 'Snooze',
+          artist: 'SZA',
+          album: 'SOS',
+          duration: 202,
+          spotifyUrl: null,
+          youtubeUrl: null,
+          artworkUrl: null,
+          status: 'queued',
+          songId: null,
+          sessionId: null,
+          queueItemId: null,
+          error: null,
+          aggregateVersion: 1,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+        targetAudioPath: path.join(tmpRoot, 'no-source', 'download.mp3'),
+      }),
+    ).rejects.toThrow(/No verified YouTube source/i);
+  });
+
+  it('Stage 3: text search returns only iTunes catalogue results and supports more than 20 results', async () => {
+    expect(ResolveQuerySchema.parse({ query: 'SZA' }).limit).toBe(50);
+    const requestedUrls: string[] = [];
+    const catalogueResults = Array.from({ length: 30 }, (_, index) => ({
+      trackId: index + 1,
+      trackName: 'SZA Song ' + (index + 1),
+      artistName: 'SZA',
+      collectionName: 'Album ' + (index + 1),
+      trackTimeMillis: 200_000,
+      artworkUrl100: 'https://is1-ssl.mzstatic.com/image/thumb/100x100bb.jpg',
+    }));
+    catalogueResults.push({
+      trackId: 99,
+      trackName: 'SZA Song Karaoke Cover',
+      artistName: 'SZA',
+      collectionName: 'Unofficial',
+      trackTimeMillis: 200_000,
+      artworkUrl100: 'https://is1-ssl.mzstatic.com/image/thumb/100x100bb.jpg',
+    });
+
+    const resolver = new DefaultExternalResolver((async (input: string | URL) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (!url.includes('itunes.apple.com')) {
+        throw new Error('Text search must not query YouTube');
+      }
+      return new Response(JSON.stringify({ results: catalogueResults }));
+    }) as typeof fetch);
+
+    const results = await resolver.resolveQuery('SZA', 50, 0);
+    expect(results).toHaveLength(30);
+    expect(results.every((track) => track.source === 'itunes')).toBe(true);
+    expect(results.every((track) => track.provenance === 'itunes' && !track.youtubeUrl)).toBe(true);
+    expect(requestedUrls.every((url) => url.includes('itunes.apple.com'))).toBe(true);
+    expect(requestedUrls[0]).toContain('limit=50');
+    expect(requestedUrls[0]).toContain('offset=0');
+
+    requestedUrls.length = 0;
+    await resolver.resolveQuery('SZA Snooze', 30, 25);
+    expect(requestedUrls.some((url) => url.includes('term=SZA%20Snooze'))).toBe(true);
+    expect(requestedUrls.some((url) => url.includes('term=Snooze%20SZA'))).toBe(true);
+    expect(requestedUrls.every((url) => url.includes('offset=0'))).toBe(true);
+    expect(requestedUrls.every((url) => url.includes('limit=55'))).toBe(true);
   });
 
   it('Stages 3/4/5/7: processes normal download, duplicate guard, corrupt rejection, replace-audio + rollback + conflict + cancel, and replace-instrumental', async () => {
@@ -508,14 +648,13 @@ fs.copyFileSync(${JSON.stringify(realSamplePath)}, target);
     shouldWriteCorruptDownload = true;
     const failRepJob = await pipelineService.scheduleReplacement(song.id, {
       youtubeUrl: 'https://www.youtube.com/watch?v=repFail1234',
-      reSeparateInstrumental: true,
       refetchLyrics: false,
     });
+    expect(failRepJob.reSeparateInstrumental).toBe(true);
     // Per-song conflict while active
     await expect(
       pipelineService.scheduleReplacement(song.id, {
         youtubeUrl: 'https://www.youtube.com/watch?v=repFail9999',
-        reSeparateInstrumental: false,
         refetchLyrics: false,
       }),
     ).rejects.toMatchObject({ statusCode: 409, code: 'REPLACEMENT_CONFLICT' });
@@ -537,9 +676,9 @@ fs.copyFileSync(${JSON.stringify(realSamplePath)}, target);
     // Successful replacement audio -> bumps version to v2 while preserving v1 folder
     const okRepJob = await pipelineService.scheduleReplacement(song.id, {
       youtubeUrl: 'https://www.youtube.com/watch?v=repOk123456',
-      reSeparateInstrumental: true,
       refetchLyrics: false,
     });
+    expect(okRepJob.reSeparateInstrumental).toBe(true);
     await processor.processReplaceAudioJob(okRepJob.id);
     const okRepAfter = await pipelineRepo.findReplacementJob(okRepJob.id);
     expect(okRepAfter?.status).toBe('completed');
@@ -597,7 +736,6 @@ fs.copyFileSync(${JSON.stringify(realSamplePath)}, target);
       songId: song.id,
       type: 'replace_audio',
       youtubeUrl: 'https://www.youtube.com/watch?v=interrupted1',
-      reSeparateInstrumental: false,
       refetchLyrics: false,
       status: 'downloading',
     });
@@ -615,7 +753,6 @@ fs.copyFileSync(${JSON.stringify(realSamplePath)}, target);
       songId: song.id,
       type: 'replace_instrumental',
       youtubeUrl: null,
-      reSeparateInstrumental: true,
       refetchLyrics: false,
       status: 'queued',
     });
@@ -636,6 +773,54 @@ fs.copyFileSync(${JSON.stringify(realSamplePath)}, target);
         (j) => j.name === 'replace-instrumental' && (j.data as any).replacementJobId === 'rep-queued-1',
       ),
     ).toBe(true);
+
+    // Recovery must rebuild one FIFO across tracks and both replacement types.
+    const fifoOrder: string[] = [];
+    await reEnqueueQueuedJobs({
+      pipelineRepo: {
+        listQueuedDownloadTracks: async () => [
+          { id: 'track-late', downloadJobId: 'dl-late', createdAt: new Date('2026-01-01T00:03:00Z') },
+          { id: 'track-early', downloadJobId: 'dl-early', createdAt: new Date('2026-01-01T00:01:00Z') },
+        ],
+        listQueuedReplacementJobs: async () => [
+          { id: 'rep-middle', type: 'replace_audio', createdAt: new Date('2026-01-01T00:02:00Z') },
+        ],
+      } as any,
+      downloadQueue: {
+        getJob: async () => undefined,
+        add: async (name: string, data: any) => {
+          fifoOrder.push(data.trackJobId ?? data.replacementJobId);
+          return {} as any;
+        },
+      },
+    });
+    expect(fifoOrder).toEqual(['track-early', 'rep-middle', 'track-late']);
+
+    // A terminal BullMQ record must not strand a DB job that is still queued.
+    const removedTerminalJobs: string[] = [];
+    const readdedTerminalJobs: string[] = [];
+    await reEnqueueQueuedJobs({
+      pipelineRepo: {
+        listQueuedDownloadTracks: async () => [
+          { id: 'track-after-crash', downloadJobId: 'dl-crash', createdAt: new Date('2026-01-01T00:01:00Z') },
+        ],
+        listQueuedReplacementJobs: async () => [
+          { id: 'rep-after-crash', type: 'replace_audio', createdAt: new Date('2026-01-01T00:02:00Z') },
+        ],
+      } as any,
+      downloadQueue: {
+        getJob: async (id: string) => ({
+          getState: async () => (id === 'track-after-crash' ? 'failed' : 'completed'),
+          remove: async () => { removedTerminalJobs.push(id); },
+        }) as any,
+        add: async (_name: string, data: any) => {
+          readdedTerminalJobs.push(data.trackJobId ?? data.replacementJobId);
+          return {} as any;
+        },
+      },
+    });
+    expect(removedTerminalJobs).toEqual(['track-after-crash', 'rep-after-crash']);
+    expect(readdedTerminalJobs).toEqual(['track-after-crash', 'rep-after-crash']);
 
     // Worker architecture boundary: zero socket.io or queue_items coupling
     const workerSrcDir = path.resolve(path.dirname(fileURLToPathSafe()), '../../apps/worker/src');
@@ -816,7 +1001,6 @@ fs.copyFileSync(${JSON.stringify(realSamplePath)}, target);
 
     const repJob = await pipelineService.scheduleReplacement(song.id, {
       youtubeUrl: 'https://www.youtube.com/watch?v=repFail1234',
-      reSeparateInstrumental: true,
       refetchLyrics: false,
     });
     await processor.processReplaceAudioJob(repJob.id);
@@ -902,12 +1086,12 @@ fs.copyFileSync(${JSON.stringify(realSamplePath)}, target);
       downloadsDir: path.join(dir, 'downloads'),
       defaultLibraryId: library.id,
       logger: createLogger({ service: 'fix-2-1-test', level: 'error' }),
-      previewMode: false,
+      previewMode: true,
+      sampleAudioPath: samplePath,
     });
 
     const repJob = await pipelineService.scheduleReplacement(song.id, {
       youtubeUrl: 'https://www.youtube.com/watch?v=crashSafe11',
-      reSeparateInstrumental: false,
       refetchLyrics: false,
     });
 

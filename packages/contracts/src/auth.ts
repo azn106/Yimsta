@@ -7,7 +7,7 @@ export const SetupRequestSchema = z.object({
   username: z.string().trim().min(2).max(40).regex(/^[a-zA-Z0-9._-]+$/),
   password: z.string().min(6).max(128),
   libraryName: z.string().trim().min(1).max(80).default('Main Karaoke Library'),
-  libraryPath: z.string().trim().min(1).max(512),
+  libraryPath: z.string().trim().min(1).max(512).default('/library-media/songs'),
 });
 export type SetupRequest = z.infer<typeof SetupRequestSchema>;
 

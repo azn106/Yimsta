@@ -42,6 +42,35 @@ export async function dispatchDownloadWorkerJob(
   throw new Error(`Unsupported download queue job type: ${job.name}`);
 }
 
+async function enqueueRecoveredJob(
+  queue: Pick<Queue, 'getJob' | 'add'>,
+  name: string,
+  data: Record<string, unknown>,
+  jobId: string,
+  shouldEnqueue: () => Promise<boolean>,
+): Promise<boolean> {
+  const existing = await queue.getJob(jobId);
+  if (existing) {
+    const state = await existing.getState();
+    if (
+      state === 'waiting' ||
+      state === 'active' ||
+      state === 'delayed' ||
+      state === 'waiting-children' ||
+      state === 'prioritized'
+    ) {
+      return false;
+    }
+    // A terminal BullMQ record must not permanently block a DB job that is
+    // still queued (for example, after a worker crash before DB state commit).
+    await existing.remove();
+  }
+
+  if (!(await shouldEnqueue())) return false;
+  await queue.add(name, data, { jobId });
+  return true;
+}
+
 export async function reEnqueueQueuedJobs(params: {
   pipelineRepo: Pick<PgPipelineRepository, 'listQueuedDownloadTracks' | 'listQueuedReplacementJobs'> &
     Partial<Pick<PgPipelineRepository, 'findDownloadJob' | 'findReplacementJob'>>;
@@ -52,57 +81,79 @@ export async function reEnqueueQueuedJobs(params: {
   let reEnqueuedReplacements = 0;
 
   const queuedTracks = await params.pipelineRepo.listQueuedDownloadTracks();
-  for (const track of queuedTracks) {
-    try {
-      const existing = await params.downloadQueue.getJob(track.id);
-      if (existing) continue;
-
-      if (typeof params.pipelineRepo.findDownloadJob === 'function') {
-        const latest = await params.pipelineRepo.findDownloadJob(track.downloadJobId);
-        const latestTrack = latest?.tracks.find((t) => t.id === track.id);
-        if (
-          !latest ||
-          !latestTrack ||
-          latest.job.status === 'cancelled' ||
-          latest.job.status === 'ready' ||
-          latest.job.status === 'failed' ||
-          latestTrack.status !== 'queued'
-        ) {
-          continue;
-        }
-      }
-
-      await params.downloadQueue.add('process-track', { trackJobId: track.id }, { jobId: track.id });
-      reEnqueuedTracks++;
-    } catch (err) {
-      params.logger?.warn?.(
-        { trackJobId: track.id, err },
-        'Failed to re-enqueue queued download track during recovery',
-      );
-    }
-  }
-
   const queuedReplacements = await params.pipelineRepo.listQueuedReplacementJobs();
-  for (const rep of queuedReplacements) {
-    try {
-      const existing = await params.downloadQueue.getJob(rep.id);
-      if (existing) continue;
+  const pending = [
+    ...queuedTracks.map((track) => ({
+      kind: 'track' as const,
+      createdAt: track.createdAt,
+      id: track.id,
+      track,
+    })),
+    ...queuedReplacements.map((rep) => ({
+      kind: 'replacement' as const,
+      createdAt: rep.createdAt,
+      id: rep.id,
+      rep,
+    })),
+  ].sort(
+    (a, b) =>
+      new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime() ||
+      a.id.localeCompare(b.id),
+  );
 
-      if (typeof params.pipelineRepo.findReplacementJob === 'function') {
-        const latestRep = await params.pipelineRepo.findReplacementJob(rep.id);
-        if (!latestRep || latestRep.status !== 'queued') {
-          continue;
+  // Rebuild one shared FIFO in original creation order across normal downloads
+  // and both replacement types; never enqueue each category in separate batches.
+  for (const item of pending) {
+    if (item.kind === 'track') {
+      const track = item.track;
+      try {
+        if (await enqueueRecoveredJob(
+          params.downloadQueue,
+          'process-track',
+          { trackJobId: track.id },
+          track.id,
+          async () => {
+            if (typeof params.pipelineRepo.findDownloadJob !== 'function') return true;
+            const latest = await params.pipelineRepo.findDownloadJob(track.downloadJobId);
+            const latestTrack = latest?.tracks.find((t) => t.id === track.id);
+            return Boolean(
+              latest &&
+              latestTrack &&
+              latest.job.status !== 'cancelled' &&
+              latest.job.status !== 'ready' &&
+              latest.job.status !== 'failed' &&
+              latestTrack.status === 'queued'
+            );
+          },
+        )) {
+          reEnqueuedTracks++;
         }
+      } catch (err) {
+        params.logger?.warn?.(
+          { trackJobId: track.id, err },
+          'Failed to re-enqueue queued download track during recovery',
+        );
       }
+      continue;
+    }
 
+    const rep = item.rep;
+    try {
       const jobName =
         rep.type === 'replace_instrumental' ? 'replace-instrumental' : 'replace-audio';
-      await params.downloadQueue.add(
+      if (await enqueueRecoveredJob(
+        params.downloadQueue,
         jobName,
         { replacementJobId: rep.id },
-        { jobId: rep.id },
-      );
-      reEnqueuedReplacements++;
+        rep.id,
+        async () => {
+          if (typeof params.pipelineRepo.findReplacementJob !== 'function') return true;
+          const latestRep = await params.pipelineRepo.findReplacementJob(rep.id);
+          return latestRep?.status === 'queued';
+        },
+      )) {
+        reEnqueuedReplacements++;
+      }
     } catch (err) {
       params.logger?.warn?.(
         { replacementJobId: rep.id, err },
@@ -204,19 +255,6 @@ async function bootstrap(): Promise<void> {
     { connection: redis, concurrency: 1 },
   );
 
-  const separationWorker = new Worker(
-    'yimsta-separation',
-    async (job) => {
-      await withGlobalGpuLock(redis, config.audioEngineTimeoutMs, async () => {
-        const sep = await audioEngine.separateInstrumental(job.data);
-        if (!sep.ok) {
-          throw new Error(sep.error || sep.code || 'Audio separation failed');
-        }
-      });
-    },
-    { connection: redis, concurrency: 1 },
-  );
-
   const scanWorker = new Worker(
     'yimsta-library-scan',
     async (job) => {
@@ -238,7 +276,6 @@ async function bootstrap(): Promise<void> {
     clearInterval(recoveryInterval);
     watcher.stop();
     await downloadWorker.close();
-    await separationWorker.close();
     await scanWorker.close();
     await downloadQueue.close();
     await redis.quit();

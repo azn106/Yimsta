@@ -354,16 +354,54 @@ export class CatalogController {
     res.sendFile(resolved);
   }
 
+  @Get('artists/:id/artwork')
+  async getArtistArtwork(@Param('id', ParseIntPipe) id: number, @Res() res: Response) {
+    const resolved = await this.ctx.catalogService.resolveArtistArtworkPath(id);
+    if (!resolved) {
+      res.status(404).json({ error: 'Artist artwork not found', code: 'ARTIST_ARTWORK_NOT_FOUND' });
+      return;
+    }
+    res.sendFile(resolved);
+  }
+
+  @Get('albums/:id/artwork')
+  async getAlbumArtwork(@Param('id', ParseIntPipe) id: number, @Res() res: Response) {
+    const resolved = await this.ctx.catalogService.resolveAlbumArtworkPath(id);
+    if (!resolved) {
+      res.status(404).json({ error: 'Album artwork not found', code: 'ALBUM_ARTWORK_NOT_FOUND' });
+      return;
+    }
+    res.sendFile(resolved);
+  }
+
+  @Post('artists/:id/refresh-artwork')
+  async refreshArtistArtwork(@Req() req: Request, @Param('id', ParseIntPipe) id: number) {
+    await requireAdmin(this.ctx, req);
+    return this.ctx.catalogService.refreshArtistArtwork(id);
+  }
+
   @Get('artists')
   async listArtists(@Req() req: Request) {
     await requireUser(this.ctx, req);
-    return { artists: await this.ctx.catalogRepo.listArtists() };
+    const artists = await this.ctx.catalogRepo.listArtists();
+    return {
+      artists: artists.map((artist) => ({
+        ...artist,
+        artworkUrl: `/api/artists/${artist.id}/artwork`,
+      })),
+    };
   }
 
   @Get('albums')
   async listAlbums(@Req() req: Request) {
     await requireUser(this.ctx, req);
-    return { albums: await this.ctx.catalogRepo.listAlbums() };
+    const albums = await this.ctx.catalogRepo.listAlbums();
+    return {
+      albums: albums.map((album) => ({
+        ...album,
+        artworkUrl: `/api/albums/${album.id}/artwork`,
+      })),
+    };
   }
 
   @Get('playlists')

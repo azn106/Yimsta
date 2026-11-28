@@ -112,11 +112,25 @@ describe('Phase 2: Authoritative Artist Folder Structure & Legacy Flat Compatibi
     expect(collabPaths.primaryArtist).toBe('SZA');
     expect(collabPaths.reusedLegacyFlat).toBe(false);
     expect(collabPaths.artistDir).toBe(path.join(libRoot, 'SZA'));
-    expect(collabPaths.originalPath).toBe(
-      path.join(libRoot, 'SZA', 'SZA, Justin Bieber - Snooze.mp3'),
-    );
+    expect(collabPaths.trackStem).toBe('Snooze');
+    expect(collabPaths.originalPath).toBe(path.join(libRoot, 'SZA', 'Snooze.mp3'));
     expect(collabPaths.instrumentalPath).toBe(
-      path.join(libRoot, 'SZA', 'SZA, Justin Bieber - Snooze (Instrumental).mp3'),
+      path.join(libRoot, 'SZA', 'Snooze - Instrumental.mp3'),
+    );
+    expect(collabPaths.artworkPath).toBe(path.join(libRoot, 'SZA', 'Snooze.jpg'));
+
+    // A second song with the same title must not overwrite the first song's assets.
+    await fs.writeFile(collabPaths.originalPath, Buffer.from('first song'));
+    const duplicatePaths = await resolveTrackLibraryPaths({
+      libraryRoot: libRoot,
+      title: 'Snooze',
+      artist: 'SZA, Justin Bieber',
+      artists: ['SZA', 'Justin Bieber'],
+    });
+    expect(duplicatePaths.trackStem).toBe('Snooze (2)');
+    expect(duplicatePaths.originalPath).toBe(path.join(libRoot, 'SZA', 'Snooze (2).mp3'));
+    expect(duplicatePaths.instrumentalPath).toBe(
+      path.join(libRoot, 'SZA', 'Snooze (2) - Instrumental.mp3'),
     );
 
     // 2. Legacy flat file present -> reused in place without creating or moving into artist subfolder
@@ -167,9 +181,16 @@ describe('Phase 2: Authoritative Artist Folder Structure & Legacy Flat Compatibi
     });
 
     expect(path.basename(writtenLrc)).toBe('SZA - Snooze.lrc');
-    expect(path.basename(writtenElrc)).toBe('SZA - Snooze.elrc.lrc');
+    expect(path.basename(writtenElrc)).toBe('SZA - Snooze.elrc');
     expect(resolveSidecarStemPath(instPath)).toBe(path.join(artistDir, 'SZA - Snooze'));
     expect(matchesSidecarLyricStem('SZA - Snooze', 'SZA - Snooze (Instrumental)', 'snooze')).toBe(
+      true,
+    );
+    const titleOnlyInstrumental = path.join(artistDir, 'Song Title - Instrumental.mp3');
+    expect(resolveSidecarStemPath(titleOnlyInstrumental)).toBe(
+      path.join(artistDir, 'Song Title'),
+    );
+    expect(matchesSidecarLyricStem('Song Title', 'Song Title - Instrumental', 'song title')).toBe(
       true,
     );
 
@@ -188,6 +209,143 @@ describe('Phase 2: Authoritative Artist Folder Structure & Legacy Flat Compatibi
     const dto = await catalogService.toSongDto(song);
     expect(dto.hasLrc).toBe(true);
     expect(dto.hasElrc).toBe(true);
+  });
+
+  it('resolves local artist.jpg artwork from the artist folder and caches it', async () => {
+    const dir = path.join(tmpRoot, 'local-artist-artwork');
+    const libDir = path.join(dir, 'library');
+    const artistDir = path.join(libDir, 'SZA');
+    const artworkDir = path.join(dir, 'artwork');
+    await fs.mkdir(artistDir, { recursive: true });
+    await fs.writeFile(path.join(artistDir, 'artist.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+
+    const store = new InMemoryYimstaStore();
+    const catalogRepo = new InMemoryCatalogRepository(store);
+    const library = await catalogRepo.createLibrary('Main', libDir);
+    const artist = await catalogRepo.getOrCreateArtist('SZA');
+    const catalogService = new CatalogService(catalogRepo, artworkDir);
+
+    const resolved = await catalogService.resolveArtistArtworkPath(artist.id);
+    const updated = await catalogRepo.findArtistById(artist.id);
+
+    expect(resolved).toBeTruthy();
+    expect(fsSync.existsSync(resolved!)).toBe(true);
+    expect(updated?.artworkSource).toBe('local');
+    expect(updated?.artworkVerified).toBe(true);
+    expect(updated?.artworkPath).toBeTruthy();
+    expect(library.path).toBe(libDir);
+  });
+
+  it('refreshes artist artwork through exact MusicBrainz matching and Fanart.tv', async () => {
+    const dir = path.join(tmpRoot, 'fanart-artist-artwork');
+    const libDir = path.join(dir, 'library');
+    const artworkDir = path.join(dir, 'artwork');
+    await fs.mkdir(libDir, { recursive: true });
+
+    const store = new InMemoryYimstaStore();
+    const catalogRepo = new InMemoryCatalogRepository(store);
+    const artist = await catalogRepo.getOrCreateArtist('SZA');
+    const fanartImageUrl = 'https://assets.fanart.tv/fanart/music/mbid-sza/artistthumb/sza.jpg';
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+    const fetchFn = (async (input: string | URL) => {
+      const url = String(input);
+      if (url.includes('musicbrainz.org')) {
+        return new Response(JSON.stringify({ artists: [{ id: 'mbid-sza', name: 'SZA' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes('webservice.fanart.tv')) {
+        return new Response(JSON.stringify({ artistthumb: [{ url: fanartImageUrl }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url === fanartImageUrl) {
+        return new Response(jpeg, {
+          status: 200,
+          headers: { 'content-type': 'image/jpeg' },
+        });
+      }
+      throw new Error('Unexpected artwork provider URL: ' + url);
+    }) as typeof fetch;
+    const catalogService = new CatalogService(catalogRepo, artworkDir, {
+      fetchFn,
+      fanartApiKey: 'test-fanart-key',
+    });
+
+    const result = await catalogService.refreshArtistArtwork(artist.id);
+    const updated = await catalogRepo.findArtistById(artist.id);
+
+    expect(result.status).toBe('updated');
+    expect(result.artworkUrl).toBe('/api/artists/' + artist.id + '/artwork');
+    expect(updated?.musicbrainzId).toBe('mbid-sza');
+    expect(updated?.artworkSource).toBe('fanart.tv');
+    expect(updated?.artworkSourceUrl).toBe(fanartImageUrl);
+    expect(updated?.artworkVerified).toBe(true);
+    expect(updated?.artworkPath).toBeTruthy();
+  });
+
+  it('keeps same-title recordings separate when album or ISRC identifies a different recording', async () => {
+    const dir = path.join(tmpRoot, 'same-title-distinct-recordings');
+    const libDir = path.join(dir, 'library');
+    const artistDir = path.join(libDir, 'SZA');
+    await fs.mkdir(artistDir, { recursive: true });
+
+    const firstAudio = path.join(artistDir, 'Intro.mp3');
+    const secondAudio = path.join(artistDir, 'Intro (2).mp3');
+    await fs.writeFile(firstAudio, Buffer.from('first recording'));
+    await fs.writeFile(secondAudio, Buffer.from('second recording'));
+
+    const store = new InMemoryYimstaStore();
+    const catalogRepo = new InMemoryCatalogRepository(store);
+    const catalogService = new CatalogService(catalogRepo, path.join(dir, 'artwork'));
+    const library = await catalogRepo.createLibrary('Main', libDir);
+
+    const first = await catalogService.importAudioFile(library.id, firstAudio, {
+      title: 'Intro',
+      artist: 'SZA',
+      album: 'Album A',
+      duration: 180,
+      isrc: 'USAAA2600001',
+    });
+    const second = await catalogService.importAudioFile(library.id, secondAudio, {
+      title: 'Intro',
+      artist: 'SZA',
+      album: 'Album B',
+      duration: 180,
+      isrc: 'USBBB2600002',
+    });
+
+    expect(first.id).not.toBe(second.id);
+    expect(first.albumId).not.toBe(second.albumId);
+    expect(first.mainAudioPath).toBe(firstAudio);
+    expect(second.mainAudioPath).toBe(secondAudio);
+  });
+
+  it('imports artist-folder identity and title-matched JPG artwork sidecars when audio tags are absent', async () => {
+    const dir = path.join(tmpRoot, 'folder-metadata-and-artwork');
+    const libDir = path.join(dir, 'library');
+    const artistDir = path.join(libDir, 'SZA');
+    const artworkDir = path.join(dir, 'artwork');
+    await fs.mkdir(artistDir, { recursive: true });
+
+    const audioPath = path.join(artistDir, 'Song Title.mp3');
+    const artworkPath = path.join(artistDir, 'Song Title.jpg');
+    await fs.writeFile(audioPath, Buffer.from('audio fixture without ID3 metadata'));
+    await fs.writeFile(artworkPath, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+
+    const store = new InMemoryYimstaStore();
+    const catalogRepo = new InMemoryCatalogRepository(store);
+    const catalogService = new CatalogService(catalogRepo, artworkDir);
+    const library = await catalogRepo.createLibrary('Main', libDir);
+    const song = await catalogService.importAudioFile(library.id, audioPath);
+
+    expect(song.title).toBe('Song Title');
+    const songArtists = await catalogRepo.getSongArtists(song.id);
+    expect(songArtists[0]?.name).toBe('SZA');
+    expect(song.artworkPath).toBeTruthy();
+    expect(fsSync.existsSync(path.join(artworkDir, song.artworkPath!))).toBe(true);
   });
 
   it('never writes replacement instrumental inside MEDIA_ROOT/songs when song.mainAudioPath is missing on disk', async () => {

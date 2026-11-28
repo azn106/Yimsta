@@ -73,6 +73,7 @@ async function createTestHarness(baseDir: string, options?: {
   mediaStorage?: MediaAssetStorage;
   mediaRepo?: InMemoryMediaAssetRepository;
   executor?: TrackDownloadExecutor;
+  fetchFn?: typeof fetch;
   notifyOutbox?: (channel: string, payload: string) => Promise<void>;
 }) {
   const libDir = path.join(baseDir, 'library');
@@ -158,6 +159,7 @@ async function createTestHarness(baseDir: string, options?: {
     defaultLibraryId: library.id,
     logger,
     previewMode: false,
+    fetchFn: options?.fetchFn,
     notifyOutbox: options?.notifyOutbox,
   });
 
@@ -169,6 +171,7 @@ async function createTestHarness(baseDir: string, options?: {
     samplePath,
     store,
     catalogRepo,
+    catalogService,
     mediaRepo,
     pipelineRepo,
     mediaStorage,
@@ -203,6 +206,32 @@ async function enqueueSingleTrack(
   });
 }
 
+async function seedExistingSong(
+  harness: Awaited<ReturnType<typeof createTestHarness>>,
+  instrumental: 'valid' | 'corrupt',
+) {
+  const artistDir = path.join(harness.libDir, 'SZA');
+  await fs.mkdir(artistDir, { recursive: true });
+  const originalPath = path.join(artistDir, 'Snooze.mp3');
+  const instrumentalPath = path.join(artistDir, 'Snooze - Instrumental.mp3');
+  await fs.copyFile(harness.samplePath, originalPath);
+  if (instrumental === 'valid') {
+    await fs.copyFile(harness.samplePath, instrumentalPath);
+  } else {
+    await fs.writeFile(instrumentalPath, Buffer.from('CORRUPT_SHORT_INST'));
+  }
+  const song = await harness.catalogService.importAudioFile(harness.library.id, originalPath, {
+    title: 'Snooze',
+    artist: 'SZA',
+    album: 'SOS',
+    duration: 202,
+  });
+  await harness.catalogRepo.updateSongPathsAndVersion(song.id, {
+    instrumentalAudioPath: instrumentalPath,
+  });
+  return { song, originalPath, instrumentalPath };
+}
+
 describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
   let tmpRoot: string;
 
@@ -229,13 +258,14 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     const jobState = await h.pipelineRepo.findDownloadJob(created.job.id);
     expect(jobState?.tracks[0].status).toBe('ready');
     expect(jobState?.tracks[0].error).toBeNull();
+    expect(jobState?.tracks[0].youtubeUrl).toBe('https://www.youtube.com/watch?v=good1234567');
 
     const songs = await h.catalogRepo.listSongs();
     expect(songs).toHaveLength(1);
     const song = songs[0];
     expect(song.mainAudioPath && fsSync.existsSync(song.mainAudioPath)).toBe(true);
     expect(song.instrumentalAudioPath && fsSync.existsSync(song.instrumentalAudioPath)).toBe(true);
-    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'SZA - Snooze.lrc'))).toBe(true);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze.lrc'))).toBe(true);
     expect(h.mediaStorage.resolveActivePath(song.id, 'original')).toBeTruthy();
     expect(h.mediaStorage.resolveActivePath(song.id, 'instrumental')).toBeTruthy();
 
@@ -251,7 +281,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(await fs.readdir(h.downloadsDir)).toHaveLength(0);
   });
 
-  it('2. Original succeeds but Demucs fails: track becomes failed (never ready), original recording preserved, no false instrumental', async () => {
+  it('2. Demucs fails before catalogue registration: track fails without a partial library song', async () => {
     const dir = path.join(tmpRoot, 'case-2-demucs-fail');
     const failingEngine = new AudioEngineClient('http://127.0.0.1:9999', 5000, async (input) => {
       if (String(input).endsWith('/health')) {
@@ -275,14 +305,10 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(jobState?.tracks[0].status).toBe('failed');
     expect(jobState?.tracks[0].error).toContain('Demucs CUDA OOM');
 
-    const songs = await h.catalogRepo.listSongs();
-    expect(songs).toHaveLength(1);
-    const song = songs[0];
-    expect(song.mainAudioPath && fsSync.existsSync(song.mainAudioPath)).toBe(true);
-    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'SZA - Snooze.lrc'))).toBe(true);
-    expect(song.instrumentalAudioPath).toBeNull();
-    expect(h.mediaStorage.resolveActivePath(song.id, 'original')).toBeTruthy();
-    expect(h.mediaStorage.resolveActivePath(song.id, 'instrumental')).toBeNull();
+    expect(await h.catalogRepo.listSongs()).toHaveLength(0);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze.mp3'))).toBe(true);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze.lrc'))).toBe(false);
+    expect(await fs.readdir(h.downloadsDir)).toHaveLength(0);
 
     const events = h.store.data.outboxEvents
       .filter((e) => e.aggregateId === trackId)
@@ -291,7 +317,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(events.filter((t) => t === 'download.track.failed')).toHaveLength(1);
   });
 
-  it('3. Demucs returns an invalid or empty MP3: track fails and leaves no invalid instrumental', async () => {
+  it('3. Demucs returns an invalid MP3: original remains available but no song or instrumental is registered', async () => {
     const dir = path.join(tmpRoot, 'case-3-invalid-mp3');
     const invalidMp3Engine = new AudioEngineClient('http://127.0.0.1:9999', 5000, async (input, init) => {
       if (String(input).endsWith('/health')) {
@@ -321,10 +347,9 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(jobState?.tracks[0].status).toBe('failed');
     expect(jobState?.tracks[0].error).toMatch(/valid MP3 audio/i);
 
-    const song = (await h.catalogRepo.listSongs())[0];
-    expect(song.instrumentalAudioPath).toBeNull();
-    expect(h.mediaStorage.resolveActivePath(song.id, 'instrumental')).toBeNull();
-    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'SZA - Snooze (Instrumental).mp3'))).toBe(false);
+    expect(await h.catalogRepo.listSongs()).toHaveLength(0);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze.mp3'))).toBe(true);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze - Instrumental.mp3'))).toBe(false);
     expect(await fs.readdir(h.downloadsDir)).toHaveLength(0);
   });
 
@@ -370,7 +395,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
       (a) => a.variant === 'instrumental',
     );
     expect(instAssets.every((a) => a.state === 'failed')).toBe(true);
-    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'SZA - Snooze (Instrumental).mp3'))).toBe(false);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze - Instrumental.mp3'))).toBe(false);
     expect(await fs.readdir(h.stagingRoot)).toHaveLength(0);
     expect(await fs.readdir(h.downloadsDir)).toHaveLength(0);
   });
@@ -384,8 +409,8 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
       autoSeparateInstrumental: true,
       audioEngine: spyEngine,
     });
-    const instDest = path.join(h.libDir, 'SZA - Snooze (Instrumental).mp3');
-    await fs.copyFile(h.samplePath, instDest);
+    const seeded = await seedExistingSong(h, 'valid');
+    const instDest = seeded.instrumentalPath;
 
     const created = await enqueueSingleTrack(h);
     await h.processor.processTrackJob(created.tracks[0].id);
@@ -421,8 +446,8 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
       autoSeparateInstrumental: true,
       audioEngine: regenEngine,
     });
-    const instDest = path.join(h.libDir, 'SZA - Snooze (Instrumental).mp3');
-    await fs.writeFile(instDest, Buffer.from('CORRUPT_SHORT_INST'));
+    const seeded = await seedExistingSong(h, 'corrupt');
+    const instDest = seeded.instrumentalPath;
 
     const created = await enqueueSingleTrack(h);
     await h.processor.processTrackJob(created.tracks[0].id);
@@ -461,7 +486,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(h.mediaStorage.resolveActivePath(song.id, 'instrumental')).toBeNull();
   });
 
-  it('8. Cancellation during separation keeps track cancelled without emitting ready or failed', async () => {
+  it('8. Cancellation during separation keeps track cancelled and leaves no catalogue or library assets', async () => {
     const dir = path.join(tmpRoot, 'case-8-cancel-during-sep');
     const sample = resolveSampleMp3();
     let jobIdToCancel = '';
@@ -504,10 +529,9 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(events).not.toContain('media.track.ready');
     expect(events).not.toContain('download.track.failed');
 
-    const song = (await h.catalogRepo.listSongs())[0];
-    expect(song.instrumentalAudioPath).toBeNull();
-    expect(h.mediaStorage.resolveActivePath(song.id, 'instrumental')).toBeNull();
-    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'SZA - Snooze (Instrumental).mp3'))).toBe(false);
+    expect(await h.catalogRepo.listSongs()).toHaveLength(0);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze.mp3'))).toBe(false);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze - Instrumental.mp3'))).toBe(false);
     expect(await fs.readdir(h.downloadsDir)).toHaveLength(0);
   });
 
@@ -540,10 +564,10 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     // No temp or partial instrumental files remain
     expect(await fs.readdir(h.downloadsDir)).toHaveLength(0);
     expect(await fs.readdir(h.stagingRoot)).toHaveLength(0);
-    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'SZA - Snooze (Instrumental).mp3'))).toBe(false);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze - Instrumental.mp3'))).toBe(false);
 
-    const song = (await h.catalogRepo.listSongs())[0];
-    expect(h.mediaStorage.resolveActivePath(song.id, 'instrumental')).toBeNull();
+    expect(await h.catalogRepo.listSongs()).toHaveLength(0);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze.mp3'))).toBe(true);
 
     // Lifecycle transitions & single terminal event check
     const trackEvents = h.store.data.outboxEvents.filter((e) => e.aggregateId === trackId);
@@ -593,7 +617,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(fsSync.existsSync(path.join(h.mediaRoot, instAssets[0].relativePath))).toBe(false);
 
     // Library must not retain an unreferenced instrumental file from the failed attempt
-    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'SZA - Snooze (Instrumental).mp3'))).toBe(false);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze - Instrumental.mp3'))).toBe(false);
     expect(await fs.readdir(h.downloadsDir)).toHaveLength(0);
     expect(await fs.readdir(h.stagingRoot)).toHaveLength(0);
 
@@ -611,8 +635,8 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     const dir = path.join(tmpRoot, 'case-12-reused-catalog-fail-rollback');
     const h = await createTestHarness(dir, { autoSeparateInstrumental: true });
 
-    const instDest = path.join(h.libDir, 'SZA - Snooze (Instrumental).mp3');
-    await fs.copyFile(h.samplePath, instDest);
+    const seeded = await seedExistingSong(h, 'valid');
+    const instDest = seeded.instrumentalPath;
 
     vi.spyOn(h.catalogRepo, 'updateSongPathsAndVersion').mockRejectedValue(
       new Error('Simulated DB error on reused instrumental catalogue update'),
@@ -627,7 +651,8 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(jobState?.tracks[0].error).toContain('Simulated DB error on reused instrumental');
 
     const song = (await h.catalogRepo.listSongs())[0];
-    expect(song.instrumentalAudioPath).toBeNull();
+    expect(song.instrumentalAudioPath).toBe(instDest);
+    expect(fsSync.existsSync(instDest)).toBe(true);
     expect(song.activeAssetVersion).toBe(1);
     expect(h.mediaStorage.resolveActivePath(song.id, 'instrumental')).toBeNull();
     expect(
@@ -660,7 +685,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     );
     expect(instAssetsAfterV1).toHaveLength(1);
     expect(instAssetsAfterV1[0].state).toBe('active');
-    const instDest = path.join(h.libDir, 'SZA', 'SZA - Snooze (Instrumental).mp3');
+    const instDest = path.join(h.libDir, 'SZA', 'Snooze - Instrumental.mp3');
     expect(songAfterV1.instrumentalAudioPath).toBe(instDest);
 
     // Second download activates instrumental v2 then fails in catalogue update
@@ -778,10 +803,10 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     const song = (await h.catalogRepo.listSongs())[0];
     expect(song.mainAudioPath && fsSync.existsSync(song.mainAudioPath)).toBe(true);
     expect(song.instrumentalAudioPath && fsSync.existsSync(song.instrumentalAudioPath)).toBe(true);
-    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'SZA - Snooze.lrc'))).toBe(false);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze.lrc'))).toBe(false);
   });
 
-  it('17. Lyrics and instrumental failures preserve the original recording and fail the track', async () => {
+  it('17. Lyrics and instrumental failures fail the track without registering partial library assets', async () => {
     const dir = path.join(tmpRoot, 'case-17-lyrics-and-instrumental-failure');
     const failingEngine = new AudioEngineClient('http://127.0.0.1:9999', 5000, async (input) => {
       if (String(input).endsWith('/health')) {
@@ -802,11 +827,10 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     const jobState = await h.pipelineRepo.findDownloadJob(created.job.id);
     expect(jobState?.tracks[0].status).toBe('failed');
     expect(jobState?.tracks[0].error).toContain('Demucs CUDA OOM');
-    const song = (await h.catalogRepo.listSongs())[0];
-    expect(song.mainAudioPath && fsSync.existsSync(song.mainAudioPath)).toBe(true);
-    expect(song.instrumentalAudioPath).toBeNull();
-    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'SZA - Snooze.lrc'))).toBe(false);
-    expect(h.mediaStorage.resolveActivePath(song.id, 'original')).toBeTruthy();
+    expect(await h.catalogRepo.listSongs()).toHaveLength(0);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze.mp3'))).toBe(true);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze - Instrumental.mp3'))).toBe(false);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze.lrc'))).toBe(false);
   });
 
   it('18. Fix A: Non-cancellation conflict at ready boundary logs diagnostic error, skips outbox notify, and does not misclassify as cancellation', async () => {
@@ -853,4 +877,50 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(notifyOutbox).toHaveBeenCalledTimes(2);
     expect(await fs.readdir(h.downloadsDir)).toHaveLength(0);
   });
+  it('19. fails a track when no credible YouTube match exists instead of downloading the first search result', async () => {
+    const dir = path.join(tmpRoot, 'case-19-no-verified-youtube-match');
+    const executor: TrackDownloadExecutor = {
+      downloadAudio: vi.fn(async () => {
+        throw new Error('Executor must not be called without a verified source');
+      }),
+    };
+    const fetchFn = (async () =>
+      new Response(
+        JSON.stringify({
+          contents: {
+            twoColumnSearchResultsRenderer: {
+              primaryContents: {
+                sectionListRenderer: { contents: [] },
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )) as typeof fetch;
+    const h = await createTestHarness(dir, {
+      autoSeparateInstrumental: false,
+      executor,
+      fetchFn,
+    });
+    const created = await h.pipelineService.createDownloadJob({
+      userId: 1,
+      defaultLibraryId: h.library.id,
+      request: {
+        tracks: [
+          {
+            title: 'Very Obscure Track',
+            artist: 'Unheard Artist',
+            duration: 180,
+          },
+        ],
+      },
+    });
+
+    await h.processor.processTrackJob(created.tracks[0].id);
+    const state = await h.pipelineRepo.findDownloadJob(created.job.id);
+    expect(state?.tracks[0].status).toBe('failed');
+    expect(state?.tracks[0].error).toContain('No credible matching official YouTube audio source');
+    expect(executor.downloadAudio).not.toHaveBeenCalled();
+  });
+
 });

@@ -87,19 +87,75 @@ export class PlatformController {
       storageOk = false;
     }
 
-    let audioEngine: { ok: boolean; status: string } = { ok: false, status: 'unreachable' };
+    let audioEngine: {
+      ok: boolean;
+      status: string;
+      cudaRequired?: boolean;
+      cudaAvailable?: boolean;
+      deviceName?: string | null;
+      model?: string;
+      warmLoaded?: boolean;
+      error?: string;
+    } = { ok: false, status: 'unreachable' };
     try {
-      const resp = await fetch(`${this.ctx.config.audioEngineUrl}/health`, {
+      const resp = await fetch(this.ctx.config.audioEngineUrl + '/health', {
         signal: AbortSignal.timeout(1200),
       });
-      if (resp.ok) {
-        audioEngine = { ok: true, status: 'healthy' };
-      } else {
-        audioEngine = { ok: false, status: `http_${resp.status}` };
-      }
+      const engineHealth = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+      audioEngine = {
+        ok: resp.ok && engineHealth.status !== 'degraded',
+        status:
+          typeof engineHealth.status === 'string'
+            ? engineHealth.status
+            : resp.ok
+              ? 'healthy'
+              : 'http_' + resp.status,
+        ...(typeof engineHealth.cuda_required === 'boolean'
+          ? { cudaRequired: engineHealth.cuda_required }
+          : {}),
+        ...(typeof engineHealth.cuda_available === 'boolean'
+          ? { cudaAvailable: engineHealth.cuda_available }
+          : {}),
+        ...(typeof engineHealth.device_name === 'string' || engineHealth.device_name === null
+          ? { deviceName: engineHealth.device_name as string | null }
+          : {}),
+        ...(typeof engineHealth.model === 'string' ? { model: engineHealth.model } : {}),
+        ...(typeof engineHealth.warm_loaded === 'boolean'
+          ? { warmLoaded: engineHealth.warm_loaded }
+          : {}),
+        ...(typeof engineHealth.error === 'string' ? { error: engineHealth.error } : {}),
+      };
     } catch {
       audioEngine = { ok: false, status: 'unreachable' };
     }
+
+    let worker: { ok: boolean; status: string; workerCount: number } = {
+      ok: false,
+      status: this.ctx.downloadQueue ? 'unreachable' : 'not_configured',
+      workerCount: 0,
+    };
+    if (this.ctx.downloadQueue) {
+      try {
+        const workers = await this.ctx.downloadQueue.getWorkers();
+        worker = {
+          ok: workers.length > 0,
+          status: workers.length > 0 ? 'connected' : 'no_workers',
+          workerCount: workers.length,
+        };
+      } catch {
+        worker = { ok: false, status: 'unreachable', workerCount: 0 };
+      }
+    }
+
+    const spotifyClientCredentialsConfigured = Boolean(
+      process.env.SPOTIFY_CLIENT_ID?.trim() && process.env.SPOTIFY_CLIENT_SECRET?.trim(),
+    );
+    const musixmatchConfigured = Boolean(
+      process.env.MUSIXMATCH_USER_TOKEN?.trim() ||
+        process.env.MUSIXMATCH_TOKEN?.trim() ||
+        fsSync.existsSync(this.ctx.config.storage.musixmatchTokenPath),
+    );
+    const fanartConfigured = Boolean(process.env.FANART_TV_API_KEY?.trim());
 
     const events = await this.ctx.outboxStore.listOutboxEvents();
     const deadLetters = await this.ctx.outboxStore.listDeadLetters();
@@ -114,6 +170,21 @@ export class PlatformController {
         redis: { ok: redisOk, mode: redisOk ? 'redis' : 'pg_advisory_fallback' },
         storage: { ok: storageOk, dataDir: this.ctx.config.storage.dataDir },
         audioEngine,
+        worker,
+      },
+      providers: {
+        spotify: {
+          clientCredentialsConfigured: spotifyClientCredentialsConfigured,
+          builtInPublicFallbackAvailable: true,
+        },
+        lyrics: {
+          musixmatchConfigured,
+          fallbackProvidersAvailable: ['netease', 'qqmusic', 'kugou', 'lrclib'],
+        },
+        artistArtwork: {
+          fanartTvConfigured: fanartConfigured,
+          musicBrainzLookupAvailable: true,
+        },
       },
       outbox: {
         pendingCount: events.filter((e) => e.status === 'pending').length,

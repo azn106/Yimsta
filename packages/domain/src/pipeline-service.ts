@@ -50,9 +50,10 @@ export interface PipelineRepositoryPort {
   }): Promise<void>;
   listDownloadJobs(): Promise<Array<{ job: DownloadJobRecord; tracks: DownloadTrackJobRecord[] }>>;
   findDownloadJob(jobId: string): Promise<{ job: DownloadJobRecord; tracks: DownloadTrackJobRecord[] } | null>;
+  updateDownloadTrackSource(trackJobId: string, youtubeUrl: string): Promise<void>;
   cancelDownloadJob(jobId: string): Promise<boolean>;
   deleteDownloadJobArtifacts(jobId: string): Promise<void>;
-  clearTerminalDownloadHistory(): Promise<number>;
+  clearTerminalDownloadHistory(userId?: number): Promise<number>;
   updateDownloadTrackStatusWithOutbox(params: {
     trackJobId: string;
     status: DownloadTrackJobRecord['status'];
@@ -146,7 +147,7 @@ export class PipelineService {
     private readonly queuePort?: JobQueueEnqueuePort,
   ) {}
 
-  async resolve(query: string, limit = 10, offset = 0): Promise<ResolvedTrack[]> {
+  async resolve(query: string, limit = 50, offset = 0): Promise<ResolvedTrack[]> {
     const trimmed = query.trim();
     if (!trimmed) {
       throw new PipelineValidationError(400, 'EMPTY_QUERY', 'Query cannot be empty');
@@ -456,7 +457,7 @@ export class PipelineService {
       songId,
       type: 'replace_audio',
       youtubeUrl: yt.canonicalUrl,
-      reSeparateInstrumental: req.reSeparateInstrumental,
+      reSeparateInstrumental: true,
       refetchLyrics: req.refetchLyrics,
       status: 'queued',
       progress: 0,

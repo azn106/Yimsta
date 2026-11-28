@@ -27,14 +27,15 @@ import {
   StaleReplacementError,
   extractPlainLyricsText,
   formatArtistsForTag,
+  isOfficialArtistOrLabel,
+  isTopicChannel,
   matchSpotifyTrackToYouTube,
+  isPathWithinRoot,
   normalizeArtistList,
   normalizeSongTitle,
   resolvePrimaryArtistName,
   resolveReplacementDownloadFormat,
-  resolveReplacementTargetDir,
   resolveTrackLibraryPaths,
-  sanitizeMediaFilename,
   validateOriginalRecordingFile,
   verifyValidMp3File,
   writeMp3Tags,
@@ -114,6 +115,140 @@ function sanitizeYtDlpError(err: unknown, url?: string): string {
   return compact || 'yt-dlp execution failed';
 }
 
+function normalizeYouTubeArtistChannel(value: string): string {
+  return (value || '')
+    .trim()
+    .replace(/\s*-\s*topic$/i, '')
+    .replace(/\s*vevo$/i, '')
+    .replace(/\s+official(?:\s+artist\s+channel)?$/i, '')
+    .toLocaleLowerCase()
+    .replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+function primaryYouTubeArtist(value: string): string {
+  return (value || '')
+    .split(/\s+(?:feat\.?|ft\.?|featuring|with)\s+|[,;&]/i)[0]
+    .trim();
+}
+
+function normalizeYouTubeTrackTitle(value: string): string {
+  let title = (value || '').trim();
+  title = title.replace(/\s*[\(\[\{]\s*(?:official\s+)?(?:audio|music video|video|lyrics|lyric video|visualizer)\s*[\)\]\}]\s*$/i, '');
+  title = title.replace(/\s+(?:official audio|official music video|lyrics|lyric video|visualizer)$/i, '');
+  title = title.replace(/\s*[-–—]\s*$/, '');
+  title = title.replace(/\s*[\(\[\{]\s*(?:feat\.?|ft\.?|featuring|with)\s+[^)\]\}]+[\)\]\}]/i, '');
+  title = title.replace(/\s+(?:feat\.?|ft\.?|featuring|with)\s+.+$/i, '');
+  return normalizeSongTitle(title);
+}
+
+async function writeArtworkJpegSidecar(params: {
+  buffer: Buffer;
+  targetPath: string;
+  libraryRoot: string;
+  tempDir: string;
+  trackId: string;
+}): Promise<boolean> {
+  if (fsSync.existsSync(params.targetPath)) return false;
+  if (!(await isPathWithinRoot(path.dirname(params.targetPath), params.libraryRoot))) {
+    throw new Error('Artwork sidecar path is outside the configured library root');
+  }
+
+  await fs.mkdir(path.dirname(params.targetPath), { recursive: true });
+  await fs.mkdir(params.tempDir, { recursive: true });
+  const tempInput = path.join(params.tempDir, 'tmp_art_sidecar_' + params.trackId + '.img');
+  const tempOutput = path.join(
+    path.dirname(params.targetPath),
+    '.' + path.basename(params.targetPath) + '.' + params.trackId + '.tmp.jpg',
+  );
+
+  try {
+    await fs.writeFile(tempInput, params.buffer);
+    const isJpeg =
+      params.buffer.length >= 3 &&
+      params.buffer[0] === 0xff &&
+      params.buffer[1] === 0xd8 &&
+      params.buffer[2] === 0xff;
+
+    if (isJpeg) {
+      await fs.writeFile(tempOutput, params.buffer);
+    } else {
+      await execFileAsync(
+        'ffmpeg',
+        ['-y', '-v', 'error', '-i', tempInput, '-frames:v', '1', '-q:v', '2', tempOutput],
+        { timeout: 30_000, maxBuffer: 1024 * 1024 },
+      );
+    }
+
+    if (fsSync.existsSync(params.targetPath)) return false;
+    const outputStat = await fs.stat(tempOutput);
+    if (!outputStat.isFile() || outputStat.size === 0) {
+      throw new Error('Converted artwork sidecar is empty');
+    }
+    await fs.rename(tempOutput, params.targetPath);
+    return true;
+  } finally {
+    await fs.rm(tempInput, { force: true }).catch(() => {});
+    await fs.rm(tempOutput, { force: true }).catch(() => {});
+  }
+}
+
+export function verifyYouTubeTrackMetadata(
+  info: Record<string, unknown>,
+  expected: DownloadTrackJobRecord,
+): void {
+  const sourceTitle = typeof info.track === 'string' ? info.track.trim() : '';
+  const sourceArtist = typeof info.artist === 'string' ? info.artist.trim() : '';
+  const channel =
+    typeof info.channel === 'string' && info.channel.trim()
+      ? info.channel.trim()
+      : typeof info.uploader === 'string'
+        ? info.uploader.trim()
+        : '';
+
+  if (!sourceTitle || !sourceArtist || !channel) {
+    throw new Error(
+      'YouTube source is missing reliable track, artist, or channel metadata. Choose an official artist upload or search by song name.',
+    );
+  }
+
+  const sourceArtistKey = normalizeYouTubeArtistChannel(primaryYouTubeArtist(sourceArtist));
+  const channelArtistKey = normalizeYouTubeArtistChannel(channel);
+  const expectedArtistKey = normalizeYouTubeArtistChannel(primaryYouTubeArtist(expected.artist));
+  const channelMatchesArtist =
+    Boolean(sourceArtistKey) &&
+    (sourceArtistKey === channelArtistKey ||
+      channelArtistKey === expectedArtistKey ||
+      isTopicChannel(channel, expected.artist) ||
+      isOfficialArtistOrLabel(channel, expected.artist));
+  if (!sourceArtistKey || sourceArtistKey !== expectedArtistKey || !channelMatchesArtist) {
+    throw new Error(
+      'YouTube source artist or uploader/channel does not match the requested artist. The source was rejected.',
+    );
+  }
+
+  const expectedTitleKey = normalizeYouTubeTrackTitle(expected.title);
+  const sourceTitleKey = normalizeYouTubeTrackTitle(sourceTitle);
+  if (!expectedTitleKey || !sourceTitleKey || expectedTitleKey !== sourceTitleKey) {
+    throw new Error(
+      'YouTube source title does not match the requested song. The source was rejected.',
+    );
+  }
+
+  const sourceDuration = Number(info.duration);
+  if (expected.duration > 0) {
+    if (!Number.isFinite(sourceDuration) || sourceDuration <= 0) {
+      throw new Error(
+        'YouTube source is missing a reliable duration for the requested recording. The source was rejected.',
+      );
+    }
+    if (Math.abs(sourceDuration - expected.duration) > 30) {
+      throw new Error(
+        'YouTube source duration differs too much from the requested recording. The source was rejected.',
+      );
+    }
+  }
+}
+
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) {
     return Promise.reject(new Error('Aborted'));
@@ -140,6 +275,47 @@ export class YtDlpTrackExecutor implements TrackDownloadExecutor {
     private readonly executablePrefixArgs: string[] = [],
   ) {}
 
+  private async verifySourceMetadata(
+    bin: string,
+    sourceArg: string,
+    track: DownloadTrackJobRecord,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    let stdout: string;
+    try {
+      const result = await execFileAsync(
+        bin,
+        [
+          ...this.executablePrefixArgs,
+          '--no-warnings',
+          '--quiet',
+          '--no-playlist',
+          '--dump-single-json',
+          '--skip-download',
+          '--js-runtimes',
+          'node',
+          '--extractor-args',
+          'youtube:player_client=android,web',
+          sourceArg,
+        ],
+        { timeout: 45_000, signal, maxBuffer: 2 * 1024 * 1024 },
+      );
+      stdout = result.stdout;
+    } catch (err) {
+      throw new Error(
+        'Could not inspect YouTube source metadata: ' + sanitizeYtDlpError(err, sourceArg),
+      );
+    }
+
+    let info: Record<string, unknown>;
+    try {
+      info = JSON.parse(stdout) as Record<string, unknown>;
+    } catch {
+      throw new Error('YouTube source returned invalid metadata. The source was rejected.');
+    }
+    verifyYouTubeTrackMetadata(info, track);
+  }
+
   async downloadAudio(params: {
     track: DownloadTrackJobRecord;
     targetAudioPath: string;
@@ -160,18 +336,18 @@ export class YtDlpTrackExecutor implements TrackDownloadExecutor {
     }
 
     const effectiveUrl = params.youtubeUrl || params.track.youtubeUrl;
-    let sourceArg: string;
-    if (effectiveUrl) {
-      const check = validateAndCanonicalizeYouTubeUrl(effectiveUrl, { allowPlaylist: false });
-      if (!check.valid || !check.canonicalUrl) {
-        throw new Error(check.error ?? 'Blocked YouTube URL');
-      }
-      sourceArg = check.canonicalUrl;
-    } else {
-      sourceArg = `ytsearch1:${params.track.artist} ${params.track.title} audio`;
+    if (!effectiveUrl) {
+      throw new Error('No verified YouTube source was selected for this track.');
     }
-
+    const check = validateAndCanonicalizeYouTubeUrl(effectiveUrl, { allowPlaylist: false });
+    if (!check.valid || !check.canonicalUrl) {
+      throw new Error(check.error ?? 'Blocked YouTube URL');
+    }
+    const sourceArg = check.canonicalUrl;
     const bin = fsSync.existsSync(this.ytdlpBinPath) ? this.ytdlpBinPath : 'yt-dlp';
+
+    await this.verifySourceMetadata(bin, sourceArg, params.track, params.signal);
+
     const format = (params.format || 'mp3').replace(/^\./, '').toLowerCase() || 'mp3';
     const quality = bitrateToYtDlpQuality(params.bitrateKbps);
     const parsedTarget = path.parse(params.targetAudioPath);
@@ -818,12 +994,58 @@ export class TrackPipelineProcessor {
       (s) => s.normalizedTitle === targetNormTitle,
     );
     let existingSong = null;
+    let bestExistingScore = -1;
+    const targetIsrc = track.metadata?.isrc?.trim().toUpperCase() || null;
+    const targetAlbumTitle = (track.album || '').trim().toLocaleLowerCase().replace(/\s+/g, ' ');
     for (const cand of titleMatches) {
       const candArtists = await this.deps.catalogRepo.getSongArtists(cand.id);
       const candPrimary = candArtists[0]?.name?.trim().toLocaleLowerCase();
-      if (candPrimary === targetPrimaryArtist.toLocaleLowerCase()) {
+      if (candPrimary !== targetPrimaryArtist.toLocaleLowerCase()) continue;
+
+      const candidateIsrc = cand.isrc?.trim().toUpperCase() || null;
+      const exactIsrc = Boolean(targetIsrc && candidateIsrc && targetIsrc === candidateIsrc);
+      if (targetIsrc && candidateIsrc && targetIsrc !== candidateIsrc) continue;
+
+      let candidateAlbumTitle = '';
+      if (cand.albumId != null) {
+        const candidateAlbum = await this.deps.catalogRepo.getAlbumById(cand.albumId);
+        const title = candidateAlbum?.title?.trim() || '';
+        if (title && title.toLocaleLowerCase() !== 'unknown album') {
+          candidateAlbumTitle = title.toLocaleLowerCase().replace(/\s+/g, ' ');
+        }
+      }
+      if (
+        !exactIsrc &&
+        targetAlbumTitle !== candidateAlbumTitle &&
+        (targetAlbumTitle || candidateAlbumTitle)
+      ) {
+        continue;
+      }
+
+      if (
+        !exactIsrc &&
+        track.metadata?.trackNumber != null &&
+        cand.trackNumber != null &&
+        track.metadata.trackNumber !== cand.trackNumber
+      ) {
+        continue;
+      }
+      const durationDifference =
+        track.duration > 0 && cand.duration > 0
+          ? Math.abs(track.duration - cand.duration)
+          : 0;
+      if (!exactIsrc && durationDifference > 30) continue;
+
+      const score =
+        (exactIsrc ? 1000 : 0) +
+        (targetAlbumTitle && targetAlbumTitle === candidateAlbumTitle ? 100 : 0) +
+        (track.metadata?.trackNumber != null && track.metadata.trackNumber === cand.trackNumber
+          ? 20
+          : 0) +
+        (durationDifference > 0 ? Math.max(0, 30 - durationDifference) : 0);
+      if (score > bestExistingScore) {
+        bestExistingScore = score;
         existingSong = cand;
-        break;
       }
     }
 
@@ -859,6 +1081,9 @@ export class TrackPipelineProcessor {
     let cleanupSeparatedPath: string | null = null;
     let tempArtworkFile: string | null = null;
     let instrumentalInstalled = false;
+    let originalInstalledThisAttempt = false;
+    let artworkSidecarInstalledThisAttempt = false;
+    let catalogSongRegistered = false;
     let terminalEventEmitted = false;
 
     try {
@@ -909,29 +1134,71 @@ export class TrackPipelineProcessor {
 
       await this.assertNotCancelled(track.id, abortController.signal);
 
-      // Resolve YouTube URL via scored matcher when only Spotify/search metadata exists
+      // Resolve only a verified source: explicit URL, previously verified song source,
+      // then the scored YouTube matcher. Never delegate to an unranked ytsearch result.
       let effectiveYoutubeUrl = track.youtubeUrl ?? null;
-      if (!effectiveYoutubeUrl) {
-        try {
-          const matched = await matchSpotifyTrackToYouTube(
-            {
-              title: track.title,
-              artist: track.artist,
-              album: track.album ?? undefined,
-              duration: track.duration || undefined,
-            },
-            { fetchFn: this.deps.fetchFn },
-          );
-          if (matched?.candidate?.url) {
-            effectiveYoutubeUrl = matched.candidate.url;
+      let youtubeSourceVerified = false;
+
+      if (!effectiveYoutubeUrl && existingSong) {
+        const savedSource = await this.deps.pipelineRepo.getSongVerifiedSource(existingSong.id);
+        if (savedSource) {
+          const titleMatches =
+            !savedSource.sourceTitle ||
+            normalizeSongTitle(savedSource.sourceTitle) === targetNormTitle;
+          const artistMatches =
+            !savedSource.sourceArtist ||
+            normalizeYouTubeArtistChannel(savedSource.sourceArtist) ===
+              normalizeYouTubeArtistChannel(targetPrimaryArtist);
+          const savedUrl = validateAndCanonicalizeYouTubeUrl(savedSource.youtubeUrl, {
+            allowPlaylist: false,
+          });
+          if (titleMatches && artistMatches && savedUrl.valid && savedUrl.canonicalUrl) {
+            effectiveYoutubeUrl = savedUrl.canonicalUrl;
+            youtubeSourceVerified = true;
           }
-        } catch (matchErr) {
-          this.deps.logger.warn(
-            { trackJobId, err: matchErr },
-            'YouTube scorer fallback; delegating search to executor',
-          );
         }
       }
+
+      if (effectiveYoutubeUrl) {
+        const explicitCheck = validateAndCanonicalizeYouTubeUrl(effectiveYoutubeUrl, {
+          allowPlaylist: false,
+        });
+        if (!explicitCheck.valid || !explicitCheck.canonicalUrl) {
+          throw new Error(explicitCheck.error ?? 'Blocked YouTube URL');
+        }
+        effectiveYoutubeUrl = explicitCheck.canonicalUrl;
+      } else {
+        const matched = await matchSpotifyTrackToYouTube(
+          {
+            title: track.title,
+            artist: track.artist,
+            album: track.album ?? undefined,
+            duration: track.duration || undefined,
+          },
+          { fetchFn: this.deps.fetchFn },
+        );
+        if (!matched?.candidate?.url || matched.isLowConfidence) {
+          throw new Error(
+            'No credible matching official YouTube audio source was found for "' +
+              track.title +
+              '" by "' +
+              track.artist +
+              '". The track was not downloaded.',
+          );
+        }
+        const matchedCheck = validateAndCanonicalizeYouTubeUrl(matched.candidate.url, {
+          allowPlaylist: false,
+        });
+        if (!matchedCheck.valid || !matchedCheck.canonicalUrl) {
+          throw new Error(matchedCheck.error ?? 'The matched YouTube source URL was rejected.');
+        }
+        effectiveYoutubeUrl = matchedCheck.canonicalUrl;
+      }
+
+      if (!effectiveYoutubeUrl) {
+        throw new Error('A verified YouTube source URL is required before downloading.');
+      }
+      await this.deps.pipelineRepo.updateDownloadTrackSource(track.id, effectiveYoutubeUrl);
 
       // Duplicate download guard: reuse already validated library file if intact
       let reuseExistingOriginal = false;
@@ -957,6 +1224,7 @@ export class TrackPipelineProcessor {
           bitrateKbps: runtimeSettings.downloader.audioBitrateKbps,
           youtubeUrl: effectiveYoutubeUrl ?? undefined,
         });
+        youtubeSourceVerified = Boolean(effectiveYoutubeUrl);
         await this.assertNotCancelled(track.id, abortController.signal);
         await validateOriginalRecordingFile(rawDownloadPath);
       } else {
@@ -1006,6 +1274,24 @@ export class TrackPipelineProcessor {
         await fs.writeFile(tempArtworkFile, artworkData.buffer);
       }
 
+      if (artworkData?.buffer) {
+        const artworkSidecarExistedBefore = fsSync.existsSync(resolvedPaths.artworkPath);
+        await writeArtworkJpegSidecar({
+          buffer: artworkData.buffer,
+          targetPath: resolvedPaths.artworkPath,
+          libraryRoot,
+          tempDir: this.deps.downloadsDir,
+          trackId: track.id,
+        })
+          .then(() => {
+            artworkSidecarInstalledThisAttempt =
+              !artworkSidecarExistedBefore && fsSync.existsSync(resolvedPaths.artworkPath);
+          })
+          .catch((artErr) => {
+            this.deps.logger.warn({ trackJobId, err: artErr }, 'Song artwork sidecar save failed cleanly');
+          });
+      }
+
       const artistsList = normalizeArtistList(track.artist, track.metadata?.artists);
       const displayArtists = formatArtistsForTag(track.artist, artistsList);
       const trackYear =
@@ -1050,8 +1336,88 @@ export class TrackPipelineProcessor {
           lyricsText: plainLyrics,
         });
       }
+
+      // Keep the validated original recording in its final library location even if
+      // instrumental separation fails. Catalogue registration still waits until both
+      // required variants have been validated, matching the established pipeline behaviour.
       if (!reuseExistingOriginal) {
         await atomicInstallFile(rawDownloadPath, finalOriginalPath);
+        originalInstalledThisAttempt = true;
+      }
+
+      // Complete and validate both audio variants before registering the song in the catalogue.
+      let reuseExistingInst = false;
+      let stagedInstrumentalOutput: string | null = null;
+      if (runtimeSettings.downloader.autoSeparateInstrumental) {
+        if (reuseExistingOriginal && existingSong && fsSync.existsSync(instOut)) {
+          try {
+            await verifyValidMp3File(instOut);
+            reuseExistingInst = true;
+          } catch {
+            await fs.rm(instOut, { force: true }).catch(() => {});
+          }
+        }
+
+        if (!reuseExistingInst) {
+          const trackStr =
+            baseTagPayload.trackNumber && baseTagPayload.trackNumber > 0
+              ? baseTagPayload.totalTracks && baseTagPayload.totalTracks >= baseTagPayload.trackNumber
+                ? String(baseTagPayload.trackNumber) + '/' + String(baseTagPayload.totalTracks)
+                : String(baseTagPayload.trackNumber)
+              : undefined;
+          const dateStr =
+            baseTagPayload.releaseDate?.trim() ||
+            (trackYear ? String(trackYear) : undefined);
+
+          await fs.rm(stagedInstPath, { force: true }).catch(() => {});
+          const separatedPath = await this.runInstrumentalSeparation({
+            inputPath: finalOriginalPath,
+            outputInstrumentalPath: stagedInstPath,
+            title: track.title,
+            artist: displayArtists,
+            album: track.album ?? undefined,
+            albumArtist: baseTagPayload.albumArtist ?? undefined,
+            track: trackStr,
+            disc: baseTagPayload.discNumber ? String(baseTagPayload.discNumber) : undefined,
+            date: dateStr,
+            genre: baseTagPayload.genre ?? undefined,
+            isrc: baseTagPayload.isrc ?? undefined,
+            artworkPath: tempArtworkFile ?? undefined,
+            bitrate: String(runtimeSettings.downloader.audioBitrateKbps || 320) + 'k',
+            signal: abortController.signal,
+          });
+          if (separatedPath) cleanupSeparatedPath = separatedPath;
+          await this.assertNotCancelled(track.id, abortController.signal);
+          if (!separatedPath) {
+            throw new Error('Audio engine did not produce an instrumental output file');
+          }
+
+          await writeMp3Tags(separatedPath, {
+            ...baseTagPayload,
+            variant: 'instrumental',
+            artworkBuffer: artworkData?.buffer,
+            artworkMime: artworkData?.mime,
+            lyricsText: null,
+          });
+          await verifyValidMp3File(separatedPath);
+          stagedInstrumentalOutput = separatedPath;
+        } else if (path.extname(instOut).toLowerCase() === '.mp3') {
+          await writeMp3Tags(instOut, {
+            ...baseTagPayload,
+            variant: 'instrumental',
+            artworkBuffer: artworkData?.buffer,
+            artworkMime: artworkData?.mime,
+            lyricsText: null,
+          });
+        }
+      }
+
+      await this.assertNotCancelled(track.id, abortController.signal);
+
+
+
+      if (stagedInstrumentalOutput) {
+        await atomicInstallFile(stagedInstrumentalOutput, instOut);
       }
 
       const song = await this.deps.catalogService.importAudioFile(libraryId, finalOriginalPath, {
@@ -1071,6 +1437,7 @@ export class TrackPipelineProcessor {
         artworkBuffer: artworkData?.buffer,
         artworkMime: artworkData?.mime,
       });
+      catalogSongRegistered = true;
 
       const activatedOrig = await this.deps.mediaStorage.stageAndActivate({
         songId: song.id,
@@ -1078,7 +1445,7 @@ export class TrackPipelineProcessor {
         sourceFilePath: finalOriginalPath,
       });
 
-      if (effectiveYoutubeUrl) {
+      if (effectiveYoutubeUrl && youtubeSourceVerified) {
         const ytCheck = validateAndCanonicalizeYouTubeUrl(effectiveYoutubeUrl, {
           allowPlaylist: false,
         });
@@ -1095,7 +1462,7 @@ export class TrackPipelineProcessor {
 
       await this.assertNotCancelled(track.id, abortController.signal);
 
-      // Persist lyrics after the original is installed and catalogued, before instrumental work.
+      // Lyrics are persisted only after the validated original has been registered.
       if (lyricsResult) {
         try {
           await this.saveDualLyrics({
@@ -1108,145 +1475,32 @@ export class TrackPipelineProcessor {
         }
       }
 
-      // Instrumental stem separation (honors autoSeparateInstrumental setting strictly)
       if (runtimeSettings.downloader.autoSeparateInstrumental) {
-        let reuseExistingInst = false;
-        if (fsSync.existsSync(instOut)) {
-          try {
-            await verifyValidMp3File(instOut);
-            reuseExistingInst = true;
-          } catch {
-            reuseExistingInst = false;
-            // Remove invalid/corrupt pre-existing instrumental before regenerating
-            await fs.rm(instOut, { force: true }).catch(() => {});
-          }
-        }
-
-        await this.assertNotCancelled(track.id, abortController.signal);
-
         const preInstSong = await this.deps.catalogRepo.findSongById(song.id);
         const previousSongActiveVersion =
           preInstSong?.activeAssetVersion ?? activatedOrig.asset.version;
-
-        if (reuseExistingInst) {
-          if (path.extname(instOut).toLowerCase() === '.mp3') {
-            await writeMp3Tags(instOut, {
-              ...baseTagPayload,
-              variant: 'instrumental',
-              artworkBuffer: artworkData?.buffer,
-              artworkMime: artworkData?.mime,
-              lyricsText: null,
-            });
-          }
-          const activatedInst = await this.deps.mediaStorage.stageAndActivate({
+        let activatedInst: ActivatedMediaResult | null = null;
+        try {
+          activatedInst = await this.deps.mediaStorage.stageAndActivate({
             songId: song.id,
             variant: 'instrumental',
             sourceFilePath: instOut,
           });
-          try {
-            if (
-              !activatedInst?.activePath ||
-              !this.deps.mediaStorage.resolveActivePath(song.id, 'instrumental')
-            ) {
-              throw new Error(`Instrumental asset activation failed for song ${song.id}`);
-            }
-            const updatedSong = await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
-              instrumentalAudioPath: instOut,
-            });
-            if (!updatedSong) {
-              throw new Error(`Song ${song.id} not found during instrumental catalogue update`);
-            }
-            instrumentalInstalled = true;
-          } catch (instErr) {
-            await this.deps.mediaStorage
-              .rollbackActivation(activatedInst, {
-                previousSongActiveVersion,
-                allowCatalogPreCommitRevert: true,
-              })
-              .catch((rbErr) => {
-                this.deps.logger.error(
-                  { trackJobId: track.id, songId: song.id, err: rbErr },
-                  'Failed to roll back reused instrumental activation',
-                );
-              });
-            throw instErr;
+          if (
+            !activatedInst?.activePath ||
+            !this.deps.mediaStorage.resolveActivePath(song.id, 'instrumental')
+          ) {
+            throw new Error('Instrumental asset activation failed for song ' + song.id);
           }
-        } else {
-          const trackStr =
-            baseTagPayload.trackNumber && baseTagPayload.trackNumber > 0
-              ? baseTagPayload.totalTracks && baseTagPayload.totalTracks >= baseTagPayload.trackNumber
-                ? `${baseTagPayload.trackNumber}/${baseTagPayload.totalTracks}`
-                : String(baseTagPayload.trackNumber)
-              : undefined;
-          const dateStr =
-            baseTagPayload.releaseDate?.trim() ||
-            (trackYear ? String(trackYear) : undefined);
-
-          const separatedPath = await this.runInstrumentalSeparation({
-            inputPath: activatedOrig.activePath,
-            outputInstrumentalPath: stagedInstPath,
-            title: track.title,
-            artist: displayArtists,
-            album: track.album ?? undefined,
-            albumArtist: baseTagPayload.albumArtist ?? undefined,
-            track: trackStr,
-            disc: baseTagPayload.discNumber ? String(baseTagPayload.discNumber) : undefined,
-            date: dateStr,
-            genre: baseTagPayload.genre ?? undefined,
-            isrc: baseTagPayload.isrc ?? undefined,
-            artworkPath: tempArtworkFile ?? undefined,
-            bitrate: `${runtimeSettings.downloader.audioBitrateKbps || 320}k`,
-            signal: abortController.signal,
+          const updatedSong = await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
+            instrumentalAudioPath: instOut,
           });
-          if (separatedPath) {
-            cleanupSeparatedPath = separatedPath;
+          if (!updatedSong) {
+            throw new Error('Song ' + song.id + ' not found during instrumental catalogue update');
           }
-
-          await this.assertNotCancelled(track.id, abortController.signal);
-
-          if (!separatedPath) {
-            throw new Error('Audio engine did not produce an instrumental output file');
-          }
-
-          await writeMp3Tags(separatedPath, {
-            ...baseTagPayload,
-            variant: 'instrumental',
-            artworkBuffer: artworkData?.buffer,
-            artworkMime: artworkData?.mime,
-            lyricsText: null,
-          });
-          await verifyValidMp3File(separatedPath);
-
-          await this.assertNotCancelled(track.id, abortController.signal);
-
-          const activatedInst = await this.deps.mediaStorage.stageAndActivate({
-            songId: song.id,
-            variant: 'instrumental',
-            sourceFilePath: separatedPath,
-          });
-          let instOutInstalledThisAttempt = false;
-          try {
-            if (
-              !activatedInst?.activePath ||
-              !this.deps.mediaStorage.resolveActivePath(song.id, 'instrumental')
-            ) {
-              throw new Error(`Instrumental asset activation failed for song ${song.id}`);
-            }
-
-            await atomicInstallFile(separatedPath, instOut);
-            instOutInstalledThisAttempt = true;
-
-            const updatedSong = await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
-              instrumentalAudioPath: instOut,
-            });
-            if (!updatedSong) {
-              throw new Error(`Song ${song.id} not found during instrumental catalogue update`);
-            }
-            instrumentalInstalled = true;
-          } catch (instErr) {
-            if (instOutInstalledThisAttempt) {
-              await fs.rm(instOut, { force: true }).catch(() => {});
-            }
+          instrumentalInstalled = true;
+        } catch (instErr) {
+          if (activatedInst) {
             await this.deps.mediaStorage
               .rollbackActivation(activatedInst, {
                 previousSongActiveVersion,
@@ -1258,8 +1512,11 @@ export class TrackPipelineProcessor {
                   'Failed to roll back generated instrumental activation',
                 );
               });
-            throw instErr;
           }
+          if (stagedInstrumentalOutput) {
+            await fs.rm(instOut, { force: true }).catch(() => {});
+          }
+          throw instErr;
         }
       }
 
@@ -1306,6 +1563,12 @@ export class TrackPipelineProcessor {
         err instanceof JobCancelledError ||
         (await this.isTrackCancelled(track.id, abortController.signal).catch(() => false))
       ) {
+        if (originalInstalledThisAttempt && !catalogSongRegistered) {
+          await fs.rm(finalOriginalPath, { force: true }).catch(() => {});
+        }
+        if (artworkSidecarInstalledThisAttempt && !catalogSongRegistered) {
+          await fs.rm(resolvedPaths.artworkPath, { force: true }).catch(() => {});
+        }
         this.deps.logger.info({ trackJobId: track.id }, 'Cancelled track pipeline stopped cleanly');
         return;
       }
@@ -1430,10 +1693,20 @@ export class TrackPipelineProcessor {
       const album = song.albumId ? await this.deps.catalogRepo.getAlbumById(song.albumId) : null;
       const lib = await this.deps.catalogRepo.findLibraryById(song.libraryId);
 
-      const safeArtist = sanitizeMediaFilename(primaryArtist);
-      const safeTitle = sanitizeMediaFilename(song.title || 'Unknown Title');
-      const baseFilename = `${safeArtist} - ${safeTitle}`;
       const formatExt = resolveReplacementDownloadFormat(song.format, song.mainAudioPath);
+      const libraryRoot = lib?.path ?? this.deps.downloadsDir;
+      const resolvedPaths = await resolveTrackLibraryPaths({
+        libraryRoot,
+        title: song.title,
+        artist: primaryArtist,
+        artists: artists.map((artist) => artist.name),
+        albumArtist: song.albumArtist ?? primaryArtist,
+        existingSong: song,
+        extension: formatExt,
+      });
+      const baseFilename = resolvedPaths.trackStem;
+      const finalMainPath = resolvedPaths.originalPath;
+      const finalInstrumentalPath = resolvedPaths.instrumentalPath;
 
       await this.deps.pipelineRepo.updateReplacementJob(job.id, {
         status: 'downloading',
@@ -1442,7 +1715,7 @@ export class TrackPipelineProcessor {
       });
       await this.assertReplacementNotCancelled(job.id, abortController.signal);
 
-      const stagedMainPath = path.join(stagingDir, `${baseFilename}.${formatExt}`);
+      const stagedMainPath = path.join(stagingDir, path.basename(finalMainPath));
       const syntheticTrack: DownloadTrackJobRecord = {
         id: job.id,
         downloadJobId: job.id,
@@ -1493,53 +1766,43 @@ export class TrackPipelineProcessor {
         variant: 'original',
       });
 
-      const targetDir = await resolveReplacementTargetDir({
-        libraryRoot: lib?.path ?? this.deps.downloadsDir,
-        primaryArtist,
-        existingMainPath: song.mainAudioPath,
-        existingInstrumentalPath: song.instrumentalAudioPath,
+
+
+      const stagedInstrumentalPath = path.join(stagingDir, path.basename(finalInstrumentalPath));
+      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+        status: 'separating',
+        progress: 55,
+        message: `Separating instrumental for "${song.title}"...`,
       });
-      const finalMainPath = path.join(targetDir, `${baseFilename}.${formatExt}`);
-      const finalInstrumentalPath = path.join(targetDir, `${baseFilename} (Instrumental).mp3`);
+      await this.assertReplacementNotCancelled(job.id, abortController.signal);
 
-      let stagedInstrumentalPath: string | null = null;
-      if (job.reSeparateInstrumental) {
-        await this.deps.pipelineRepo.updateReplacementJob(job.id, {
-          status: 'separating',
-          progress: 55,
-          message: `Separating instrumental for "${song.title}"...`,
-        });
-        await this.assertReplacementNotCancelled(job.id, abortController.signal);
-
-        stagedInstrumentalPath = path.join(stagingDir, `${baseFilename} (Instrumental).mp3`);
-        await this.runInstrumentalSeparation({
-          inputPath: stagedMainPath,
-          outputInstrumentalPath: stagedInstrumentalPath,
-          title: song.title,
-          artist: primaryArtist,
-          album: album?.title,
-          signal: abortController.signal,
-        });
-        await applyReplacementMp3Tags({
-          audioPath: stagedInstrumentalPath,
-          title: song.title,
-          artist: formatArtistsForTag(primaryArtist, artists.map((a) => a.name)),
-          artists: artists.map((a) => a.name),
-          album: album?.title,
-          albumArtist: song.albumArtist ?? primaryArtist,
-          trackNumber: song.trackNumber,
-          discNumber: song.discNumber,
-          year: song.year,
-          releaseDate: song.releaseDate,
-          genre: song.genre,
-          isrc: song.isrc,
-          provenance: song.metadataProvenance,
-          artworkPath: song.artworkPath ?? album?.artworkPath,
-          artworkResolver: (p) => this.deps.catalogService.resolveArtworkFile(p),
-          variant: 'instrumental',
-        });
-        await verifyValidMp3File(stagedInstrumentalPath);
-      }
+      await this.runInstrumentalSeparation({
+        inputPath: stagedMainPath,
+        outputInstrumentalPath: stagedInstrumentalPath,
+        title: song.title,
+        artist: primaryArtist,
+        album: album?.title,
+        signal: abortController.signal,
+      });
+      await applyReplacementMp3Tags({
+        audioPath: stagedInstrumentalPath,
+        title: song.title,
+        artist: formatArtistsForTag(primaryArtist, artists.map((a) => a.name)),
+        artists: artists.map((a) => a.name),
+        album: album?.title,
+        albumArtist: song.albumArtist ?? primaryArtist,
+        trackNumber: song.trackNumber,
+        discNumber: song.discNumber,
+        year: song.year,
+        releaseDate: song.releaseDate,
+        genre: song.genre,
+        isrc: song.isrc,
+        provenance: song.metadataProvenance,
+        artworkPath: song.artworkPath ?? album?.artworkPath,
+        artworkResolver: (p) => this.deps.catalogService.resolveArtworkFile(p),
+        variant: 'instrumental',
+      });
+      await verifyValidMp3File(stagedInstrumentalPath);
 
       await this.assertReplacementNotCancelled(job.id, abortController.signal);
 
@@ -1553,8 +1816,8 @@ export class TrackPipelineProcessor {
         [
           finalMainPath,
           song.mainAudioPath,
-          stagedInstrumentalPath ? finalInstrumentalPath : null,
-          stagedInstrumentalPath ? song.instrumentalAudioPath : null,
+          finalInstrumentalPath,
+          song.instrumentalAudioPath,
         ],
         backupDir,
       );
@@ -1562,10 +1825,8 @@ export class TrackPipelineProcessor {
       await atomicInstallFile(stagedMainPath, finalMainPath);
       await validateOriginalRecordingFile(finalMainPath);
 
-      if (stagedInstrumentalPath) {
-        await atomicInstallFile(stagedInstrumentalPath, finalInstrumentalPath);
-        await verifyValidMp3File(finalInstrumentalPath);
-      }
+      await atomicInstallFile(stagedInstrumentalPath, finalInstrumentalPath);
+      await verifyValidMp3File(finalInstrumentalPath);
 
       activatedOrig = await this.deps.mediaStorage.stageAndActivate({
         songId: song.id,
@@ -1576,15 +1837,17 @@ export class TrackPipelineProcessor {
         deferPgCommit: true,
       });
 
-      if (stagedInstrumentalPath) {
-        activatedInst = await this.deps.mediaStorage.stageAndActivate({
-          songId: song.id,
-          variant: 'instrumental',
-          sourceFilePath: finalInstrumentalPath,
-          replacementJobId: job.id,
-          previousAudioPath: song.instrumentalAudioPath ?? null,
-          deferPgCommit: true,
-        });
+      activatedInst = await this.deps.mediaStorage.stageAndActivate({
+        songId: song.id,
+        variant: 'instrumental',
+        sourceFilePath: finalInstrumentalPath,
+        replacementJobId: job.id,
+        previousAudioPath: song.instrumentalAudioPath ?? null,
+        deferPgCommit: true,
+      });
+
+      if (!activatedOrig || !activatedInst) {
+        throw new Error('Replacement activation did not produce both original and instrumental assets');
       }
 
       const latestSong = await this.deps.catalogRepo.findSongById(song.id);
@@ -1600,9 +1863,7 @@ export class TrackPipelineProcessor {
           ? Math.round(audioMeta.format.duration)
           : song.duration;
 
-      const updatedInstPath = stagedInstrumentalPath
-        ? finalInstrumentalPath
-        : song.instrumentalAudioPath;
+      const updatedInstPath = finalInstrumentalPath;
 
       const preCommitCatalogResult = await this.deps.catalogRepo.updateSongPathsAndVersion(
         song.id,
@@ -1620,9 +1881,7 @@ export class TrackPipelineProcessor {
       }
       catalogPreUpdated = true;
 
-      const activationsToCommit = activatedInst
-        ? [activatedOrig, activatedInst]
-        : [activatedOrig];
+      const activationsToCommit = [activatedOrig, activatedInst];
       await this.deps.mediaStorage.commitActivation({
         songId: song.id,
         activations: activationsToCommit,
@@ -1928,17 +2187,17 @@ export class TrackPipelineProcessor {
       const album = song.albumId ? await this.deps.catalogRepo.getAlbumById(song.albumId) : null;
       const lib = await this.deps.catalogRepo.findLibraryById(song.libraryId);
 
-      const safeArtist = sanitizeMediaFilename(primaryArtist);
-      const safeTitle = sanitizeMediaFilename(song.title || 'Unknown Title');
-      const baseFilename = `${safeArtist} - ${safeTitle}`;
-      const targetDir = await resolveReplacementTargetDir({
+      const resolvedPaths = await resolveTrackLibraryPaths({
         libraryRoot: lib?.path ?? this.deps.downloadsDir,
-        primaryArtist,
-        existingMainPath: song.mainAudioPath,
-        existingInstrumentalPath: song.instrumentalAudioPath,
+        title: song.title,
+        artist: primaryArtist,
+        artists: artists.map((artist) => artist.name),
+        albumArtist: song.albumArtist ?? primaryArtist,
+        existingSong: song,
+        extension: song.format || 'mp3',
       });
-      const finalInstrumentalPath = path.join(targetDir, `${baseFilename} (Instrumental).mp3`);
-      const stagedInstrumentalPath = path.join(stagingDir, `${baseFilename} (Instrumental).mp3`);
+      const finalInstrumentalPath = resolvedPaths.instrumentalPath;
+      const stagedInstrumentalPath = path.join(stagingDir, path.basename(finalInstrumentalPath));
 
       await this.deps.pipelineRepo.updateReplacementJob(job.id, {
         status: 'separating',

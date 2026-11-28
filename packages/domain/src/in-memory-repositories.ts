@@ -937,9 +937,27 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
       id: this.store.data.counters.artist++,
       name: trimmed,
       artworkPath: null,
+      artworkSource: null,
+      artworkSourceUrl: null,
+      artworkVerified: false,
+      musicbrainzId: null,
     };
     this.store.data.artists.push(created);
     return created;
+  }
+
+  async findArtistById(id: number): Promise<ArtistRecord | null> {
+    return this.store.data.artists.find((artist) => artist.id === id) ?? null;
+  }
+
+  async updateArtistArtwork(
+    id: number,
+    patch: Partial<Pick<ArtistRecord, 'artworkPath' | 'artworkSource' | 'artworkSourceUrl' | 'artworkVerified' | 'musicbrainzId'>>,
+  ): Promise<ArtistRecord | null> {
+    const artist = await this.findArtistById(id);
+    if (!artist) return null;
+    Object.assign(artist, patch);
+    return artist;
   }
 
   async getOrCreateAlbum(params: {
@@ -1053,13 +1071,32 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
     metadataProvenance?: string | null;
     artworkPath?: string | null;
   }): Promise<SongRecord> {
-    const existing = this.store.data.songs.find(
-      (s) =>
-        s.libraryId === params.libraryId &&
-        (s.mainAudioPath === params.audioPath ||
-          s.instrumentalAudioPath === params.audioPath ||
-          (s.normalizedTitle === params.normalizedTitle && s.artistId === params.primaryArtistId)),
-    );
+    const existing = this.store.data.songs.find((s) => {
+      if (s.libraryId !== params.libraryId) return false;
+      if (s.mainAudioPath === params.audioPath || s.instrumentalAudioPath === params.audioPath) {
+        return true;
+      }
+      if (s.normalizedTitle !== params.normalizedTitle || s.artistId !== params.primaryArtistId) {
+        return false;
+      }
+
+      const candidateIsrc = s.isrc?.trim().toUpperCase() || null;
+      const incomingIsrc = params.isrc?.trim().toUpperCase() || null;
+      if (candidateIsrc && incomingIsrc && candidateIsrc === incomingIsrc) return true;
+      if (candidateIsrc && incomingIsrc && candidateIsrc !== incomingIsrc) return false;
+      if (s.albumId !== params.albumId) return false;
+      if (s.trackNumber != null && params.trackNumber != null && s.trackNumber !== params.trackNumber) {
+        return false;
+      }
+      if (
+        s.duration > 0 &&
+        params.duration > 0 &&
+        Math.abs(s.duration - params.duration) > 30
+      ) {
+        return false;
+      }
+      return true;
+    });
 
     const now = new Date();
     let song: SongRecord;
@@ -1143,6 +1180,13 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
 
   async getAlbumById(albumId: number): Promise<AlbumRecord | null> {
     return this.store.data.albums.find((a) => a.id === albumId) ?? null;
+  }
+
+  async updateAlbumArtwork(id: number, artworkPath: string | null): Promise<AlbumRecord | null> {
+    const album = await this.getAlbumById(id);
+    if (!album) return null;
+    album.artworkPath = artworkPath;
+    return album;
   }
 
   async getLyricsBySongId(songId: number): Promise<LyricRecord | null> {
@@ -1354,12 +1398,16 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
     });
   }
 
-  async clearTerminalDownloadHistory(): Promise<number> {
+  async clearTerminalDownloadHistory(userId?: number): Promise<number> {
     return this.store.withTransaction(async () => {
       const terminalStatuses = new Set(['ready', 'failed', 'cancelled']);
       const removedIds = new Set(
         this.store.data.downloadJobs
-          .filter((job) => terminalStatuses.has(job.status))
+          .filter(
+            (job) =>
+              terminalStatuses.has(job.status) &&
+              (userId === undefined || job.userId === userId),
+          )
           .map((job) => job.id),
       );
       this.store.data.downloadJobs = this.store.data.downloadJobs.filter(
@@ -1370,6 +1418,14 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
       );
       return removedIds.size;
     });
+  }
+
+  async updateDownloadTrackSource(trackJobId: string, youtubeUrl: string): Promise<void> {
+    const track = this.store.data.downloadTrackJobs.find((item) => item.id === trackJobId);
+    if (track) {
+      track.youtubeUrl = youtubeUrl;
+      track.updatedAt = new Date();
+    }
   }
 
   async updateDownloadTrackStatusWithOutbox(params: {

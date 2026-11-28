@@ -397,7 +397,7 @@ export class LyricsService {
     const stemPath = resolveSidecarStemPath(params.audioFilePath);
     const dir = path.dirname(stemPath);
     const base = path.basename(stemPath);
-    const ext = params.format === 'elrc' ? '.elrc.lrc' : '.lrc';
+    const ext = params.format === 'elrc' ? '.elrc' : '.lrc';
     const target = `${stemPath}${ext}`;
     await fs.mkdir(dir, { recursive: true });
     const tmp = path.join(dir, `.${base}${ext}.tmp-${process.pid}-${Date.now()}`);
