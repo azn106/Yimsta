@@ -383,13 +383,25 @@ export class CatalogController {
   @Get('artists')
   async listArtists(@Req() req: Request) {
     await requireUser(this.ctx, req);
-    return { artists: await this.ctx.catalogRepo.listArtists() };
+    const artists = await this.ctx.catalogRepo.listArtists();
+    return {
+      artists: artists.map((artist) => ({
+        ...artist,
+        artworkUrl: `/api/artists/${artist.id}/artwork`,
+      })),
+    };
   }
 
   @Get('albums')
   async listAlbums(@Req() req: Request) {
     await requireUser(this.ctx, req);
-    return { albums: await this.ctx.catalogRepo.listAlbums() };
+    const albums = await this.ctx.catalogRepo.listAlbums();
+    return {
+      albums: albums.map((album) => ({
+        ...album,
+        artworkUrl: `/api/albums/${album.id}/artwork`,
+      })),
+    };
   }
 
   @Get('playlists')
