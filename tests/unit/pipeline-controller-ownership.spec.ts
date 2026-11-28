@@ -1,4 +1,3 @@
-import { NotFoundException } from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import { PipelineController } from '../../apps/api/src/modules/pipeline.controller.js';
 
@@ -78,12 +77,10 @@ describe('downloader job ownership', () => {
   it('does not allow a user to cancel another user or guest room job', async () => {
     const { controller, pipelineRepo } = makeController(1, 'user');
 
-    await expect(controller.cancelJob(request, 'job-user-2')).rejects.toBeInstanceOf(
-      NotFoundException,
-    );
-    await expect(controller.cancelJob(request, 'job-room-guest')).rejects.toBeInstanceOf(
-      NotFoundException,
-    );
+    const userJobError = await controller.cancelJob(request, 'job-user-2').catch((error) => error);
+    const guestJobError = await controller.cancelJob(request, 'job-room-guest').catch((error) => error);
+    expect(userJobError?.getStatus?.()).toBe(404);
+    expect(guestJobError?.getStatus?.()).toBe(404);
     expect(pipelineRepo.cancelDownloadJob).not.toHaveBeenCalled();
   });
 
