@@ -53,7 +53,7 @@ The health response exposes configuration booleans, never secret values:
 - Musixmatch token configured.
 - Fanart.tv key configured.
 - MusicBrainz lookup availability.
-Missing optional credentials must be shown as optional-provider warnings, not as total backend failure. The audioEngine dependency also reports cudaRequired, cudaAvailable, deviceName, model and warmLoaded when the engine exposes them; surface GPU/model readiness separately from general API health.
+Missing optional credentials must be shown as optional-provider warnings, not as total backend failure. The audioEngine dependency also reports cudaRequired, cudaAvailable, deviceName, model and warmLoaded when the engine exposes them. The worker dependency reports BullMQ worker connectivity and workerCount. Surface worker and GPU/model readiness separately from general API health.
 
 ### Library and catalogue
 
@@ -205,7 +205,7 @@ The frontend can read GET /api/health and show optional provider status without 
 - Spotify client credentials (public fallback is available).
 - Musixmatch token (other lyric providers remain available).
 - Fanart.tv key (MusicBrainz lookup and local artist artwork remain available).
-- Worker health also verifies the configured yt-dlp executable and FFmpeg; Audio Engine health verifies its processing runtime/GPU requirements.
+- API health reports whether a BullMQ worker is connected. The Worker container health check also verifies the configured yt-dlp executable and FFmpeg; Audio Engine health verifies its processing runtime/GPU requirements.
 
 Never ask the browser to store backend provider secrets. Configure them in the backend .env.
 
