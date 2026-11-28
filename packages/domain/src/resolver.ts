@@ -1864,7 +1864,7 @@ async function resolveYouTubeSingleVideo(
 export class DefaultExternalResolver implements ExternalResolverPort {
   constructor(private readonly fetchFn: typeof fetch = fetch) {}
 
-  async resolveQuery(query: string, limit = 10, offset = 0): Promise<ResolvedTrack[]> {
+  async resolveQuery(query: string, limit = 50, offset = 0): Promise<ResolvedTrack[]> {
     const trimmed = query.trim();
     if (!trimmed) return [];
 
