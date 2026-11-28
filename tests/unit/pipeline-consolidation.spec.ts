@@ -7,6 +7,7 @@ import path from 'node:path';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createLogger } from '@yimsta/config';
+import { ResolveQuerySchema } from '@yimsta/contracts';
 import { InMemoryYimstaStore } from '@yimsta/db';
 import {
   CatalogService,
@@ -424,6 +425,7 @@ process.exit(0);
   });
 
   it('Stage 3: text search returns only iTunes catalogue results and supports more than 20 results', async () => {
+    expect(ResolveQuerySchema.parse({ query: 'SZA' }).limit).toBe(50);
     const requestedUrls: string[] = [];
     const catalogueResults = Array.from({ length: 30 }, (_, index) => ({
       trackId: index + 1,
