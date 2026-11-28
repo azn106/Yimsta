@@ -101,6 +101,16 @@ export class PlatformController {
       audioEngine = { ok: false, status: 'unreachable' };
     }
 
+    const spotifyClientCredentialsConfigured = Boolean(
+      process.env.SPOTIFY_CLIENT_ID?.trim() && process.env.SPOTIFY_CLIENT_SECRET?.trim(),
+    );
+    const musixmatchConfigured = Boolean(
+      process.env.MUSIXMATCH_USER_TOKEN?.trim() ||
+        process.env.MUSIXMATCH_TOKEN?.trim() ||
+        fsSync.existsSync(this.ctx.config.storage.musixmatchTokenPath),
+    );
+    const fanartConfigured = Boolean(process.env.FANART_TV_API_KEY?.trim());
+
     const events = await this.ctx.outboxStore.listOutboxEvents();
     const deadLetters = await this.ctx.outboxStore.listDeadLetters();
 
@@ -114,6 +124,20 @@ export class PlatformController {
         redis: { ok: redisOk, mode: redisOk ? 'redis' : 'pg_advisory_fallback' },
         storage: { ok: storageOk, dataDir: this.ctx.config.storage.dataDir },
         audioEngine,
+      },
+      providers: {
+        spotify: {
+          clientCredentialsConfigured: spotifyClientCredentialsConfigured,
+          builtInPublicFallbackAvailable: true,
+        },
+        lyrics: {
+          musixmatchConfigured,
+          fallbackProvidersAvailable: ['netease', 'qqmusic', 'kugou', 'lrclib'],
+        },
+        artistArtwork: {
+          fanartTvConfigured: fanartConfigured,
+          musicBrainzLookupAvailable: true,
+        },
       },
       outbox: {
         pendingCount: events.filter((e) => e.status === 'pending').length,
