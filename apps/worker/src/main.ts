@@ -82,6 +82,22 @@ export async function reEnqueueQueuedJobs(params: {
         await existing.remove();
       }
 
+      // Queue lookups/removal are asynchronous: cancellation may happen after the first DB check.
+      if (typeof params.pipelineRepo.findDownloadJob === 'function') {
+        const latest = await params.pipelineRepo.findDownloadJob(track.downloadJobId);
+        const latestTrack = latest?.tracks.find((t) => t.id === track.id);
+        if (
+          !latest ||
+          !latestTrack ||
+          latest.job.status === 'cancelled' ||
+          latest.job.status === 'ready' ||
+          latest.job.status === 'failed' ||
+          latestTrack.status !== 'queued'
+        ) {
+          continue;
+        }
+      }
+
       await params.downloadQueue.add('process-track', { trackJobId: track.id }, { jobId: track.id });
       reEnqueuedTracks++;
     } catch (err) {
@@ -113,6 +129,14 @@ export async function reEnqueueQueuedJobs(params: {
         }
         if (state !== 'completed' && state !== 'failed') continue;
         await existing.remove();
+      }
+
+      // Revalidate after asynchronous queue operations so terminal DB state wins over recovery.
+      if (typeof params.pipelineRepo.findReplacementJob === 'function') {
+        const latestRep = await params.pipelineRepo.findReplacementJob(rep.id);
+        if (!latestRep || latestRep.status !== 'queued') {
+          continue;
+        }
       }
 
       const jobName =
