@@ -3,6 +3,11 @@ import path from 'node:path';
 import type { YimstaLogger } from '@yimsta/config';
 import { CatalogService, SUPPORTED_AUDIO_EXTENSIONS } from '@yimsta/domain';
 
+export function isLyricsSidecarPath(filePath: string): boolean {
+  const lower = filePath.toLowerCase();
+  return lower.endsWith('.lrc') || lower.endsWith('.elrc');
+}
+
 /**
  * Hybrid fs.watch + periodic reconciliation scanner for media libraries.
  */
@@ -29,8 +34,7 @@ export class LibraryWatcher {
               const lower = filename.toLowerCase();
               if (
                 SUPPORTED_AUDIO_EXTENSIONS.has(ext) ||
-                lower.endsWith('.lrc') ||
-                lower.endsWith('.elrc.lrc')
+                isLyricsSidecarPath(lower)
               ) {
                 this.pendingDirs.add(lib.id);
               }
