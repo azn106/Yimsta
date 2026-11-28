@@ -27,6 +27,8 @@ import {
   StaleReplacementError,
   extractPlainLyricsText,
   formatArtistsForTag,
+  isOfficialArtistOrLabel,
+  isTopicChannel,
   matchSpotifyTrackToYouTube,
   isPathWithinRoot,
   normalizeArtistList,
@@ -211,9 +213,16 @@ function verifyYouTubeTrackMetadata(
 
   const sourceArtistKey = normalizeYouTubeArtistChannel(primaryYouTubeArtist(sourceArtist));
   const channelArtistKey = normalizeYouTubeArtistChannel(channel);
-  if (!sourceArtistKey || sourceArtistKey !== channelArtistKey) {
+  const expectedArtistKey = normalizeYouTubeArtistChannel(primaryYouTubeArtist(expected.artist));
+  const channelMatchesArtist =
+    Boolean(sourceArtistKey) &&
+    (sourceArtistKey === channelArtistKey ||
+      channelArtistKey === expectedArtistKey ||
+      isTopicChannel(channel, expected.artist) ||
+      isOfficialArtistOrLabel(channel, expected.artist));
+  if (!sourceArtistKey || sourceArtistKey !== expectedArtistKey || !channelMatchesArtist) {
     throw new Error(
-      'YouTube source artist does not match its uploader/channel. The source was rejected.',
+      'YouTube source artist or uploader/channel does not match the requested artist. The source was rejected.',
     );
   }
 
@@ -222,13 +231,6 @@ function verifyYouTubeTrackMetadata(
   if (!expectedTitleKey || !sourceTitleKey || expectedTitleKey !== sourceTitleKey) {
     throw new Error(
       'YouTube source title does not match the requested song. The source was rejected.',
-    );
-  }
-
-  const expectedArtistKey = normalizeYouTubeArtistChannel(primaryYouTubeArtist(expected.artist));
-  if (!expectedArtistKey || expectedArtistKey !== sourceArtistKey) {
-    throw new Error(
-      'YouTube source artist does not match the requested artist. The source was rejected.',
     );
   }
 
