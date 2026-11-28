@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -70,16 +71,26 @@ class DemucsRunner:
         self.model_name = model_name
         self._lock = threading.Lock()
         self._cancellations: dict[str, threading.Event] = {}
+        self._cancelled_requests: dict[str, float] = {}
         self._cancellations_lock = threading.Lock()
 
     def cancel(self, request_id: str) -> bool:
         if not request_id:
             return False
         with self._cancellations_lock:
+            now = time.monotonic()
+            for stale_id, created_at in list(self._cancelled_requests.items()):
+                if now - created_at > 60:
+                    self._cancelled_requests.pop(stale_id, None)
             event = self._cancellations.get(request_id)
-            if event is None:
-                return False
-            event.set()
+            if event is not None:
+                event.set()
+                return True
+            # Preserve early cancellation if the HTTP cancel request races the
+            # original separation request before it registers with this runner.
+            self._cancelled_requests[request_id] = now
+            while len(self._cancelled_requests) > 1024:
+                self._cancelled_requests.pop(next(iter(self._cancelled_requests)))
             return True
 
     def get_capabilities(self) -> dict:
@@ -137,6 +148,13 @@ class DemucsRunner:
         cancellation = threading.Event()
         if request_id:
             with self._cancellations_lock:
+                now = time.monotonic()
+                for stale_id, created_at in list(self._cancelled_requests.items()):
+                    if now - created_at > 60:
+                        self._cancelled_requests.pop(stale_id, None)
+                if request_id in self._cancelled_requests:
+                    cancellation.set()
+                    self._cancelled_requests.pop(request_id, None)
                 self._cancellations[request_id] = cancellation
 
         acquired = False
