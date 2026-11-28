@@ -1,5 +1,6 @@
 packages:
-  - "apps/*"
+  - "apps/api"
+  - "apps/worker"
   - "packages/*"
 
 allowBuilds:
