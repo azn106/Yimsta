@@ -53,7 +53,7 @@ The health response exposes configuration booleans, never secret values:
 - Musixmatch token configured.
 - Fanart.tv key configured.
 - MusicBrainz lookup availability.
-Missing optional credentials must be shown as optional-provider warnings, not as total backend failure.
+Missing optional credentials must be shown as optional-provider warnings, not as total backend failure. The audioEngine dependency also reports cudaRequired, cudaAvailable, deviceName, model and warmLoaded when the engine exposes them; surface GPU/model readiness separately from general API health.
 
 ### Library and catalogue
 
@@ -101,8 +101,8 @@ LRC and eLRC are separate formats and sidecars. Do not convert eLRC to line-only
 | POST | /api/downloader/resolve | Search/resolve catalogue metadata; authenticated users and bound room guests |
 | GET | /api/downloader/jobs | List the authenticated user's download jobs |
 | POST | /api/downloader/jobs | Create a host/user download job |
-| DELETE | /api/downloader/jobs/history | Clear terminal job history |
-| DELETE | /api/downloader/jobs/:id | Cancel a user download job |
+| DELETE | /api/downloader/jobs/history | Clear the caller's terminal job history (admin clears all) |
+| DELETE | /api/downloader/jobs/:id | Cancel an owned download job (admin may cancel any) |
 | POST | /api/songs/:id/replace-audio | Replace original audio; backend always regenerates instrumental |
 | POST | /api/songs/:id/replace-instrumental | Regenerate instrumental from current original |
 | GET | /api/songs/:id/replacement-jobs | List replacement jobs |
