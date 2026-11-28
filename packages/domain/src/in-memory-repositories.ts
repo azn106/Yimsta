@@ -1416,6 +1416,14 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
     });
   }
 
+  async updateDownloadTrackSource(trackJobId: string, youtubeUrl: string): Promise<void> {
+    const track = this.store.data.downloadTrackJobs.find((item) => item.id === trackJobId);
+    if (track) {
+      track.youtubeUrl = youtubeUrl;
+      track.updatedAt = new Date();
+    }
+  }
+
   async updateDownloadTrackStatusWithOutbox(params: {
     trackJobId: string;
     status: DownloadTrackJobRecord['status'];
