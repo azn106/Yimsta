@@ -1326,6 +1326,13 @@ export class TrackPipelineProcessor {
         });
       }
 
+      // Keep the validated original recording in its final library location even if
+      // instrumental separation fails. Catalogue registration still waits until both
+      // required variants have been validated, matching the established pipeline behaviour.
+      if (!reuseExistingOriginal) {
+        await atomicInstallFile(rawDownloadPath, finalOriginalPath);
+      }
+
       // Complete and validate both audio variants before registering the song in the catalogue.
       let reuseExistingInst = false;
       let stagedInstrumentalOutput: string | null = null;
@@ -1352,7 +1359,7 @@ export class TrackPipelineProcessor {
 
           await fs.rm(stagedInstPath, { force: true }).catch(() => {});
           const separatedPath = await this.runInstrumentalSeparation({
-            inputPath: originalTagTarget,
+            inputPath: finalOriginalPath,
             outputInstrumentalPath: stagedInstPath,
             title: track.title,
             artist: displayArtists,
@@ -1407,9 +1414,6 @@ export class TrackPipelineProcessor {
         });
       }
 
-      if (!reuseExistingOriginal) {
-        await atomicInstallFile(rawDownloadPath, finalOriginalPath);
-      }
       if (stagedInstrumentalOutput) {
         await atomicInstallFile(stagedInstrumentalOutput, instOut);
       }
