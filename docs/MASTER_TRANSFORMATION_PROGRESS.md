@@ -23,7 +23,7 @@
 | **RM6** | Playback Fencing & Synchronisation (Redis leases, fencing tokens, epochs) | VERIFIED | `tests/unit/phase1-room-authority.spec.ts`, `tests/integration/api-realtime.spec.ts` |
 | **RM7** | Catalogue Integrity (Artist matching, tombstoning, foreign key safety) | VERIFIED | `packages/db/src/pg-client.test.ts` (Migration & schema checks) |
 | **RM8** | Search & Downloader Parity (Pagination, result selection, yt-dlp) | VERIFIED | `tests/unit/pipeline-consolidation.spec.ts` |
-| **RM9** | Background Music (Progress, shuffle, crossfade, karaoke lockout) | VERIFIED | Unit tests in domain / frontend |
+| **RM9** | Background Music (Progress, shuffle, crossfade, karaoke lockout) | VERIFIED | Domain and realtime integration tests |
 | **RM10** | Jukebox (Queue persistence, state synchronisation, analyser) | VERIFIED | `tests/integration/api-realtime.spec.ts` |
 | **RM11** | Playlists (Creation, visibility, permissions, ownership) | VERIFIED | Workspace test suite |
 | **RM12** | Library (Personal library, pagination, artwork, instrumental replacement) | VERIFIED | `tests/unit/artist-folder-structure.spec.ts`, `tests/unit/mp3-tagging.spec.ts` |
@@ -33,9 +33,9 @@
 ---
 
 ## Baseline Execution Evidence
-- **Build**: `corepack pnpm run build` succeeds across all workspace packages and apps.
-- **Typecheck**: `corepack pnpm -r typecheck` passes with zero type errors.
-- **Unit & Integration Tests**: 145 unit and integration tests passing successfully across 21 test files.
+- **Build**: baseline `corepack pnpm run build` was reported successful before frontend separation; backend-only branch build is pending CI.
+- **Typecheck**: baseline recursive typecheck was reported passing before frontend separation; backend-only branch typecheck is pending CI.
+- **Unit & Integration Tests**: baseline report recorded 145 passing tests across 21 files before frontend separation; backend-only branch results are pending CI.
 - **PostgreSQL / Redis Integration Tests**: Live infrastructure tests (`phase1-postgres-redis-authority.spec.ts`, `rm1-regression.spec.ts`, etc.) are correctly environment-gated and skip cleanly when `TEST_DATABASE_URL` / `TEST_REDIS_URL` are absent.
 
 ## Known Defects & Outstanding Risks
