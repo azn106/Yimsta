@@ -50,6 +50,7 @@ export interface PipelineRepositoryPort {
   }): Promise<void>;
   listDownloadJobs(): Promise<Array<{ job: DownloadJobRecord; tracks: DownloadTrackJobRecord[] }>>;
   findDownloadJob(jobId: string): Promise<{ job: DownloadJobRecord; tracks: DownloadTrackJobRecord[] } | null>;
+  updateDownloadTrackSource(trackJobId: string, youtubeUrl: string): Promise<void>;
   cancelDownloadJob(jobId: string): Promise<boolean>;
   deleteDownloadJobArtifacts(jobId: string): Promise<void>;
   clearTerminalDownloadHistory(): Promise<number>;
