@@ -187,3 +187,10 @@ Yimly exposed more per-job downloader options than Yimsta. The differences are d
 | libraryPath | Library root is a PostgreSQL library record; the preferred new root is /library-media/songs. |
 
 The MP3-only output and artist-folder layout are intentional target decisions, not accidental omissions. If lossless or non-MP3 downloads are still required, that needs an explicit product decision before the frontend offers such a setting.
+
+
+## Library watcher interaction
+
+Yimsta's Worker starts a LibraryWatcher for registered library roots. It uses filesystem notifications plus periodic reconciliation and calls CatalogService.scanLibrary. The download processor writes the original into the visible artist folder before Demucs, matching the original Yimly download-then-processing arrangement. Consequently, the watcher may discover/index that original before the worker finishes separation. The worker's later explicit import must be idempotent, and the room queue placeholder must not become ready until required processing/activation completes.
+
+This means "Demucs failed" and "no original song file exists" are not equivalent. The original audio is retained for recovery/library use; the job and room queue item still report failure if the required processing stage fails. A frontend must use the job/queue status rather than infer readiness merely because a song appears in the catalogue.
