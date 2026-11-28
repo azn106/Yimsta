@@ -211,6 +211,43 @@ describe('Phase 2: Authoritative Artist Folder Structure & Legacy Flat Compatibi
     expect(dto.hasElrc).toBe(true);
   });
 
+  it('keeps same-title recordings separate when album or ISRC identifies a different recording', async () => {
+    const dir = path.join(tmpRoot, 'same-title-distinct-recordings');
+    const libDir = path.join(dir, 'library');
+    const artistDir = path.join(libDir, 'SZA');
+    await fs.mkdir(artistDir, { recursive: true });
+
+    const firstAudio = path.join(artistDir, 'Intro.mp3');
+    const secondAudio = path.join(artistDir, 'Intro (2).mp3');
+    await fs.writeFile(firstAudio, Buffer.from('first recording'));
+    await fs.writeFile(secondAudio, Buffer.from('second recording'));
+
+    const store = new InMemoryYimstaStore();
+    const catalogRepo = new InMemoryCatalogRepository(store);
+    const catalogService = new CatalogService(catalogRepo, path.join(dir, 'artwork'));
+    const library = await catalogRepo.createLibrary('Main', libDir);
+
+    const first = await catalogService.importAudioFile(library.id, firstAudio, {
+      title: 'Intro',
+      artist: 'SZA',
+      album: 'Album A',
+      duration: 180,
+      isrc: 'USAAA2600001',
+    });
+    const second = await catalogService.importAudioFile(library.id, secondAudio, {
+      title: 'Intro',
+      artist: 'SZA',
+      album: 'Album B',
+      duration: 180,
+      isrc: 'USBBB2600002',
+    });
+
+    expect(first.id).not.toBe(second.id);
+    expect(first.albumId).not.toBe(second.albumId);
+    expect(first.mainAudioPath).toBe(firstAudio);
+    expect(second.mainAudioPath).toBe(secondAudio);
+  });
+
   it('imports artist-folder identity and title-matched JPG artwork sidecars when audio tags are absent', async () => {
     const dir = path.join(tmpRoot, 'folder-metadata-and-artwork');
     const libDir = path.join(dir, 'library');
