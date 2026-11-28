@@ -54,9 +54,6 @@ export async function reEnqueueQueuedJobs(params: {
   const queuedTracks = await params.pipelineRepo.listQueuedDownloadTracks();
   for (const track of queuedTracks) {
     try {
-      const existing = await params.downloadQueue.getJob(track.id);
-      if (existing) continue;
-
       if (typeof params.pipelineRepo.findDownloadJob === 'function') {
         const latest = await params.pipelineRepo.findDownloadJob(track.downloadJobId);
         const latestTrack = latest?.tracks.find((t) => t.id === track.id);
@@ -72,6 +69,19 @@ export async function reEnqueueQueuedJobs(params: {
         }
       }
 
+      const existing = await params.downloadQueue.getJob(track.id);
+      if (existing) {
+        let state: string;
+        try {
+          state = await existing.getState();
+        } catch (err) {
+          params.logger?.warn?.({ trackJobId: track.id, err }, 'Unable to inspect existing BullMQ track job; leaving it untouched');
+          continue;
+        }
+        if (state !== 'completed' && state !== 'failed') continue;
+        await existing.remove();
+      }
+
       await params.downloadQueue.add('process-track', { trackJobId: track.id }, { jobId: track.id });
       reEnqueuedTracks++;
     } catch (err) {
@@ -85,14 +95,24 @@ export async function reEnqueueQueuedJobs(params: {
   const queuedReplacements = await params.pipelineRepo.listQueuedReplacementJobs();
   for (const rep of queuedReplacements) {
     try {
-      const existing = await params.downloadQueue.getJob(rep.id);
-      if (existing) continue;
-
       if (typeof params.pipelineRepo.findReplacementJob === 'function') {
         const latestRep = await params.pipelineRepo.findReplacementJob(rep.id);
         if (!latestRep || latestRep.status !== 'queued') {
           continue;
         }
+      }
+
+      const existing = await params.downloadQueue.getJob(rep.id);
+      if (existing) {
+        let state: string;
+        try {
+          state = await existing.getState();
+        } catch (err) {
+          params.logger?.warn?.({ replacementJobId: rep.id, err }, 'Unable to inspect existing BullMQ replacement job; leaving it untouched');
+          continue;
+        }
+        if (state !== 'completed' && state !== 'failed') continue;
+        await existing.remove();
       }
 
       const jobName =
