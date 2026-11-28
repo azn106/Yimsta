@@ -641,12 +641,10 @@ export class KaraokeGateway implements OnGatewayInit, OnGatewayConnection, OnGat
     sessionId?: string | null;
   }): void {
     if (!this.server) return;
-
-    // Pipeline progress is private to the owning user or the associated room.
     const route = resolvePipelineUpdateRoute(payload);
     if (!route) return;
-    const event = toPipelineUpdateEvent(payload);
 
+    const event = toPipelineUpdateEvent(payload);
     if (route.kind === 'room') {
       this.server.to(this.roomChannel(route.sessionId)).emit('pipeline:job-updated', event);
       return;
