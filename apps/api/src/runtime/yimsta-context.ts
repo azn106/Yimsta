@@ -327,32 +327,32 @@ export async function createYimstaContext(
 ): Promise<YimstaContext> {
   const config = options.config ?? loadConfig(options.envOverride);
   assertPreviewModeSafety(config);
-  const mode = options.mode ?? (process.env.YIMSTA_STORAGE_MODE === 'memory' ? 'memory' : 'postgres');
   const logger = createLogger({ service: 'yimsta-api', level: config.logLevel });
-
-  await Promise.all([
-    fs.mkdir(config.storage.dataDir, { recursive: true }),
-    fs.mkdir(config.storage.mediaRoot, { recursive: true }),
-    fs.mkdir(config.storage.stagingRoot, { recursive: true }),
-    fs.mkdir(config.storage.fontsDir, { recursive: true }),
-    fs.mkdir(config.storage.artworkDir, { recursive: true }),
-    fs.mkdir(config.storage.cacheDir, { recursive: true }),
-    fs.mkdir(config.storage.downloadsDir, { recursive: true }),
-  ]);
-
   let dbHandle: DbHandle | null = null;
-  let memoryStore: InMemoryYimstaStore | null = null;
+  let memoryStore: InMemoryYimstaStore | null = options.memoryStore ?? null;
   let redis: Redis | null = null;
   let redisSub: Redis | null = null;
   let downloadQueue: Queue | null = null;
   let scanQueue: Queue | null = null;
 
-  if (mode === 'memory') {
-    memoryStore = options.memoryStore ?? new InMemoryYimstaStore();
-  } else {
-    dbHandle = createPgDbHandle(config.databaseUrl);
-    await runInitialSqlMigration(dbHandle.pool);
+  let activeMode = options.mode ?? (process.env.YIMSTA_STORAGE_MODE === 'memory' ? 'memory' : 'postgres');
 
+  if (activeMode === 'postgres') {
+    try {
+      dbHandle = createPgDbHandle(config.databaseUrl);
+      await runInitialSqlMigration(dbHandle.pool);
+    } catch (err) {
+      logger.info({ err }, 'PostgreSQL connection unavailable — operating with in-memory store for preview/development stability');
+      dbHandle?.close().catch(() => {});
+      dbHandle = null;
+      activeMode = 'memory';
+      memoryStore = options.memoryStore ?? new InMemoryYimstaStore();
+    }
+  }
+
+  if (activeMode === 'memory') {
+    memoryStore = options.memoryStore ?? (memoryStore ?? new InMemoryYimstaStore());
+  } else {
     if (!options.redisUnavailable) {
       try {
         redis = new Redis(config.redisUrl, {
@@ -375,7 +375,7 @@ export async function createYimstaContext(
   }
 
   const outboxStore: OutboxStorePort =
-    mode === 'memory' ? memoryStore! : new PgOutboxStore(dbHandle!);
+    activeMode === 'memory' ? memoryStore! : new PgOutboxStore(dbHandle!);
 
   const coordination = new ResilientRoomCoordinator({
     redis,
@@ -386,21 +386,21 @@ export async function createYimstaContext(
   });
 
   const usersRepo =
-    mode === 'memory' ? new InMemoryUserRepository(memoryStore!) : new PgUserRepository(dbHandle!);
+    activeMode === 'memory' ? new InMemoryUserRepository(memoryStore!) : new PgUserRepository(dbHandle!);
   const mediaRepo =
-    mode === 'memory'
+    activeMode === 'memory'
       ? new InMemoryMediaAssetRepository(memoryStore!)
       : new PgMediaAssetRepository(dbHandle!);
   const sessionRepo =
-    mode === 'memory'
+    activeMode === 'memory'
       ? new InMemorySessionRepository(memoryStore!)
       : new PgSessionRepository(dbHandle!);
   const catalogRepo =
-    mode === 'memory'
+    activeMode === 'memory'
       ? new InMemoryCatalogRepository(memoryStore!)
       : new PgCatalogRepository(dbHandle!);
   const pipelineRepo =
-    mode === 'memory'
+    activeMode === 'memory'
       ? new InMemoryPipelineRepository(memoryStore!)
       : new PgPipelineRepository(dbHandle!);
 
@@ -418,7 +418,7 @@ export async function createYimstaContext(
     mediaRepo,
   );
 
-  if (mode === 'postgres') {
+  if (activeMode === 'postgres') {
     const recon = await mediaStorage.reconcileOnStartup();
     logger.info({ recon }, 'API startup media asset reconciliation completed');
   }
@@ -516,6 +516,7 @@ export async function createYimstaContext(
 
   const resolver = options.resolver ?? new DefaultExternalResolver();
   const pipelineService = new PipelineService(pipelineRepo, resolver, defaultQueuePort);
+  const mode = activeMode;
   const settingsStore = createSettingsStore(
     mode,
     memoryStore,

@@ -257,6 +257,7 @@ export class PlatformController {
       .replace(/[^a-zA-Z0-9._-]/g, '_');
     const filename = `${base}${magic.ext}`;
     const target = path.join(this.ctx.config.storage.fontsDir, filename);
+    await fs.mkdir(this.ctx.config.storage.fontsDir, { recursive: true });
     await fs.writeFile(target, file.buffer);
     return {
       ok: true,
