@@ -43,6 +43,6 @@
 - Baseline CI previously did not provision Redis, so environment-gated Redis integration tests could skip. Backend-only conversion CI now provisions PostgreSQL 16 and Redis 7.
 - Live CI verification of the backend-only branch is pending.
 
-## Backend-only repository conversion
+## Backend-only repository conversion — COMPLETE
 
-The backend-only conversion is in progress on `refactor/backend-only-platform`. The API no longer serves static frontend assets, the default Compose/Caddy deployment is API + Socket.IO only, and the legacy `apps/web` source, combined Vite preview server, web image and frontend browser E2E test have been removed from this branch. The capability inventory preserves the legacy user-facing feature set for the separately developed frontend. CI now provisions live PostgreSQL and Redis services for integration tests.
+The backend-only conversion was completed and merged to `main` in [PR #11](https://github.com/azn106/Yimsta/pull/11) (squash commit `3cdbc6a9df24383e8a97c43ae18e61183f863db5`). The API no longer serves static frontend assets, the default Compose/Caddy deployment is API + Socket.IO only, and the legacy `apps/web` source, combined Vite preview server, web image and frontend browser E2E test have been removed from this branch. The capability inventory preserves the legacy user-facing feature set for the separately developed frontend. CI now provisions live PostgreSQL and Redis services for integration tests.
