@@ -1945,6 +1945,7 @@ export class DefaultExternalResolver implements ExternalResolverPort {
     // catalogue search results.
     const pageLimit = Math.min(50, Math.max(1, Math.floor(limit || 10)));
     const pageOffset = Math.min(200, Math.max(0, Math.floor(offset || 0)));
+    const fetchLimit = Math.min(200, pageLimit + pageOffset);
     const unquoted = trimmed.replace(/^["'“”‘’]+|["'“”‘’]+$/g, '').trim();
     const queryVariants = new Set<string>([trimmed]);
     if (unquoted && unquoted !== trimmed) queryVariants.add(unquoted);
@@ -1987,7 +1988,7 @@ export class DefaultExternalResolver implements ExternalResolverPort {
         try {
           const url =
             'https://itunes.apple.com/search?term=' + encodeURIComponent(searchQuery) +
-            '&entity=song&limit=' + pageLimit + '&offset=' + pageOffset;
+            '&entity=song&limit=' + fetchLimit + '&offset=0';
           const response = await this.fetchFn(url, { signal: AbortSignal.timeout(8000) });
           if (!response.ok) return [];
           const payload = (await response.json()) as { results?: any[] };
@@ -2070,6 +2071,6 @@ export class DefaultExternalResolver implements ExternalResolverPort {
       }
     }
 
-    return results.slice(0, pageLimit);
+    return results.slice(pageOffset, pageOffset + pageLimit);
   }
 }
