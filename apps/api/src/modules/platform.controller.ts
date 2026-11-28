@@ -129,6 +129,24 @@ export class PlatformController {
       audioEngine = { ok: false, status: 'unreachable' };
     }
 
+    let worker: { ok: boolean; status: string; workerCount: number } = {
+      ok: false,
+      status: this.ctx.downloadQueue ? 'unreachable' : 'not_configured',
+      workerCount: 0,
+    };
+    if (this.ctx.downloadQueue) {
+      try {
+        const workers = await this.ctx.downloadQueue.getWorkers();
+        worker = {
+          ok: workers.length > 0,
+          status: workers.length > 0 ? 'connected' : 'no_workers',
+          workerCount: workers.length,
+        };
+      } catch {
+        worker = { ok: false, status: 'unreachable', workerCount: 0 };
+      }
+    }
+
     const spotifyClientCredentialsConfigured = Boolean(
       process.env.SPOTIFY_CLIENT_ID?.trim() && process.env.SPOTIFY_CLIENT_SECRET?.trim(),
     );
@@ -152,6 +170,7 @@ export class PlatformController {
         redis: { ok: redisOk, mode: redisOk ? 'redis' : 'pg_advisory_fallback' },
         storage: { ok: storageOk, dataDir: this.ctx.config.storage.dataDir },
         audioEngine,
+        worker,
       },
       providers: {
         spotify: {
