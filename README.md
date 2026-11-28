@@ -35,6 +35,6 @@ corepack pnpm build
 corepack pnpm typecheck
 corepack pnpm test
 python3 apps/audio-engine/tests/test_audio_engine.py -v
-``
+```
 
 For details see [architecture](docs/architecture/overview.md), [API contracts](docs/api/contracts.md), [deployment](docs/operations/deployment.md) and [the capability inventory](docs/FRONTEND_CAPABILITY_INVENTORY.md).
