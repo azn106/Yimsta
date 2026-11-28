@@ -1188,6 +1188,11 @@ export class TrackPipelineProcessor {
         effectiveYoutubeUrl = matchedCheck.canonicalUrl;
       }
 
+      if (!effectiveYoutubeUrl) {
+        throw new Error('A verified YouTube source URL is required before downloading.');
+      }
+      await this.deps.pipelineRepo.updateDownloadTrackSource(track.id, effectiveYoutubeUrl);
+
       // Duplicate download guard: reuse already validated library file if intact
       let reuseExistingOriginal = false;
       if (fsSync.existsSync(finalOriginalPath)) {
