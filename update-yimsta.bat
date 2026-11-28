@@ -92,7 +92,7 @@ if errorlevel 1 (
 
 echo.
 echo [5/6] Validating Compose configuration...
-docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% %COMPOSE_OVERLAY% config --quiet
+docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% config --quiet
 if errorlevel 1 (
     echo [ERROR] Docker Compose configuration is invalid.
     goto FAILED
