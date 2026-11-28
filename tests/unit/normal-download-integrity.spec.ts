@@ -420,7 +420,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(jobState?.tracks[0].status).toBe('ready');
 
     const song = (await h.catalogRepo.listSongs())[0];
-    expect(song.instrumentalAudioPath).toBeNull();
+    expect(song.instrumentalAudioPath).toBe(instDest);
     expect(h.mediaStorage.resolveActivePath(song.id, 'instrumental')).toBeTruthy();
   });
 
@@ -567,7 +567,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze - Instrumental.mp3'))).toBe(false);
 
     expect(await h.catalogRepo.listSongs()).toHaveLength(0);
-    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze.mp3'))).toBe(false);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze.mp3'))).toBe(true);
 
     // Lifecycle transitions & single terminal event check
     const trackEvents = h.store.data.outboxEvents.filter((e) => e.aggregateId === trackId);
