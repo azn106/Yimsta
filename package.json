@@ -1,5 +1,5 @@
 {
-  "name": "yimsta-monorepo",
+  "name": "yimsta-backend-platform",
   "version": "1.0.0",
   "private": true,
   "description": "Yimsta - backend platform for synchronized karaoke and jukebox entertainment",
