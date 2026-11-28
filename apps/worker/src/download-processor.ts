@@ -1174,7 +1174,7 @@ export class TrackPipelineProcessor {
         );
         if (!matched?.candidate?.url || matched.isLowConfidence) {
           throw new Error(
-            'No high-confidence matching YouTube audio source was found for "' +
+            'No credible matching official YouTube audio source was found for "' +
               track.title +
               '" by "' +
               track.artist +
