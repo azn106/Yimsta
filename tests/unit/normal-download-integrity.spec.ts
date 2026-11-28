@@ -206,6 +206,32 @@ async function enqueueSingleTrack(
   });
 }
 
+async function seedExistingSong(
+  harness: Awaited<ReturnType<typeof createTestHarness>>,
+  instrumental: 'valid' | 'corrupt',
+) {
+  const artistDir = path.join(harness.libDir, 'SZA');
+  await fs.mkdir(artistDir, { recursive: true });
+  const originalPath = path.join(artistDir, 'Snooze.mp3');
+  const instrumentalPath = path.join(artistDir, 'Snooze - Instrumental.mp3');
+  await fs.copyFile(harness.samplePath, originalPath);
+  if (instrumental === 'valid') {
+    await fs.copyFile(harness.samplePath, instrumentalPath);
+  } else {
+    await fs.writeFile(instrumentalPath, Buffer.from('CORRUPT_SHORT_INST'));
+  }
+  const song = await harness.catalogService.importAudioFile(harness.library.id, originalPath, {
+    title: 'Snooze',
+    artist: 'SZA',
+    album: 'SOS',
+    duration: 202,
+  });
+  await harness.catalogRepo.updateSongPathsAndVersion(song.id, {
+    instrumentalAudioPath: instrumentalPath,
+  });
+  return { song, originalPath, instrumentalPath };
+}
+
 describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
   let tmpRoot: string;
 
@@ -382,8 +408,8 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
       autoSeparateInstrumental: true,
       audioEngine: spyEngine,
     });
-    const instDest = path.join(h.libDir, 'SZA', 'Snooze - Instrumental.mp3');
-    await fs.copyFile(h.samplePath, instDest);
+    const seeded = await seedExistingSong(h, 'valid');
+    const instDest = seeded.instrumentalPath;
 
     const created = await enqueueSingleTrack(h);
     await h.processor.processTrackJob(created.tracks[0].id);
@@ -419,8 +445,8 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
       autoSeparateInstrumental: true,
       audioEngine: regenEngine,
     });
-    const instDest = path.join(h.libDir, 'SZA - Snooze (Instrumental).mp3');
-    await fs.writeFile(instDest, Buffer.from('CORRUPT_SHORT_INST'));
+    const seeded = await seedExistingSong(h, 'corrupt');
+    const instDest = seeded.instrumentalPath;
 
     const created = await enqueueSingleTrack(h);
     await h.processor.processTrackJob(created.tracks[0].id);
@@ -575,7 +601,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(jobState?.tracks[0].error).toContain('Simulated DB error during catalogue update');
 
     const song = (await h.catalogRepo.listSongs())[0];
-    expect(song.instrumentalAudioPath).toBeNull();
+    expect(song.instrumentalAudioPath).toBe(instDest);
     expect(song.activeAssetVersion).toBe(1);
     expect(h.mediaStorage.resolveActivePath(song.id, 'instrumental')).toBeNull();
 
@@ -608,8 +634,8 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     const dir = path.join(tmpRoot, 'case-12-reused-catalog-fail-rollback');
     const h = await createTestHarness(dir, { autoSeparateInstrumental: true });
 
-    const instDest = path.join(h.libDir, 'SZA - Snooze (Instrumental).mp3');
-    await fs.copyFile(h.samplePath, instDest);
+    const seeded = await seedExistingSong(h, 'valid');
+    const instDest = seeded.instrumentalPath;
 
     vi.spyOn(h.catalogRepo, 'updateSongPathsAndVersion').mockRejectedValue(
       new Error('Simulated DB error on reused instrumental catalogue update'),
