@@ -320,6 +320,7 @@ export async function resolveTrackLibraryPaths(params: {
         continue;
       }
 
+      await fs.mkdir(existingDir, { recursive: true });
       const isFlat = resolvedDir === absRoot;
       const existingBase = stripAudioVariantSuffix(
         path.basename(candidate, path.extname(candidate)),
