@@ -735,7 +735,6 @@ process.exit(0);
       songId: song.id,
       type: 'replace_audio',
       youtubeUrl: 'https://www.youtube.com/watch?v=interrupted1',
-      reSeparateInstrumental: false,
       refetchLyrics: false,
       status: 'downloading',
     });
@@ -753,7 +752,6 @@ process.exit(0);
       songId: song.id,
       type: 'replace_instrumental',
       youtubeUrl: null,
-      reSeparateInstrumental: true,
       refetchLyrics: false,
       status: 'queued',
     });
