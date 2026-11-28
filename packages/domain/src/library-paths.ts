@@ -275,7 +275,7 @@ export async function resolveTrackLibraryPaths(params: {
   existingSong?: SongRecord | null;
   extension?: string;
 }): Promise<ResolvedTrackLibraryPaths> {
-  const ext = (params.extension || 'mp3').replace(/^\\./, '') || 'mp3';
+  const ext = (params.extension || 'mp3').replace(/^\./, '') || 'mp3';
   const primaryArtist = resolvePrimaryArtistName(
     params.artist,
     params.artists,
@@ -312,7 +312,7 @@ export async function resolveTrackLibraryPaths(params: {
       const instrumentalSuffix = isLegacyPrefixed ? ' (Instrumental)' : ' - Instrumental';
       const originalExt =
         candidate === params.existingSong.mainAudioPath
-          ? path.extname(candidate).replace(/^\\./, '') || ext
+          ? path.extname(candidate).replace(/^\./, '') || ext
           : ext;
       return {
         artistDir: existingDir,
