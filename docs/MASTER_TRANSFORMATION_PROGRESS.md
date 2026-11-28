@@ -1,8 +1,8 @@
 # Yimsta Master Transformation Progress & Compliance Register
 
 ## Architecture V1.0 Compliance Status
-- **Frontend (React 19 + Vite 6 + Tailwind v4 + Socket.IO)**: COMPLIANT
-- **Backend (NestJS 11 modular domain architecture)**: COMPLIANT
+- **Frontend**: REMOVED FROM THIS REPOSITORY; the independent client consumes HTTP API + Socket.IO. See `FRONTEND_CAPABILITY_INVENTORY.md`.
+- **Backend (NestJS modular domain architecture)**: PRESENT; package metadata currently declares NestJS 10.4.x, which differs from the documented NestJS 11 target and remains an explicit version-alignment item.
 - **Database (PostgreSQL + Drizzle ORM + additive SERIAL/UUID strategy)**: COMPLIANT
 - **Redis & BullMQ (Distributed locks, leases, outbox, GPU concurrency = 1)**: COMPLIANT
 - **Audio Engine (Python FastAPI + Demucs GPU service)**: COMPLIANT
@@ -39,4 +39,10 @@
 - **PostgreSQL / Redis Integration Tests**: Live infrastructure tests (`phase1-postgres-redis-authority.spec.ts`, `rm1-regression.spec.ts`, etc.) are correctly environment-gated and skip cleanly when `TEST_DATABASE_URL` / `TEST_REDIS_URL` are absent.
 
 ## Known Defects & Outstanding Risks
-- None. All core architectural requirements of Yimsta Architecture V1.0 and RM1–RM14 are fully implemented, tested, and verified.
+- NestJS package metadata is on 10.4.x while architecture documentation specifies 11; reconcile with a tested dependency upgrade.
+- Baseline CI previously did not provision Redis, so environment-gated Redis integration tests could skip. Backend-only conversion CI now provisions PostgreSQL 16 and Redis 7.
+- Live CI verification of the backend-only branch is pending.
+
+## Backend-only repository conversion
+
+The backend-only conversion is in progress on `refactor/backend-only-platform`. The API no longer serves static frontend assets, the default Compose/Caddy deployment is API + Socket.IO only, and the legacy `apps/web` source, combined Vite preview server, web image and frontend browser E2E test have been removed from this branch. The capability inventory preserves the legacy user-facing feature set for the separately developed frontend. CI now provisions live PostgreSQL and Redis services for integration tests.
