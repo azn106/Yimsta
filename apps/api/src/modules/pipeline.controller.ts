@@ -21,6 +21,7 @@ import {
 } from '@yimsta/contracts';
 import { extractGuestToken, requireAdmin, requireUser, tryOptionalUser } from '../runtime/auth-guards.js';
 import { YIMSTA_CONTEXT, type YimstaContext } from '../runtime/yimsta-context.js';
+import { canManageDownloadJob, downloadHistoryOwnerId, filterDownloadJobsForPrincipal } from '../runtime/pipeline-access.js';
 
 @Controller('api')
 export class PipelineController {
@@ -60,10 +61,7 @@ export class PipelineController {
   async listJobs(@Req() req: Request) {
     const user = await requireUser(this.ctx, req);
     const entries = await this.ctx.pipelineRepo.listDownloadJobs();
-    const visibleEntries =
-      user.role === 'admin'
-        ? entries
-        : entries.filter((entry) => entry.job.userId === user.sub);
+    const visibleEntries = filterDownloadJobsForPrincipal(entries, user);
     const jobs = visibleEntries.map((entry) => {
       const done = entry.job.completedTracks + entry.job.failedTracks;
       const total = entry.job.totalTracks;
@@ -110,7 +108,7 @@ export class PipelineController {
   async clearDownloadHistory(@Req() req: Request) {
     const user = await requireUser(this.ctx, req);
     const deletedJobs = await this.ctx.pipelineRepo.clearTerminalDownloadHistory(
-      user.role === 'admin' ? undefined : user.sub,
+      downloadHistoryOwnerId(user),
     );
     return { ok: true, deletedJobs };
   }
@@ -119,7 +117,7 @@ export class PipelineController {
   async cancelJob(@Req() req: Request, @Param('id') id: string) {
     const user = await requireUser(this.ctx, req);
     const found = await this.ctx.pipelineRepo.findDownloadJob(id);
-    if (!found || (user.role !== 'admin' && found.job.userId !== user.sub)) {
+    if (!found || !canManageDownloadJob(found.job, user)) {
       // Do not disclose whether another user's job id exists.
       throw new NotFoundException(`Download job ${id} not found`);
     }
