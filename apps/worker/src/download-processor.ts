@@ -1079,6 +1079,8 @@ export class TrackPipelineProcessor {
     let cleanupSeparatedPath: string | null = null;
     let tempArtworkFile: string | null = null;
     let instrumentalInstalled = false;
+    let originalInstalledThisAttempt = false;
+    let catalogSongRegistered = false;
     let terminalEventEmitted = false;
 
     try {
@@ -1331,6 +1333,7 @@ export class TrackPipelineProcessor {
       // required variants have been validated, matching the established pipeline behaviour.
       if (!reuseExistingOriginal) {
         await atomicInstallFile(rawDownloadPath, finalOriginalPath);
+        originalInstalledThisAttempt = true;
       }
 
       // Complete and validate both audio variants before registering the song in the catalogue.
@@ -1435,6 +1438,7 @@ export class TrackPipelineProcessor {
         artworkBuffer: artworkData?.buffer,
         artworkMime: artworkData?.mime,
       });
+      catalogSongRegistered = true;
 
       const activatedOrig = await this.deps.mediaStorage.stageAndActivate({
         songId: song.id,
@@ -1560,6 +1564,9 @@ export class TrackPipelineProcessor {
         err instanceof JobCancelledError ||
         (await this.isTrackCancelled(track.id, abortController.signal).catch(() => false))
       ) {
+        if (originalInstalledThisAttempt && !catalogSongRegistered) {
+          await fs.rm(finalOriginalPath, { force: true }).catch(() => {});
+        }
         this.deps.logger.info({ trackJobId: track.id }, 'Cancelled track pipeline stopped cleanly');
         return;
       }
