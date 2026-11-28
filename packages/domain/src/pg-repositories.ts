@@ -31,7 +31,17 @@ import { StaleReplacementError, type MediaAssetRepositoryPort } from './media-st
 import { SessionDomainError, type SessionRepositoryPort } from './session-coordinator.js';
 import type { CatalogRepositoryPort } from './catalog-service.js';
 
-function mapArtistRecord(row: Record<string, any>): ArtistRecord {
+type ArtistDbRow = {
+  id: number;
+  name: string;
+  artwork_path?: string | null;
+  artwork_source?: string | null;
+  artwork_source_url?: string | null;
+  artwork_verified?: boolean | null;
+  musicbrainz_id?: string | null;
+};
+
+function mapArtistRecord(row: ArtistDbRow): ArtistRecord {
   return {
     id: row.id,
     name: row.name,
