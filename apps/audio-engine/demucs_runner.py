@@ -63,20 +63,42 @@ class DemucsRunner:
     def __init__(self, model_name: str = "htdemucs") -> None:
         self.model_name = model_name
         self._lock = threading.Lock()
+        self._cuda_capability_cache: Optional[dict] = None
 
     def get_capabilities(self) -> dict:
+        if self._cuda_capability_cache is not None:
+            return dict(self._cuda_capability_cache)
+
         try:
             import torch  # type: ignore
 
-            cuda_ok = bool(torch.cuda.is_available())
-            gpu_name = torch.cuda.get_device_name(0) if cuda_ok else None
-            return {
-                "cuda_available": cuda_ok,
+            cuda_ok = bool(torch.cuda.is_available() and torch.cuda.device_count() > 0)
+            if not cuda_ok:
+                return {
+                    "cuda_available": False,
+                    "device_name": None,
+                    "model": self.model_name,
+                    "warm_loaded": False,
+                    "error": "CUDA is not available or no CUDA device was detected",
+                }
+
+            gpu_name = torch.cuda.get_device_name(0)
+            # Match Yimly's strict startup validation: prove a real CUDA tensor
+            # operation works and synchronizes before advertising GPU readiness.
+            probe = torch.ones((256, 256), device="cuda", dtype=torch.float32)
+            result = torch.matmul(probe, probe)
+            torch.cuda.synchronize()
+            del probe, result
+            torch.cuda.empty_cache()
+
+            capabilities = {
+                "cuda_available": True,
                 "device_name": gpu_name,
                 "model": self.model_name,
-                # The CLI loads its model for each separation; it is not warm-resident.
                 "warm_loaded": False,
             }
+            self._cuda_capability_cache = capabilities
+            return dict(capabilities)
         except Exception as exc:
             return {
                 "cuda_available": False,
@@ -87,11 +109,12 @@ class DemucsRunner:
             }
 
     def _ensure_cuda(self) -> None:
-        import torch  # type: ignore
-
-        if not torch.cuda.is_available():
+        capabilities = self.get_capabilities()
+        if not capabilities.get("cuda_available"):
+            detail = capabilities.get("error") or "CUDA device validation failed"
             raise CudaUnavailableError(
-                "CUDA GPU is required for Demucs stem separation; CPU fallback is disabled."
+                "CUDA GPU is required for Demucs stem separation; CPU fallback is disabled. "
+                + str(detail)
             )
 
     def separate_to_instrumental_mp3(
