@@ -937,9 +937,27 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
       id: this.store.data.counters.artist++,
       name: trimmed,
       artworkPath: null,
+      artworkSource: null,
+      artworkSourceUrl: null,
+      artworkVerified: false,
+      musicbrainzId: null,
     };
     this.store.data.artists.push(created);
     return created;
+  }
+
+  async findArtistById(id: number): Promise<ArtistRecord | null> {
+    return this.store.data.artists.find((artist) => artist.id === id) ?? null;
+  }
+
+  async updateArtistArtwork(
+    id: number,
+    patch: Partial<Pick<ArtistRecord, 'artworkPath' | 'artworkSource' | 'artworkSourceUrl' | 'artworkVerified' | 'musicbrainzId'>>,
+  ): Promise<ArtistRecord | null> {
+    const artist = await this.findArtistById(id);
+    if (!artist) return null;
+    Object.assign(artist, patch);
+    return artist;
   }
 
   async getOrCreateAlbum(params: {
@@ -1162,6 +1180,13 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
 
   async getAlbumById(albumId: number): Promise<AlbumRecord | null> {
     return this.store.data.albums.find((a) => a.id === albumId) ?? null;
+  }
+
+  async updateAlbumArtwork(id: number, artworkPath: string | null): Promise<AlbumRecord | null> {
+    const album = await this.getAlbumById(id);
+    if (!album) return null;
+    album.artworkPath = artworkPath;
+    return album;
   }
 
   async getLyricsBySongId(songId: number): Promise<LyricRecord | null> {
