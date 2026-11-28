@@ -581,7 +581,7 @@ export class TrackPipelineProcessor {
             sep.code === 'CUDA_UNAVAILABLE' ||
             sep.code === 'INVALID_RESPONSE' ||
             sep.code === 'CANCELLED' ||
-            /^HTTP_4\\d{2}$/.test(sep.code ?? '')
+            (sep.code ?? '').startsWith('HTTP_4')
           ) {
             throw error;
           }
