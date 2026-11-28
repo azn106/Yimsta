@@ -73,7 +73,7 @@ if not errorlevel 1 (
 
 echo.
 echo [3/6] Validating environment and Compose configuration...
-docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% config --quiet
+docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% %COMPOSE_OVERLAY% config --quiet
 if errorlevel 1 (
     echo [ERROR] Docker Compose configuration is invalid. Check .env values.
     goto FAILED
@@ -81,7 +81,7 @@ if errorlevel 1 (
 
 echo.
 echo [4/6] Building Yimsta images...
-docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" build --pull
+docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% build --pull
 if errorlevel 1 (
     echo [ERROR] Image build failed. Existing containers were not replaced.
     goto FAILED
@@ -89,10 +89,10 @@ if errorlevel 1 (
 
 echo.
 echo [5/6] Starting Yimsta services...
-docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" up -d
+docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% up -d
 if errorlevel 1 (
     echo [ERROR] Deployment failed. Recent Yimsta logs:
-    docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" logs --tail=100
+    docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% logs --tail=100
     goto FAILED
 )
 
@@ -117,8 +117,8 @@ goto HEALTH_LOOP
 :HEALTH_FAILED
 echo.
 echo [ERROR] Not all Yimsta services became healthy within 180 seconds.
-docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" ps
-docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" logs --tail=100
+docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% ps
+docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% logs --tail=100
 goto FAILED
 
 :HEALTH_PASSED
@@ -126,7 +126,7 @@ echo.
 echo ========================================
 echo     YIMSTA DEPLOYMENT COMPLETE
 echo ========================================
-docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" ps
+docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% ps
 echo.
 echo Your .env has been kept locally and will not be overwritten.
 pause
