@@ -48,7 +48,7 @@ Yimsta remains responsible for API, authentication, rooms, queues, database, med
 6. Lyrics and artwork are retrieved through configured providers. LRC and eLRC remain distinct formats.
 7. If automatic instrumental separation is enabled, the worker sends the validated original to the Python Audio Engine. Demucs uses the configured two-stem vocals separation; FFmpeg encodes the no-vocals stem to MP3.
 8. The instrumental is tagged and validated. A corrupt or missing output fails the job.
-9. Only after the required audio variants are validated are the final artist-folder files installed and the song registered in PostgreSQL. A Demucs failure must not create a partial new catalogue song or leave a partial library original.
+9. The validated original is atomically installed in the artist folder before separation so the acquired recording is preserved if Demucs fails. Catalogue registration and media activation wait until the required variants are valid; a separation failure leaves no partial catalogue song or instrumental. Cancellation removes an original installed by that cancelled attempt.
 10. The backend activates immutable media versions, persists lyrics and source provenance, then commits the ready state/outbox event.
 11. The outbox handler resolves the room's download placeholder into a real song queue item and emits scoped real-time updates.
 
@@ -97,7 +97,7 @@ Yimly separates acquisition and processing into serialized queue stages. Yimsta 
 3. **Downloader executable:** use the configured YTDLP_BIN_PATH in the worker, verify yt-dlp and FFmpeg during image build/health checks, and keep the path consistent between Docker and runtime configuration.
 4. **Provider visibility:** expose non-secret readiness flags for Spotify, Musixmatch and Fanart.tv through the health endpoint; wire optional provider variables into API/Worker services.
 5. **Result count:** default resolve limit is 50, with a hard maximum of 50.
-6. **Normal-download ordering:** complete and validate required audio processing before catalogue registration. A separation failure leaves no partial new song/library record.
+6. **Normal-download ordering:** preserve the validated original in the artist folder, complete and validate required audio processing before catalogue registration, and do not register a partial song or instrumental when separation fails. Cancellation cleans up files installed by that cancelled attempt.
 7. **Replacement parity:** original-audio replacement always regenerates the instrumental; the old optional skip flag is no longer an API choice.
 8. **Queue recovery:** re-enqueue queued track and replacement jobs together in original creation order. Re-check database state after queue lookup to prevent cancellation races from resurrecting jobs.
 9. **Library path:** mount the preferred host directory data/media at /library-media in API, Worker and Audio Engine. The default visible library root is /library-media/songs.
