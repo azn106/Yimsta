@@ -11,11 +11,8 @@ from demucs_runner import (
 
 
 class DemucsTwoStemPipelineTests(unittest.TestCase):
-    def test_instrumental_uses_existing_gain_trim_and_subtle_low_shelf_reduction(self) -> None:
-        self.assertEqual(
-            INSTRUMENTAL_AUDIO_FILTER,
-            "volume=-7.4dB,bass=g=-1.5:f=100:width_type=q:width=0.7",
-        )
+    def test_instrumental_does_not_apply_eq_bass_reduction_or_loudness_normalization(self) -> None:
+        self.assertIsNone(INSTRUMENTAL_AUDIO_FILTER)
 
     def test_cli_matches_yimly_two_stem_settings(self) -> None:
         cli = _build_demucs_cli(
