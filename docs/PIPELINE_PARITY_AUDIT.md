@@ -15,7 +15,7 @@ Yimsta remains responsible for API, authentication, rooms, queues, database, med
 - server/lib/download-queue.ts
 - server/lib/processing-queue.ts
 - server/lib/song-processor.ts
-- server/lib/artist-artwork-refresher.ts
+- server/lib/artist-image-refresher.ts
 - server/lib/youtube-matcher.ts and related resolver/provider modules
 - Original settings, replacement and media-library helpers
 
