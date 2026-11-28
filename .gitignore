@@ -15,3 +15,6 @@ __pycache__/
 *.pyc
 /yimsta-media/*
 !/yimsta-media/.gitkeep
+
+/data/media/songs/*
+!/data/media/songs/.gitkeep
