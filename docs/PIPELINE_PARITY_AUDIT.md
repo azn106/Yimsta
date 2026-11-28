@@ -166,3 +166,24 @@ Still required on the user's local deployment after merge:
 8. Confirm the updater removes only obsolete Compose containers and preserves PostgreSQL, Redis and media volumes.
 
 Do not label the pipeline production-verified until those live checks pass. No direct PostgreSQL access is required from the frontend.
+
+
+## Legacy downloader settings: parity decisions
+
+Yimly exposed more per-job downloader options than Yimsta. The differences are deliberate where they enforce the approved Yimsta library and queue architecture; they must not be reintroduced as frontend-only switches.
+
+| Yimly option | Yimsta equivalent / decision |
+|---|---|
+| format (mp3, m4a, flac, wav, opus) | Canonical output is MP3 for both original and instrumental, matching the approved artist-folder layout. Other output formats are not currently supported. |
+| quality | audioBitrateKbps (128-320; default 320) controls MP3 output bitrate. |
+| embedMetadata | Always enabled; metadata tagging is part of the pipeline. |
+| embedArtwork | Always enabled when artwork is available; ID3 APIC plus JPG sidecar. |
+| downloadLyrics | autoFetchLyrics setting. |
+| lyricsProviders | LyricsProviderSettings.providers controls the ordered provider cascade. |
+| folderStructure / playlistFolder | Replaced by the canonical data/media/songs/<Artist>/ layout; no per-playlist or per-song folders. |
+| maxConcurrentDownloads / maxConcurrentProcessing | Replaced by one FIFO BullMQ queue with worker concurrency 1 to serialize tracks and replacements. |
+| deferStart | Replaced by the room placeholder/outbox sequence: persist the room queue placeholder first, then dispatch. |
+| sourceType / sourceId / sourceUrl | Resolved metadata, provider provenance and verified YouTube URL are persisted on backend records. |
+| libraryPath | Library root is a PostgreSQL library record; the preferred new root is /library-media/songs. |
+
+The MP3-only output and artist-folder layout are intentional target decisions, not accidental omissions. If lossless or non-MP3 downloads are still required, that needs an explicit product decision before the frontend offers such a setting.
