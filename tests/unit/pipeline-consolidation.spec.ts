@@ -645,7 +645,6 @@ process.exit(0);
     shouldWriteCorruptDownload = true;
     const failRepJob = await pipelineService.scheduleReplacement(song.id, {
       youtubeUrl: 'https://www.youtube.com/watch?v=repFail1234',
-      reSeparateInstrumental: true,
       refetchLyrics: false,
     });
     // Per-song conflict while active
@@ -674,7 +673,6 @@ process.exit(0);
     // Successful replacement audio -> bumps version to v2 while preserving v1 folder
     const okRepJob = await pipelineService.scheduleReplacement(song.id, {
       youtubeUrl: 'https://www.youtube.com/watch?v=repOk123456',
-      reSeparateInstrumental: true,
       refetchLyrics: false,
     });
     await processor.processReplaceAudioJob(okRepJob.id);
@@ -953,7 +951,6 @@ process.exit(0);
 
     const repJob = await pipelineService.scheduleReplacement(song.id, {
       youtubeUrl: 'https://www.youtube.com/watch?v=repFail1234',
-      reSeparateInstrumental: true,
       refetchLyrics: false,
     });
     await processor.processReplaceAudioJob(repJob.id);
@@ -1044,7 +1041,6 @@ process.exit(0);
 
     const repJob = await pipelineService.scheduleReplacement(song.id, {
       youtubeUrl: 'https://www.youtube.com/watch?v=crashSafe11',
-      reSeparateInstrumental: false,
       refetchLyrics: false,
     });
 
