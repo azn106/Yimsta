@@ -4,16 +4,18 @@ import math
 import os
 import struct
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 import wave
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from demucs_runner import CudaUnavailableError, DemucsRunner
-from server import app, handle_health, handle_separate, handle_transcode
+from demucs_runner import CudaUnavailableError, DemucsRunner, SeparationCancelledError
+from server import app, handle_cancel, handle_health, handle_separate, handle_transcode
 from transcoder import transcode_to_320k_mp3, verify_valid_mp3
 
 
@@ -36,7 +38,7 @@ class AudioEngineTests(unittest.TestCase):
             self.skipTest("FastAPI is not installed")
 
         schema = app.openapi()
-        for path, method in (("/health", "get"), ("/transcode", "post"), ("/separate", "post")):
+        for path, method in (("/health", "get"), ("/transcode", "post"), ("/separate", "post"), ("/separate/{request_id}/cancel", "post")):
             operation = schema["paths"][path][method]
             parameters = operation.get("parameters", [])
             self.assertFalse(
@@ -185,6 +187,99 @@ class AudioEngineTests(unittest.TestCase):
             video_streams = [s for s in data.get("streams", []) if s.get("codec_type") == "video"]
             self.assertEqual(len(video_streams), 1)
             self.assertEqual(video_streams[0].get("codec_name"), "mjpeg")
+
+
+    def test_separation_request_id_is_registered_and_cancel_endpoint_targets_it(self) -> None:
+        class FakeRunner:
+            def __init__(self):
+                self.request_id = None
+                self.cancelled_id = None
+
+            def separate_to_instrumental_mp3(self, input_path, output_path, **kwargs):
+                self.request_id = kwargs.get("request_id")
+                return SimpleNamespace(
+                    instrumental_mp3_path=output_path,
+                    vocal_mp3_path=None,
+                    device="cuda",
+                    verification=SimpleNamespace(duration_seconds=10.0, byte_size=1200),
+                )
+
+            def cancel(self, request_id):
+                self.cancelled_id = request_id
+                return True
+
+        runner = FakeRunner()
+        status, payload = handle_separate(
+            {
+                "input_path": "/tmp/input.mp3",
+                "output_instrumental_path": "/tmp/instrumental.mp3",
+                "request_id": "request-123",
+            },
+            runner=runner,
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(runner.request_id, "request-123")
+
+        cancel_status, cancel_payload = handle_cancel("request-123", runner=runner)
+        self.assertEqual(cancel_status, 200)
+        self.assertTrue(cancel_payload["cancel_requested"])
+        self.assertEqual(runner.cancelled_id, "request-123")
+
+    def test_cancellation_terminates_active_demucs_subprocess(self) -> None:
+        class FakeProcess:
+            def __init__(self, *args, **kwargs):
+                self.returncode = None
+                self.terminated = threading.Event()
+
+            def poll(self):
+                return self.returncode
+
+            def terminate(self):
+                self.returncode = -15
+                self.terminated.set()
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+            def kill(self):
+                self.returncode = -9
+
+        runner = DemucsRunner()
+        runner._ensure_cuda = lambda: None
+        process_created = threading.Event()
+        process_holder = {}
+
+        def fake_popen(*args, **kwargs):
+            process = FakeProcess()
+            process_holder["process"] = process
+            process_created.set()
+            return process
+
+        errors = []
+
+        def separate():
+            try:
+                runner.separate_to_instrumental_mp3(
+                    "/tmp/input.mp3",
+                    "/tmp/output/instrumental.mp3",
+                    request_id="cancel-me",
+                )
+            except Exception as exc:
+                errors.append(exc)
+
+        with patch("demucs_runner.subprocess.Popen", side_effect=fake_popen):
+            thread = threading.Thread(target=separate)
+            thread.start()
+            self.assertTrue(process_created.wait(timeout=3))
+            self.assertTrue(runner.cancel("cancel-me"))
+            thread.join(timeout=3)
+
+        self.assertFalse(thread.is_alive(), "Demucs worker thread remained active after cancellation")
+        self.assertTrue(process_holder["process"].terminated.is_set())
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], SeparationCancelledError)
+        self.assertFalse(runner.cancel("cancel-me"))
 
 
 if __name__ == "__main__":
