@@ -87,16 +87,44 @@ export class PlatformController {
       storageOk = false;
     }
 
-    let audioEngine: { ok: boolean; status: string } = { ok: false, status: 'unreachable' };
+    let audioEngine: {
+      ok: boolean;
+      status: string;
+      cudaRequired?: boolean;
+      cudaAvailable?: boolean;
+      deviceName?: string | null;
+      model?: string;
+      warmLoaded?: boolean;
+      error?: string;
+    } = { ok: false, status: 'unreachable' };
     try {
-      const resp = await fetch(`${this.ctx.config.audioEngineUrl}/health`, {
+      const resp = await fetch(this.ctx.config.audioEngineUrl + '/health', {
         signal: AbortSignal.timeout(1200),
       });
-      if (resp.ok) {
-        audioEngine = { ok: true, status: 'healthy' };
-      } else {
-        audioEngine = { ok: false, status: `http_${resp.status}` };
-      }
+      const engineHealth = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+      audioEngine = {
+        ok: resp.ok && engineHealth.status !== 'degraded',
+        status:
+          typeof engineHealth.status === 'string'
+            ? engineHealth.status
+            : resp.ok
+              ? 'healthy'
+              : 'http_' + resp.status,
+        ...(typeof engineHealth.cuda_required === 'boolean'
+          ? { cudaRequired: engineHealth.cuda_required }
+          : {}),
+        ...(typeof engineHealth.cuda_available === 'boolean'
+          ? { cudaAvailable: engineHealth.cuda_available }
+          : {}),
+        ...(typeof engineHealth.device_name === 'string' || engineHealth.device_name === null
+          ? { deviceName: engineHealth.device_name as string | null }
+          : {}),
+        ...(typeof engineHealth.model === 'string' ? { model: engineHealth.model } : {}),
+        ...(typeof engineHealth.warm_loaded === 'boolean'
+          ? { warmLoaded: engineHealth.warm_loaded }
+          : {}),
+        ...(typeof engineHealth.error === 'string' ? { error: engineHealth.error } : {}),
+      };
     } catch {
       audioEngine = { ok: false, status: 'unreachable' };
     }
