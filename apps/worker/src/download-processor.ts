@@ -1325,8 +1325,93 @@ export class TrackPipelineProcessor {
           lyricsText: plainLyrics,
         });
       }
+
+      // Complete and validate both audio variants before registering the song in the catalogue.
+      let reuseExistingInst = false;
+      let stagedInstrumentalOutput: string | null = null;
+      if (runtimeSettings.downloader.autoSeparateInstrumental) {
+        if (reuseExistingOriginal && existingSong && fsSync.existsSync(instOut)) {
+          try {
+            await verifyValidMp3File(instOut);
+            reuseExistingInst = true;
+          } catch {
+            await fs.rm(instOut, { force: true }).catch(() => {});
+          }
+        }
+
+        if (!reuseExistingInst) {
+          const trackStr =
+            baseTagPayload.trackNumber && baseTagPayload.trackNumber > 0
+              ? baseTagPayload.totalTracks && baseTagPayload.totalTracks >= baseTagPayload.trackNumber
+                ? String(baseTagPayload.trackNumber) + '/' + String(baseTagPayload.totalTracks)
+                : String(baseTagPayload.trackNumber)
+              : undefined;
+          const dateStr =
+            baseTagPayload.releaseDate?.trim() ||
+            (trackYear ? String(trackYear) : undefined);
+
+          await fs.rm(stagedInstPath, { force: true }).catch(() => {});
+          const separatedPath = await this.runInstrumentalSeparation({
+            inputPath: originalTagTarget,
+            outputInstrumentalPath: stagedInstPath,
+            title: track.title,
+            artist: displayArtists,
+            album: track.album ?? undefined,
+            albumArtist: baseTagPayload.albumArtist ?? undefined,
+            track: trackStr,
+            disc: baseTagPayload.discNumber ? String(baseTagPayload.discNumber) : undefined,
+            date: dateStr,
+            genre: baseTagPayload.genre ?? undefined,
+            isrc: baseTagPayload.isrc ?? undefined,
+            artworkPath: tempArtworkFile ?? undefined,
+            bitrate: String(runtimeSettings.downloader.audioBitrateKbps || 320) + 'k',
+            signal: abortController.signal,
+          });
+          if (separatedPath) cleanupSeparatedPath = separatedPath;
+          await this.assertNotCancelled(track.id, abortController.signal);
+          if (!separatedPath) {
+            throw new Error('Audio engine did not produce an instrumental output file');
+          }
+
+          await writeMp3Tags(separatedPath, {
+            ...baseTagPayload,
+            variant: 'instrumental',
+            artworkBuffer: artworkData?.buffer,
+            artworkMime: artworkData?.mime,
+            lyricsText: null,
+          });
+          await verifyValidMp3File(separatedPath);
+          stagedInstrumentalOutput = separatedPath;
+        } else if (path.extname(instOut).toLowerCase() === '.mp3') {
+          await writeMp3Tags(instOut, {
+            ...baseTagPayload,
+            variant: 'instrumental',
+            artworkBuffer: artworkData?.buffer,
+            artworkMime: artworkData?.mime,
+            lyricsText: null,
+          });
+        }
+      }
+
+      await this.assertNotCancelled(track.id, abortController.signal);
+
+      if (artworkData?.buffer) {
+        await writeArtworkJpegSidecar({
+          buffer: artworkData.buffer,
+          targetPath: resolvedPaths.artworkPath,
+          libraryRoot,
+          tempDir: this.deps.downloadsDir,
+          trackId: track.id,
+        }).catch((artErr) => {
+          this.deps.logger.warn({ trackJobId, err: artErr }, 'Song artwork sidecar save failed cleanly');
+        });
+      }
+
       if (!reuseExistingOriginal) {
         await atomicInstallFile(rawDownloadPath, finalOriginalPath);
+      }
+      if (stagedInstrumentalOutput) {
+        await atomicInstallFile(stagedInstrumentalOutput, instOut);
       }
 
       const song = await this.deps.catalogService.importAudioFile(libraryId, finalOriginalPath, {
@@ -1370,7 +1455,7 @@ export class TrackPipelineProcessor {
 
       await this.assertNotCancelled(track.id, abortController.signal);
 
-      // Persist lyrics after the original is installed and catalogued, before instrumental work.
+      // Lyrics are persisted only after the validated original has been registered.
       if (lyricsResult) {
         try {
           await this.saveDualLyrics({
@@ -1383,158 +1468,42 @@ export class TrackPipelineProcessor {
         }
       }
 
-      // Instrumental stem separation (honors autoSeparateInstrumental setting strictly)
       if (runtimeSettings.downloader.autoSeparateInstrumental) {
-        let reuseExistingInst = false;
-        if (fsSync.existsSync(instOut)) {
-          try {
-            await verifyValidMp3File(instOut);
-            reuseExistingInst = true;
-          } catch {
-            reuseExistingInst = false;
-            // Remove invalid/corrupt pre-existing instrumental before regenerating
-            await fs.rm(instOut, { force: true }).catch(() => {});
-          }
-        }
-
-        await this.assertNotCancelled(track.id, abortController.signal);
-
         const preInstSong = await this.deps.catalogRepo.findSongById(song.id);
         const previousSongActiveVersion =
           preInstSong?.activeAssetVersion ?? activatedOrig.asset.version;
-
-        if (reuseExistingInst) {
-          if (path.extname(instOut).toLowerCase() === '.mp3') {
-            await writeMp3Tags(instOut, {
-              ...baseTagPayload,
-              variant: 'instrumental',
-              artworkBuffer: artworkData?.buffer,
-              artworkMime: artworkData?.mime,
-              lyricsText: null,
+        const activatedInst = await this.deps.mediaStorage.stageAndActivate({
+          songId: song.id,
+          variant: 'instrumental',
+          sourceFilePath: instOut,
+        });
+        try {
+          if (
+            !activatedInst?.activePath ||
+            !this.deps.mediaStorage.resolveActivePath(song.id, 'instrumental')
+          ) {
+            throw new Error('Instrumental asset activation failed for song ' + song.id);
+          }
+          const updatedSong = await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
+            instrumentalAudioPath: instOut,
+          });
+          if (!updatedSong) {
+            throw new Error('Song ' + song.id + ' not found during instrumental catalogue update');
+          }
+          instrumentalInstalled = true;
+        } catch (instErr) {
+          await this.deps.mediaStorage
+            .rollbackActivation(activatedInst, {
+              previousSongActiveVersion,
+              allowCatalogPreCommitRevert: true,
+            })
+            .catch((rbErr) => {
+              this.deps.logger.error(
+                { trackJobId: track.id, songId: song.id, err: rbErr },
+                'Failed to roll back generated instrumental activation',
+              );
             });
-          }
-          const activatedInst = await this.deps.mediaStorage.stageAndActivate({
-            songId: song.id,
-            variant: 'instrumental',
-            sourceFilePath: instOut,
-          });
-          try {
-            if (
-              !activatedInst?.activePath ||
-              !this.deps.mediaStorage.resolveActivePath(song.id, 'instrumental')
-            ) {
-              throw new Error(`Instrumental asset activation failed for song ${song.id}`);
-            }
-            const updatedSong = await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
-              instrumentalAudioPath: instOut,
-            });
-            if (!updatedSong) {
-              throw new Error(`Song ${song.id} not found during instrumental catalogue update`);
-            }
-            instrumentalInstalled = true;
-          } catch (instErr) {
-            await this.deps.mediaStorage
-              .rollbackActivation(activatedInst, {
-                previousSongActiveVersion,
-                allowCatalogPreCommitRevert: true,
-              })
-              .catch((rbErr) => {
-                this.deps.logger.error(
-                  { trackJobId: track.id, songId: song.id, err: rbErr },
-                  'Failed to roll back reused instrumental activation',
-                );
-              });
-            throw instErr;
-          }
-        } else {
-          const trackStr =
-            baseTagPayload.trackNumber && baseTagPayload.trackNumber > 0
-              ? baseTagPayload.totalTracks && baseTagPayload.totalTracks >= baseTagPayload.trackNumber
-                ? `${baseTagPayload.trackNumber}/${baseTagPayload.totalTracks}`
-                : String(baseTagPayload.trackNumber)
-              : undefined;
-          const dateStr =
-            baseTagPayload.releaseDate?.trim() ||
-            (trackYear ? String(trackYear) : undefined);
-
-          const separatedPath = await this.runInstrumentalSeparation({
-            inputPath: activatedOrig.activePath,
-            outputInstrumentalPath: stagedInstPath,
-            title: track.title,
-            artist: displayArtists,
-            album: track.album ?? undefined,
-            albumArtist: baseTagPayload.albumArtist ?? undefined,
-            track: trackStr,
-            disc: baseTagPayload.discNumber ? String(baseTagPayload.discNumber) : undefined,
-            date: dateStr,
-            genre: baseTagPayload.genre ?? undefined,
-            isrc: baseTagPayload.isrc ?? undefined,
-            artworkPath: tempArtworkFile ?? undefined,
-            bitrate: `${runtimeSettings.downloader.audioBitrateKbps || 320}k`,
-            signal: abortController.signal,
-          });
-          if (separatedPath) {
-            cleanupSeparatedPath = separatedPath;
-          }
-
-          await this.assertNotCancelled(track.id, abortController.signal);
-
-          if (!separatedPath) {
-            throw new Error('Audio engine did not produce an instrumental output file');
-          }
-
-          await writeMp3Tags(separatedPath, {
-            ...baseTagPayload,
-            variant: 'instrumental',
-            artworkBuffer: artworkData?.buffer,
-            artworkMime: artworkData?.mime,
-            lyricsText: null,
-          });
-          await verifyValidMp3File(separatedPath);
-
-          await this.assertNotCancelled(track.id, abortController.signal);
-
-          const activatedInst = await this.deps.mediaStorage.stageAndActivate({
-            songId: song.id,
-            variant: 'instrumental',
-            sourceFilePath: separatedPath,
-          });
-          let instOutInstalledThisAttempt = false;
-          try {
-            if (
-              !activatedInst?.activePath ||
-              !this.deps.mediaStorage.resolveActivePath(song.id, 'instrumental')
-            ) {
-              throw new Error(`Instrumental asset activation failed for song ${song.id}`);
-            }
-
-            await atomicInstallFile(separatedPath, instOut);
-            instOutInstalledThisAttempt = true;
-
-            const updatedSong = await this.deps.catalogRepo.updateSongPathsAndVersion(song.id, {
-              instrumentalAudioPath: instOut,
-            });
-            if (!updatedSong) {
-              throw new Error(`Song ${song.id} not found during instrumental catalogue update`);
-            }
-            instrumentalInstalled = true;
-          } catch (instErr) {
-            if (instOutInstalledThisAttempt) {
-              await fs.rm(instOut, { force: true }).catch(() => {});
-            }
-            await this.deps.mediaStorage
-              .rollbackActivation(activatedInst, {
-                previousSongActiveVersion,
-                allowCatalogPreCommitRevert: true,
-              })
-              .catch((rbErr) => {
-                this.deps.logger.error(
-                  { trackJobId: track.id, songId: song.id, err: rbErr },
-                  'Failed to roll back generated instrumental activation',
-                );
-              });
-            throw instErr;
-          }
+          throw instErr;
         }
       }
 
