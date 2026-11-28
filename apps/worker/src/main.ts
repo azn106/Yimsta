@@ -47,6 +47,7 @@ async function enqueueRecoveredJob(
   name: string,
   data: Record<string, unknown>,
   jobId: string,
+  shouldEnqueue: () => Promise<boolean>,
 ): Promise<boolean> {
   const existing = await queue.getJob(jobId);
   if (existing) {
@@ -65,6 +66,7 @@ async function enqueueRecoveredJob(
     await existing.remove();
   }
 
+  if (!(await shouldEnqueue())) return false;
   await queue.add(name, data, { jobId });
   return true;
 }
@@ -105,22 +107,25 @@ export async function reEnqueueQueuedJobs(params: {
     if (item.kind === 'track') {
       const track = item.track;
       try {
-        if (typeof params.pipelineRepo.findDownloadJob === 'function') {
-          const latest = await params.pipelineRepo.findDownloadJob(track.downloadJobId);
-          const latestTrack = latest?.tracks.find((t) => t.id === track.id);
-          if (
-            !latest ||
-            !latestTrack ||
-            latest.job.status === 'cancelled' ||
-            latest.job.status === 'ready' ||
-            latest.job.status === 'failed' ||
-            latestTrack.status !== 'queued'
-          ) {
-            continue;
-          }
-        }
-
-        if (await enqueueRecoveredJob(params.downloadQueue, 'process-track', { trackJobId: track.id }, track.id)) {
+        if (await enqueueRecoveredJob(
+          params.downloadQueue,
+          'process-track',
+          { trackJobId: track.id },
+          track.id,
+          async () => {
+            if (typeof params.pipelineRepo.findDownloadJob !== 'function') return true;
+            const latest = await params.pipelineRepo.findDownloadJob(track.downloadJobId);
+            const latestTrack = latest?.tracks.find((t) => t.id === track.id);
+            return Boolean(
+              latest &&
+              latestTrack &&
+              latest.job.status !== 'cancelled' &&
+              latest.job.status !== 'ready' &&
+              latest.job.status !== 'failed' &&
+              latestTrack.status === 'queued'
+            );
+          },
+        )) {
           reEnqueuedTracks++;
         }
       } catch (err) {
@@ -134,16 +139,19 @@ export async function reEnqueueQueuedJobs(params: {
 
     const rep = item.rep;
     try {
-      if (typeof params.pipelineRepo.findReplacementJob === 'function') {
-        const latestRep = await params.pipelineRepo.findReplacementJob(rep.id);
-        if (!latestRep || latestRep.status !== 'queued') {
-          continue;
-        }
-      }
-
       const jobName =
         rep.type === 'replace_instrumental' ? 'replace-instrumental' : 'replace-audio';
-      if (await enqueueRecoveredJob(params.downloadQueue, jobName, { replacementJobId: rep.id }, rep.id)) {
+      if (await enqueueRecoveredJob(
+        params.downloadQueue,
+        jobName,
+        { replacementJobId: rep.id },
+        rep.id,
+        async () => {
+          if (typeof params.pipelineRepo.findReplacementJob !== 'function') return true;
+          const latestRep = await params.pipelineRepo.findReplacementJob(rep.id);
+          return latestRep?.status === 'queued';
+        },
+      )) {
         reEnqueuedReplacements++;
       }
     } catch (err) {
