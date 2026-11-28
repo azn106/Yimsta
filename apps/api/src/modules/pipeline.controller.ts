@@ -140,7 +140,14 @@ export class PipelineController {
       return;
     }
     for (const entityId of uniqueIds) {
-      await this.ctx.redis.publish('yimsta:pipeline:cancel', entityId);
+      try {
+        await this.ctx.redis.publish('yimsta:pipeline:cancel', entityId);
+      } catch (err) {
+        this.ctx.logger.warn(
+          { entityId, err },
+          'Unable to publish immediate cancellation signal; PostgreSQL polling remains the fallback',
+        );
+      }
     }
   }
 
