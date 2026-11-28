@@ -92,7 +92,7 @@ if errorlevel 1 (
 
 echo.
 echo [5/6] Validating Compose configuration...
-docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% config --quiet
+docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% %COMPOSE_OVERLAY% config --quiet
 if errorlevel 1 (
     echo [ERROR] Docker Compose configuration is invalid.
     goto FAILED
@@ -100,16 +100,16 @@ if errorlevel 1 (
 
 echo.
 echo [6/6] Building and deploying Yimsta...
-docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" build --pull
+docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% build --pull
 if errorlevel 1 (
     echo [ERROR] Docker image build failed. Running containers have not been replaced.
     goto FAILED
 )
 
-docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" up -d
+docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% up -d
 if errorlevel 1 (
     echo [ERROR] Yimsta deployment failed. Recent logs:
-    docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" logs --tail=100
+    docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% logs --tail=100
     goto FAILED
 )
 
@@ -134,8 +134,8 @@ goto HEALTH_LOOP
 :HEALTH_FAILED
 echo.
 echo [ERROR] Not all Yimsta services became healthy within 180 seconds.
-docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" ps
-docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" logs --tail=100
+docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% ps
+docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% logs --tail=100
 goto FAILED
 
 :HEALTH_PASSED
@@ -143,7 +143,7 @@ echo.
 echo ========================================
 echo       YIMSTA UPDATE COMPLETE
 echo ========================================
-docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" ps
+docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% ps
 echo.
 pause
 exit /b 0
