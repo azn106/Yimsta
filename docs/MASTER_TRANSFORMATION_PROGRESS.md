@@ -33,16 +33,15 @@
 ---
 
 ## Baseline Execution Evidence
-- **Build**: baseline `corepack pnpm run build` was reported successful before frontend separation; backend-only branch build is pending CI.
-- **Typecheck**: baseline recursive typecheck was reported passing before frontend separation; backend-only branch typecheck is pending CI.
-- **Unit & Integration Tests**: baseline report recorded 145 passing tests across 21 files before frontend separation; backend-only branch results are pending CI.
-- **PostgreSQL / Redis Integration Tests**: Live infrastructure tests (`phase1-postgres-redis-authority.spec.ts`, `rm1-regression.spec.ts`, etc.) are correctly environment-gated and skip cleanly when `TEST_DATABASE_URL` / `TEST_REDIS_URL` are absent.
+- **Build**: backend workspace build passed in GitHub Actions on the merged backend-only implementation.
+- **Typecheck**: backend workspace typecheck passed in GitHub Actions.
+- **Unit & Integration Tests**: 170 tests passed across 26 test files in the backend-only CI run.
+- **PostgreSQL / Redis Integration Tests**: CI provisions PostgreSQL 16 and Redis 7; live integration tests ran successfully.
 
 ## Known Defects & Outstanding Risks
 - NestJS package metadata is on 10.4.x while architecture documentation specifies 11; reconcile with a tested dependency upgrade.
 - Baseline CI previously did not provision Redis, so environment-gated Redis integration tests could skip. Backend-only conversion CI now provisions PostgreSQL 16 and Redis 7.
-- Live CI verification of the backend-only branch is pending.
 
 ## Backend-only repository conversion — COMPLETE
 
-The backend-only conversion was completed and merged to `main` in [PR #11](https://github.com/azn106/Yimsta/pull/11) (squash commit `3cdbc6a9df24383e8a97c43ae18e61183f863db5`). The API no longer serves static frontend assets, the default Compose/Caddy deployment is API + Socket.IO only, and the legacy `apps/web` source, combined Vite preview server, web image and frontend browser E2E test have been removed from this branch. The capability inventory preserves the legacy user-facing feature set for the separately developed frontend. CI now provisions live PostgreSQL and Redis services for integration tests.
+The backend-only conversion was completed and merged to `main` in [PR #11](https://github.com/azn106/Yimsta/pull/11) (squash commit `3cdbc6a9df24383e8a97c43ae18e61183f863db5`). The API no longer serves static frontend assets, the default Compose/Caddy deployment is API + Socket.IO only, and the legacy `apps/web` source, combined Vite preview server, web image and frontend browser E2E test have been removed from `main`. The capability inventory preserves the legacy user-facing feature set for the separately developed frontend. The merged implementation passed build, typecheck, 170 tests, Python audio-engine tests, database and PowerShell script validation, Docker Compose validation, backend image builds, and API/Caddy smoke tests.
