@@ -1,6 +1,4 @@
 import 'reflect-metadata';
-import fsSync from 'node:fs';
-import path from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import type { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -230,9 +228,7 @@ export interface YimstaNestHandle {
 export async function createYimstaNestApp(
   options: CreateYimstaContextOptions & {
     enableBackgroundLoops?: boolean;
-    webDistDir?: string;
     envOverride?: Record<string, string | undefined>;
-    devMiddleware?: express.RequestHandler;
   } = {},
 ): Promise<YimstaNestHandle> {
   const ctx = await createYimstaContext(options);
@@ -302,21 +298,6 @@ export async function createYimstaNestApp(
   });
   app.useGlobalFilters(new YimstaExceptionFilter());
   app.useWebSocketAdapter(new YimstaSocketIoAdapter(app, ctx));
-
-  if (options.devMiddleware) {
-    expressInstance.use((req, res, next) => {
-      if (req.path.startsWith('/api') || req.path.startsWith('/socket.io')) {
-        next();
-        return;
-      }
-      options.devMiddleware!(req, res, next);
-    });
-  } else if (options.webDistDir && fsSync.existsSync(options.webDistDir)) {
-    expressInstance.use(express.static(options.webDistDir));
-    expressInstance.get(/^(?!\/api|\/socket\.io).*/, (_req, res) => {
-      res.sendFile(path.join(options.webDistDir!, 'index.html'));
-    });
-  }
 
   await app.init();
 
