@@ -395,6 +395,35 @@ async function atomicInstallFile(stagedPath: string, destinationPath: string): P
  */
 export class TrackPipelineProcessor {
   private readonly songLocks = new Map<number, string>();
+  private readonly entityAbortControllers = new Map<string, Set<AbortController>>();
+
+  private registerEntityAbortController(
+    entityId: string,
+    controller: AbortController,
+  ): () => void {
+    const controllers = this.entityAbortControllers.get(entityId) ?? new Set<AbortController>();
+    controllers.add(controller);
+    this.entityAbortControllers.set(entityId, controllers);
+
+    return () => {
+      controllers.delete(controller);
+      if (controllers.size === 0 && this.entityAbortControllers.get(entityId) === controllers) {
+        this.entityAbortControllers.delete(entityId);
+      }
+    };
+  }
+
+  /**
+   * Immediately abort every active pipeline operation associated with an entity.
+   * The PostgreSQL cancelWatch remains as a fallback if a Pub/Sub signal is missed.
+   */
+  abortJobsByEntityId(entityId: string): void {
+    const controllers = this.entityAbortControllers.get(entityId);
+    if (!controllers) return;
+    for (const controller of controllers) {
+      controller.abort();
+    }
+  }
 
   constructor(
     private readonly deps: {
@@ -892,6 +921,7 @@ export class TrackPipelineProcessor {
       `tmp_inst_${track.id}_${safeTitle} (Instrumental).mp3`,
     );
     const abortController = new AbortController();
+    const unregisterAbortController = this.registerEntityAbortController(track.id, abortController);
     const cancelWatch = setInterval(() => {
       void this.findTrackWithJob(track.id)
         .then((res) => {
@@ -1390,6 +1420,7 @@ export class TrackPipelineProcessor {
       }
     } finally {
       clearInterval(cancelWatch);
+      unregisterAbortController();
       await fs.rm(rawDownloadPath, { force: true }).catch(() => {});
       await fs.rm(stagedInstPath, { force: true }).catch(() => {});
       if (tempArtworkFile) {
@@ -1441,6 +1472,7 @@ export class TrackPipelineProcessor {
     );
 
     const abortController = new AbortController();
+    const unregisterAbortController = this.registerEntityAbortController(job.id, abortController);
     const cancelWatch = setInterval(() => {
       void this.deps.pipelineRepo
         .findReplacementJob(job.id)
@@ -1886,6 +1918,7 @@ export class TrackPipelineProcessor {
       }
     } finally {
       clearInterval(cancelWatch);
+      unregisterAbortController();
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
       if (!rollbackFailed) {
         await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
@@ -1935,6 +1968,7 @@ export class TrackPipelineProcessor {
     );
 
     const abortController = new AbortController();
+    const unregisterAbortController = this.registerEntityAbortController(job.id, abortController);
     const cancelWatch = setInterval(() => {
       void this.deps.pipelineRepo
         .findReplacementJob(job.id)
@@ -2230,6 +2264,7 @@ export class TrackPipelineProcessor {
       }
     } finally {
       clearInterval(cancelWatch);
+      unregisterAbortController();
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
       if (!rollbackFailed) {
         await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
