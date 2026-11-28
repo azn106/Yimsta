@@ -973,6 +973,42 @@ describe('Fix 1 acquisition/download recovery regressions', () => {
     expect(JSON.parse(String(request?.init?.body)).request_id).toBeTruthy();
   });
 
+  it('removes terminal BullMQ replacement jobs before re-enqueueing them', async () => {
+    const terminal = {
+      getState: vi.fn().mockResolvedValue('failed'),
+      remove: vi.fn().mockResolvedValue(undefined),
+    };
+    const added: Array<{ name: string; data: Record<string, unknown> }> = [];
+    const result = await reEnqueueQueuedJobs({
+      pipelineRepo: {
+        listQueuedDownloadTracks: async () => [],
+        listQueuedReplacementJobs: async () => [
+          { id: 'replacement-failed', type: 'replace_audio' },
+        ],
+      } as any,
+      downloadQueue: {
+        getJob: async () => terminal as any,
+        add: async (name: string, data: Record<string, unknown>) => {
+          added.push({ name, data });
+          return {} as any;
+        },
+      } as any,
+    });
+
+    expect(terminal.remove).toHaveBeenCalledOnce();
+    expect(added).toEqual([
+      { name: 'replace-audio', data: { replacementJobId: 'replacement-failed' } },
+    ]);
+    expect(result.reEnqueuedReplacements).toBe(1);
+  });
+
+  it('keeps instrumental separation on the single download-worker path', async () => {
+    const mainPath = path.resolve(path.dirname(fileURLToPathSafe()), '../../apps/worker/src/main.ts');
+    const mainSource = await fs.readFile(mainPath, 'utf8');
+    expect(mainSource).not.toContain("new Worker(\n    'yimsta-separation'");
+    expect(mainSource).toContain("new Worker(\n    'yimsta-download'");
+  });
+
   it('removes terminal BullMQ jobs before re-enqueueing still-queued database work', async () => {
     const terminalCompleted = {
       getState: vi.fn().mockResolvedValue('completed'),
