@@ -317,7 +317,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(events.filter((t) => t === 'download.track.failed')).toHaveLength(1);
   });
 
-  it('3. Demucs returns an invalid MP3: track fails before any library assets are registered', async () => {
+  it('3. Demucs returns an invalid MP3: original remains available but no song or instrumental is registered', async () => {
     const dir = path.join(tmpRoot, 'case-3-invalid-mp3');
     const invalidMp3Engine = new AudioEngineClient('http://127.0.0.1:9999', 5000, async (input, init) => {
       if (String(input).endsWith('/health')) {
@@ -348,7 +348,7 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(jobState?.tracks[0].error).toMatch(/valid MP3 audio/i);
 
     expect(await h.catalogRepo.listSongs()).toHaveLength(0);
-    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze.mp3'))).toBe(false);
+    expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze.mp3'))).toBe(true);
     expect(fsSync.existsSync(path.join(h.libDir, 'SZA', 'Snooze - Instrumental.mp3'))).toBe(false);
     expect(await fs.readdir(h.downloadsDir)).toHaveLength(0);
   });
