@@ -204,6 +204,30 @@ describe('Phase 2: Authoritative Artist Folder Structure & Legacy Flat Compatibi
     expect(dto.hasElrc).toBe(true);
   });
 
+  it('imports artist-folder identity and title-matched JPG artwork sidecars when audio tags are absent', async () => {
+    const dir = path.join(tmpRoot, 'folder-metadata-and-artwork');
+    const libDir = path.join(dir, 'library');
+    const artistDir = path.join(libDir, 'SZA');
+    const artworkDir = path.join(dir, 'artwork');
+    await fs.mkdir(artistDir, { recursive: true });
+
+    const audioPath = path.join(artistDir, 'Song Title.mp3');
+    const artworkPath = path.join(artistDir, 'Song Title.jpg');
+    await fs.writeFile(audioPath, Buffer.from('audio fixture without ID3 metadata'));
+    await fs.writeFile(artworkPath, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+
+    const store = new InMemoryYimstaStore();
+    const catalogRepo = new InMemoryCatalogRepository(store);
+    const catalogService = new CatalogService(catalogRepo, artworkDir);
+    const library = await catalogRepo.createLibrary('Main', libDir);
+    const song = await catalogService.importAudioFile(library.id, audioPath);
+
+    expect(song.title).toBe('Song Title');
+    expect(song.artist).toBe('SZA');
+    expect(song.artworkPath).toBeTruthy();
+    expect(fsSync.existsSync(path.join(artworkDir, song.artworkPath!))).toBe(true);
+  });
+
   it('never writes replacement instrumental inside MEDIA_ROOT/songs when song.mainAudioPath is missing on disk', async () => {
     const dir = path.join(tmpRoot, 'replace-inst-media-root-guard');
     const libDir = path.join(dir, 'library');
