@@ -44,6 +44,7 @@ services:
       HF_HOME: /data/cache/huggingface
     volumes:
       - yimsta_storage:/data
+      - ./data/media:/library-media
     deploy:
       resources:
         reservations:
@@ -100,6 +101,7 @@ services:
     volumes:
       - yimsta_storage:/data
       - ./yimsta-media:/media
+      - ./data/media:/library-media
     healthcheck:
       test:
         - CMD-SHELL
@@ -145,6 +147,7 @@ services:
     volumes:
       - yimsta_storage:/data
       - ./yimsta-media:/media
+      - ./data/media:/library-media
     healthcheck:
       test: ["CMD-SHELL", "grep -qa 'apps/worker/dist/main.js' /proc/1/cmdline && test -x \"$\${YTDLP_BIN_PATH:-/usr/local/bin/yt-dlp}\" && command -v ffmpeg >/dev/null 2>&1 || exit 1"]
       interval: 15s
