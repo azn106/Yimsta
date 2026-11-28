@@ -392,7 +392,7 @@ process.exit(0);
         targetAudioPath: path.join(execDir, 'rejected.mp3'),
         youtubeUrl: 'https://www.youtube.com/watch?v=abcdefghijk',
       }),
-    ).rejects.toThrow(/artist or uploader\\/channel does not match/i);
+    ).rejects.toThrow(/artist or uploader\/channel does not match/i);
     expect(fsSync.existsSync(path.join(execDir, 'rejected.mp3'))).toBe(false);
   });
 
