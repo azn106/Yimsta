@@ -58,9 +58,13 @@ export class PipelineController {
 
   @Get('downloader/jobs')
   async listJobs(@Req() req: Request) {
-    await requireUser(this.ctx, req);
+    const user = await requireUser(this.ctx, req);
     const entries = await this.ctx.pipelineRepo.listDownloadJobs();
-    const jobs = entries.map((entry) => {
+    const visibleEntries =
+      user.role === 'admin'
+        ? entries
+        : entries.filter((entry) => entry.job.userId === user.sub);
+    const jobs = visibleEntries.map((entry) => {
       const done = entry.job.completedTracks + entry.job.failedTracks;
       const total = entry.job.totalTracks;
       const mappedStatus =
@@ -104,14 +108,21 @@ export class PipelineController {
 
   @Delete('downloader/jobs/history')
   async clearDownloadHistory(@Req() req: Request) {
-    await requireUser(this.ctx, req);
-    const deletedJobs = await this.ctx.pipelineRepo.clearTerminalDownloadHistory();
+    const user = await requireUser(this.ctx, req);
+    const deletedJobs = await this.ctx.pipelineRepo.clearTerminalDownloadHistory(
+      user.role === 'admin' ? undefined : user.sub,
+    );
     return { ok: true, deletedJobs };
   }
 
   @Delete('downloader/jobs/:id')
   async cancelJob(@Req() req: Request, @Param('id') id: string) {
-    await requireUser(this.ctx, req);
+    const user = await requireUser(this.ctx, req);
+    const found = await this.ctx.pipelineRepo.findDownloadJob(id);
+    if (!found || (user.role !== 'admin' && found.job.userId !== user.sub)) {
+      // Do not disclose whether another user's job id exists.
+      throw new NotFoundException(`Download job ${id} not found`);
+    }
     const ok = await this.ctx.pipelineRepo.cancelDownloadJob(id);
     if (!ok) throw new NotFoundException(`Download job ${id} not found`);
     return { ok: true };
