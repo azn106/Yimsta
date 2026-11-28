@@ -595,6 +595,9 @@ export class TrackPipelineProcessor {
           throw new JobCancelledError('separation');
         }
         lastError = err instanceof Error ? err : new Error(String(err));
+        if (lastError.name === 'TimeoutError' || lastError.name === 'AbortError') {
+          throw lastError;
+        }
         const message = lastError.message.toLowerCase();
         if (message.includes('cuda') && (message.includes('unavailable') || message.includes('required'))) {
           throw lastError;
