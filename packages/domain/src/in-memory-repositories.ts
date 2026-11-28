@@ -1398,12 +1398,16 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
     });
   }
 
-  async clearTerminalDownloadHistory(): Promise<number> {
+  async clearTerminalDownloadHistory(userId?: number): Promise<number> {
     return this.store.withTransaction(async () => {
       const terminalStatuses = new Set(['ready', 'failed', 'cancelled']);
       const removedIds = new Set(
         this.store.data.downloadJobs
-          .filter((job) => terminalStatuses.has(job.status))
+          .filter(
+            (job) =>
+              terminalStatuses.has(job.status) &&
+              (userId === undefined || job.userId === userId),
+          )
           .map((job) => job.id),
       );
       this.store.data.downloadJobs = this.store.data.downloadJobs.filter(
