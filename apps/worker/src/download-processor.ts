@@ -1080,6 +1080,7 @@ export class TrackPipelineProcessor {
     let tempArtworkFile: string | null = null;
     let instrumentalInstalled = false;
     let originalInstalledThisAttempt = false;
+    let artworkSidecarInstalledThisAttempt = false;
     let catalogSongRegistered = false;
     let terminalEventEmitted = false;
 
@@ -1272,15 +1273,21 @@ export class TrackPipelineProcessor {
       }
 
       if (artworkData?.buffer) {
+        const artworkSidecarExistedBefore = fsSync.existsSync(resolvedPaths.artworkPath);
         await writeArtworkJpegSidecar({
           buffer: artworkData.buffer,
           targetPath: resolvedPaths.artworkPath,
           libraryRoot,
           tempDir: this.deps.downloadsDir,
           trackId: track.id,
-        }).catch((artErr) => {
-          this.deps.logger.warn({ trackJobId, err: artErr }, 'Song artwork sidecar save failed cleanly');
-        });
+        })
+          .then(() => {
+            artworkSidecarInstalledThisAttempt =
+              !artworkSidecarExistedBefore && fsSync.existsSync(resolvedPaths.artworkPath);
+          })
+          .catch((artErr) => {
+            this.deps.logger.warn({ trackJobId, err: artErr }, 'Song artwork sidecar save failed cleanly');
+          });
       }
 
       const artistsList = normalizeArtistList(track.artist, track.metadata?.artists);
@@ -1405,17 +1412,7 @@ export class TrackPipelineProcessor {
 
       await this.assertNotCancelled(track.id, abortController.signal);
 
-      if (artworkData?.buffer) {
-        await writeArtworkJpegSidecar({
-          buffer: artworkData.buffer,
-          targetPath: resolvedPaths.artworkPath,
-          libraryRoot,
-          tempDir: this.deps.downloadsDir,
-          trackId: track.id,
-        }).catch((artErr) => {
-          this.deps.logger.warn({ trackJobId, err: artErr }, 'Song artwork sidecar save failed cleanly');
-        });
-      }
+
 
       if (stagedInstrumentalOutput) {
         await atomicInstallFile(stagedInstrumentalOutput, instOut);
@@ -1566,6 +1563,9 @@ export class TrackPipelineProcessor {
       ) {
         if (originalInstalledThisAttempt && !catalogSongRegistered) {
           await fs.rm(finalOriginalPath, { force: true }).catch(() => {});
+        }
+        if (artworkSidecarInstalledThisAttempt && !catalogSongRegistered) {
+          await fs.rm(resolvedPaths.artworkPath, { force: true }).catch(() => {});
         }
         this.deps.logger.info({ trackJobId: track.id }, 'Cancelled track pipeline stopped cleanly');
         return;
