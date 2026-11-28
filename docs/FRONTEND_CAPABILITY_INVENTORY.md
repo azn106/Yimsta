@@ -77,3 +77,11 @@ The removed frontend included these font assets. They may be recovered from the 
 - CormorantGaramond, Dongle (Bold/Light/Regular), Huggable, InstrumentSerif, Lobster, Manrope, PlusJakartaSans, Sora, Super Sale and Urbanist.
 
 The former karaoke palette included rose-pink accents `#F472B6` and `#FF4FA3`; treat this as a design reference rather than a backend concern.
+
+## Frontend-specific regression tests to recreate in the new client
+
+The backend repository no longer runs browser/UI tests. Recreate these checks in the separate frontend project's test suite:
+
+- Stage audio engine: asynchronous song switching resets the reported clock immediately; seek/restart epochs ignore stale responses and do not micro-rewind after local seeking.
+- Lyrics UI: React hook-order safety when a room closes, LRC/eLRC rendering, stable highlighted/unhighlighted geometry, responsive lyric display, custom FontFace registration/cleanup/fallback.
+- Smart TV CSS compatibility and device-specific search keyboard behaviour, if still required by the new client.
