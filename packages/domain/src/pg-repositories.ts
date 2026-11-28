@@ -2102,6 +2102,13 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
     return res.rowCount ?? res.rows.length;
   }
 
+  async updateDownloadTrackSource(trackJobId: string, youtubeUrl: string): Promise<void> {
+    await this.db.query(
+      'UPDATE download_track_jobs SET youtube_url = $2, updated_at = now() WHERE id = $1',
+      [trackJobId, youtubeUrl],
+    );
+  }
+
   async updateDownloadTrackStatusWithOutbox(params: {
     trackJobId: string;
     status: DownloadTrackJobRecord['status'];
