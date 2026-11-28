@@ -1053,13 +1053,32 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
     metadataProvenance?: string | null;
     artworkPath?: string | null;
   }): Promise<SongRecord> {
-    const existing = this.store.data.songs.find(
-      (s) =>
-        s.libraryId === params.libraryId &&
-        (s.mainAudioPath === params.audioPath ||
-          s.instrumentalAudioPath === params.audioPath ||
-          (s.normalizedTitle === params.normalizedTitle && s.artistId === params.primaryArtistId)),
-    );
+    const existing = this.store.data.songs.find((s) => {
+      if (s.libraryId !== params.libraryId) return false;
+      if (s.mainAudioPath === params.audioPath || s.instrumentalAudioPath === params.audioPath) {
+        return true;
+      }
+      if (s.normalizedTitle !== params.normalizedTitle || s.artistId !== params.primaryArtistId) {
+        return false;
+      }
+
+      const candidateIsrc = s.isrc?.trim().toUpperCase() || null;
+      const incomingIsrc = params.isrc?.trim().toUpperCase() || null;
+      if (candidateIsrc && incomingIsrc && candidateIsrc === incomingIsrc) return true;
+      if (candidateIsrc && incomingIsrc && candidateIsrc !== incomingIsrc) return false;
+      if (s.albumId !== params.albumId) return false;
+      if (s.trackNumber != null && params.trackNumber != null && s.trackNumber !== params.trackNumber) {
+        return false;
+      }
+      if (
+        s.duration > 0 &&
+        params.duration > 0 &&
+        Math.abs(s.duration - params.duration) > 30
+      ) {
+        return false;
+      }
+      return true;
+    });
 
     const now = new Date();
     let song: SongRecord;
