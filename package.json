@@ -2,7 +2,7 @@
   "name": "yimsta-monorepo",
   "version": "1.0.0",
   "private": true,
-  "description": "Yimsta - SingStar-inspired karaoke and jukebox platform (Architecture V1.0)",
+  "description": "Yimsta - backend platform for synchronized karaoke and jukebox entertainment",
   "packageManager": "pnpm@12.21.0",
   "engines": {
     "node": ">=22.0.0",
@@ -10,11 +10,10 @@
   },
   "scripts": {
     "build": "corepack pnpm -r --workspace-concurrency=1 build",
-    "dev": "DISABLE_HMR=true PREVIEW_MODE=true AUTO_REGISTER_SAMPLE_LIBRARY=true tsx server.ts",
+    "dev": "corepack pnpm --filter @yimsta/api dev",
     "dev:api": "corepack pnpm --filter @yimsta/api... build && corepack pnpm --filter @yimsta/api dev",
     "dev:worker": "corepack pnpm --filter @yimsta/worker... build && corepack pnpm --filter @yimsta/worker dev",
-    "dev:web": "corepack pnpm --filter @yimsta/web... build && corepack pnpm --filter @yimsta/web dev",
-    "dev:stack": "corepack pnpm --filter @yimsta/api... build && corepack pnpm --filter @yimsta/web... build && corepack pnpm --filter @yimsta/worker... build && corepack pnpm --parallel --filter @yimsta/api --filter @yimsta/web --filter @yimsta/worker dev",
+    "dev:stack": "corepack pnpm --filter @yimsta/api... build && corepack pnpm --filter @yimsta/worker... build && corepack pnpm --parallel --filter @yimsta/api --filter @yimsta/worker dev",
     "typecheck": "corepack pnpm -r typecheck",
     "test": "vitest run",
     "test:watch": "vitest",
