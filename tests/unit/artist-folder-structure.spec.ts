@@ -112,11 +112,25 @@ describe('Phase 2: Authoritative Artist Folder Structure & Legacy Flat Compatibi
     expect(collabPaths.primaryArtist).toBe('SZA');
     expect(collabPaths.reusedLegacyFlat).toBe(false);
     expect(collabPaths.artistDir).toBe(path.join(libRoot, 'SZA'));
-    expect(collabPaths.originalPath).toBe(
-      path.join(libRoot, 'SZA', 'SZA, Justin Bieber - Snooze.mp3'),
-    );
+    expect(collabPaths.trackStem).toBe('Snooze');
+    expect(collabPaths.originalPath).toBe(path.join(libRoot, 'SZA', 'Snooze.mp3'));
     expect(collabPaths.instrumentalPath).toBe(
-      path.join(libRoot, 'SZA', 'SZA, Justin Bieber - Snooze (Instrumental).mp3'),
+      path.join(libRoot, 'SZA', 'Snooze - Instrumental.mp3'),
+    );
+    expect(collabPaths.artworkPath).toBe(path.join(libRoot, 'SZA', 'Snooze.jpg'));
+
+    // A second song with the same title must not overwrite the first song's assets.
+    await fs.writeFile(collabPaths.originalPath, Buffer.from('first song'));
+    const duplicatePaths = await resolveTrackLibraryPaths({
+      libraryRoot: libRoot,
+      title: 'Snooze',
+      artist: 'SZA, Justin Bieber',
+      artists: ['SZA', 'Justin Bieber'],
+    });
+    expect(duplicatePaths.trackStem).toBe('Snooze (2)');
+    expect(duplicatePaths.originalPath).toBe(path.join(libRoot, 'SZA', 'Snooze (2).mp3'));
+    expect(duplicatePaths.instrumentalPath).toBe(
+      path.join(libRoot, 'SZA', 'Snooze (2) - Instrumental.mp3'),
     );
 
     // 2. Legacy flat file present -> reused in place without creating or moving into artist subfolder
@@ -167,7 +181,7 @@ describe('Phase 2: Authoritative Artist Folder Structure & Legacy Flat Compatibi
     });
 
     expect(path.basename(writtenLrc)).toBe('SZA - Snooze.lrc');
-    expect(path.basename(writtenElrc)).toBe('SZA - Snooze.elrc.lrc');
+    expect(path.basename(writtenElrc)).toBe('SZA - Snooze.elrc');
     expect(resolveSidecarStemPath(instPath)).toBe(path.join(artistDir, 'SZA - Snooze'));
     expect(matchesSidecarLyricStem('SZA - Snooze', 'SZA - Snooze (Instrumental)', 'snooze')).toBe(
       true,
