@@ -4,8 +4,8 @@
   }
 }
 
-# Default LAN HTTP entrypoint for Smart TVs & mobile phones without self-signed cert warnings.
-# Also accepts proxied HTTP traffic from Cloudflare Tunnel (preserving X-Forwarded-Proto: https).
+# Backend-only ingress. The independent Yimsta frontend calls the API and
+# Socket.IO endpoints; this service never hosts frontend assets.
 :80 {
   encode gzip zstd
 
@@ -15,20 +15,6 @@
   }
 
   handle {
-    reverse_proxy web:8080 {
-      @spa status 404
-      handle_response @spa {
-        rewrite * /index.html
-        reverse_proxy web:8080
-      }
-    }
+    respond "Yimsta backend API. See /api/docs for the OpenAPI documentation." 404
   }
 }
-
-# Example HTTPS configuration:
-# karaoke.example.com {
-#   encode gzip zstd
-#   reverse_proxy /api/* api:3001
-#   reverse_proxy /socket.io/* api:3001
-#   reverse_proxy web:8080
-# }
