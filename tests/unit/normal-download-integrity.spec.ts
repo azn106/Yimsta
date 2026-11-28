@@ -853,4 +853,38 @@ describe('Targeted Pipeline Fix 1: Normal Download Integrity', () => {
     expect(notifyOutbox).toHaveBeenCalledTimes(2);
     expect(await fs.readdir(h.downloadsDir)).toHaveLength(0);
   });
+
+  it('19. Retries transient separation failures a bounded number of times before succeeding', async () => {
+    const dir = path.join(tmpRoot, 'case-19-bounded-separation-retry');
+    const sample = resolveSampleMp3();
+    let separationAttempts = 0;
+    const retryingEngine = new AudioEngineClient('http://127.0.0.1:9999', 5000, async (input, init) => {
+      if (String(input).endsWith('/health')) {
+        return new Response(JSON.stringify({ ok: true, cuda_available: true }), { status: 200 });
+      }
+      separationAttempts++;
+      if (separationAttempts < 3) {
+        return new Response(JSON.stringify({ detail: 'temporary audio engine failure' }), { status: 503 });
+      }
+      const body = JSON.parse(String(init?.body || '{}'));
+      const outPath = String(body.output_instrumental_path);
+      await fs.mkdir(path.dirname(outPath), { recursive: true });
+      await fs.copyFile(sample, outPath);
+      return new Response(JSON.stringify({ ok: true, instrumental_mp3_path: outPath }), { status: 200 });
+    });
+    const h = await createTestHarness(dir, {
+      autoSeparateInstrumental: true,
+      audioEngine: retryingEngine,
+    });
+    const created = await enqueueSingleTrack(h);
+    await h.processor.processTrackJob(created.tracks[0].id);
+
+    expect(separationAttempts).toBe(3);
+    const latest = await h.pipelineRepo.findDownloadJob(created.job.id);
+    expect(latest?.tracks[0].status).toBe('ready');
+    const song = (await h.catalogRepo.listSongs())[0];
+    expect(song.mainAudioPath && fsSync.existsSync(song.mainAudioPath)).toBe(true);
+    expect(song.instrumentalAudioPath && fsSync.existsSync(song.instrumentalAudioPath)).toBe(true);
+  });
+
 });
