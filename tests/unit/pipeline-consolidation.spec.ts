@@ -652,7 +652,6 @@ process.exit(0);
     await expect(
       pipelineService.scheduleReplacement(song.id, {
         youtubeUrl: 'https://www.youtube.com/watch?v=repFail9999',
-        reSeparateInstrumental: false,
         refetchLyrics: false,
       }),
     ).rejects.toMatchObject({ statusCode: 409, code: 'REPLACEMENT_CONFLICT' });
@@ -1060,7 +1059,8 @@ process.exit(0);
       downloadsDir: path.join(dir, 'downloads'),
       defaultLibraryId: library.id,
       logger: createLogger({ service: 'fix-2-1-test', level: 'error' }),
-      previewMode: false,
+      previewMode: true,
+      sampleAudioPath: samplePath,
     });
 
     const repJob = await pipelineService.scheduleReplacement(song.id, {
