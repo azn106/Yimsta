@@ -65,6 +65,22 @@ describe('YouTube source metadata verification', () => {
     ).toThrow(/requested artist/i);
   });
 
+  it('rejects a source with missing or invalid duration metadata', () => {
+    for (const duration of [undefined, 0, Number.NaN]) {
+      expect(() =>
+        verifyYouTubeTrackMetadata(
+          {
+            track: 'Snooze',
+            artist: 'SZA',
+            channel: 'SZA - Topic',
+            duration,
+          },
+          expectedTrack,
+        ),
+      ).toThrow(/missing a reliable duration/i);
+    }
+  });
+
   it('rejects a recording with a materially different duration', () => {
     expect(() =>
       verifyYouTubeTrackMetadata(
