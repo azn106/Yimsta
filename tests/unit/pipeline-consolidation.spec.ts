@@ -344,7 +344,7 @@ fs.copyFileSync(${JSON.stringify(realSamplePath)}, target);
     const fakeBin = path.join(execDir, 'bad-ytdlp.cjs');
     await fs.writeFile(
       fakeBin,
-      \`#!/usr/bin/env node
+      `#!/usr/bin/env node
 const args = process.argv.slice(2);
 if (args.includes('--dump-single-json')) {
   process.stdout.write(JSON.stringify({
@@ -356,7 +356,7 @@ if (args.includes('--dump-single-json')) {
   process.exit(0);
 }
 process.exit(0);
-\`,
+`,
       { mode: 0o755 },
     );
 
