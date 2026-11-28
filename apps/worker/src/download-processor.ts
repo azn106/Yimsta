@@ -577,7 +577,14 @@ export class TrackPipelineProcessor {
         if (params.signal?.aborted) throw new JobCancelledError('separation');
         if (!sep.ok || !sep.instrumental_mp3_path) {
           const error = new Error(sep.error || sep.code || 'Audio engine rejected instrumental separation');
-          if (sep.code === 'CUDA_UNAVAILABLE' || sep.code === 'INVALID_RESPONSE') throw error;
+          if (
+            sep.code === 'CUDA_UNAVAILABLE' ||
+            sep.code === 'INVALID_RESPONSE' ||
+            sep.code === 'CANCELLED' ||
+            /^HTTP_4\\d{2}$/.test(sep.code ?? '')
+          ) {
+            throw error;
+          }
           throw error;
         }
 
