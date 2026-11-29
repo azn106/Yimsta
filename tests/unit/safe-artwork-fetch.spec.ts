@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fetchArtworkSafely, isPublicArtworkAddress } from '../../apps/worker/src/safe-artwork-fetch.js';
+import { fetchArtworkSafely, isPublicArtworkAddress, selectPublicArtworkAddress } from '../../apps/worker/src/safe-artwork-fetch.js';
 
 describe('safe artwork fetch SSRF guards', () => {
   it('accepts globally routable IPv4 and IPv6 addresses', () => {
@@ -8,7 +8,7 @@ describe('safe artwork fetch SSRF guards', () => {
     expect(isPublicArtworkAddress('2606:4700:4700::1111')).toBe(true);
   });
 
-  it.each([
+  it('rejects DNS answers containing even one non-public address', () => {\n    expect(() => selectPublicArtworkAddress([{ address: '8.8.8.8', family: 4 }, { address: '127.0.0.1', family: 4 }])).toThrow(/blocked address/);\n    expect(selectPublicArtworkAddress([{ address: '1.1.1.1', family: 4 }])).toEqual({ address: '1.1.1.1', family: 4 });\n  });\n\n  it.each([
     '0.0.0.0',
     '10.0.0.1',
     '100.64.0.1',
