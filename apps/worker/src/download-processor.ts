@@ -188,6 +188,8 @@ function execProcessGroupCommand(
 }
 
 export interface InstrumentalSeparationParams {
+  trackJobId?: string;
+  replacementJobId?: string;
   inputPath: string;
   outputInstrumentalPath: string;
   requestId?: string;
@@ -1408,6 +1410,7 @@ export class TrackPipelineProcessor {
             (trackYear ? String(trackYear) : undefined);
 
           const separatedPath = await this.runInstrumentalSeparation({
+            trackJobId: track.id,
             inputPath: activatedOrig.activePath,
             outputInstrumentalPath: stagedInstPath,
             requestId: nextSeparationRequestId(),
@@ -1798,6 +1801,7 @@ export class TrackPipelineProcessor {
 
         stagedInstrumentalPath = path.join(stagingDir, `${baseFilename} (Instrumental).mp3`);
         await this.runInstrumentalSeparation({
+          replacementJobId: job.id,
           inputPath: stagedMainPath,
           outputInstrumentalPath: stagedInstrumentalPath,
           requestId: `rep-audio-${job.id}-att-${attemptNum}-${++separationSeq}`,
@@ -2298,6 +2302,7 @@ export class TrackPipelineProcessor {
       await this.assertReplacementNotCancelled(job.id, abortController.signal);
 
       await this.runInstrumentalSeparation({
+        replacementJobId: job.id,
         inputPath: sourceOriginalPath,
         outputInstrumentalPath: stagedInstrumentalPath,
         requestId: `rep-inst-${job.id}-att-${attemptNum}-${++separationSeq}`,
