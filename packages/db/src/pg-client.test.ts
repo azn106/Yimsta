@@ -34,7 +34,7 @@ function createFakePool(applied = new Map<string, string>()) {
 describe('runMigrations', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('applies all numbered migrations 0000-0011 in order and records checksums', async () => {
+  it('applies all numbered migrations 0000-0012 in order and records checksums', async () => {
     const fake = createFakePool();
     await runMigrations(fake.pool);
 
@@ -51,6 +51,7 @@ describe('runMigrations', () => {
       '0009_download_admission_limits.sql',
       '0010_guest_controller_download_admission.sql',
       '0011_music_catalog_foundation.sql',
+      '0012_lyrics_asset_history.sql',
     ]);
 
     const migrationSql = fake.statements.filter(
@@ -66,9 +67,10 @@ describe('runMigrations', () => {
         sql.startsWith('-- 0008_replacement_job_concurrency.sql') ||
         sql.startsWith('-- 0009_download_admission_limits.sql') ||
         sql.startsWith('-- 0010_guest_controller_download_admission.sql') ||
-        sql.startsWith('-- 0011_music_catalog_foundation.sql'),
+        sql.startsWith('-- 0011_music_catalog_foundation.sql') ||
+        sql.startsWith('-- 0012_lyrics_asset_history.sql'),
     );
-    expect(migrationSql).toHaveLength(12);
+    expect(migrationSql).toHaveLength(13);
 
     expect(fake.client.release).toHaveBeenCalledOnce();
     expect(fake.client.query).toHaveBeenCalledWith('SELECT pg_advisory_lock($1, $2)', [190352, 1]);
@@ -96,7 +98,8 @@ describe('runMigrations', () => {
           sql.startsWith('-- 0008_replacement_job_concurrency.sql') ||
           sql.startsWith('-- 0009_download_admission_limits.sql') ||
           sql.startsWith('-- 0010_guest_controller_download_admission.sql') ||
-          sql.startsWith('-- 0011_music_catalog_foundation.sql'),
+          sql.startsWith('-- 0011_music_catalog_foundation.sql') ||
+          sql.startsWith('-- 0012_lyrics_asset_history.sql'),
       ),
     ).toBe(false);
   });
