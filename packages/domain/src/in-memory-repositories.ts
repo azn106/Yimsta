@@ -30,6 +30,7 @@ import { StaleReplacementError, type MediaAssetRepositoryPort } from './media-st
 import { SessionDomainError, type SessionRepositoryPort } from './session-coordinator.js';
 import type { CatalogRepositoryPort } from './catalog-service.js';
 import {
+  ActiveReplacementConflictError,
   ACTIVE_REPLACEMENT_STATUSES,
   DEFAULT_RUNTIME_PIPELINE_SETTINGS,
   getAllowedDownloadTrackSourceStatuses,
@@ -1285,6 +1286,8 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
 }
 
 export class InMemoryPipelineRepository implements PipelineRepositoryPort {
+  private readonly replacementSongLocks = new Set<number>();
+
   constructor(private readonly store: InMemoryYimstaStore) {}
 
   async createDownloadJobWithTracksAndOutbox(params: {
@@ -1544,6 +1547,13 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
   }
 
   async createReplacementJob(job: ReplacementJobRecord): Promise<ReplacementJobRecord> {
+    const active = this.store.data.replacementJobs.find(
+      (replacement) =>
+        replacement.songId === job.songId && ACTIVE_REPLACEMENT_STATUSES.has(replacement.status),
+    );
+    if (active) {
+      throw new ActiveReplacementConflictError(job.songId, active.id);
+    }
     const normalized: ReplacementJobRecord = {
       ...structuredClone(job),
       type: job.type ?? 'replace_audio',
@@ -1554,6 +1564,16 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
     };
     this.store.data.replacementJobs.push(normalized);
     return structuredClone(normalized);
+  }
+
+  async acquireReplacementSongLock(songId: number): Promise<boolean> {
+    if (this.replacementSongLocks.has(songId)) return false;
+    this.replacementSongLocks.add(songId);
+    return true;
+  }
+
+  async releaseReplacementSongLock(songId: number): Promise<void> {
+    this.replacementSongLocks.delete(songId);
   }
 
   async listReplacementJobs(songId?: number): Promise<ReplacementJobRecord[]> {
