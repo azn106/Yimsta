@@ -360,6 +360,21 @@ export class CatalogService {
         .filter((asset) => asset.source === 'local' && asset.isActive && fsSync.existsSync(asset.filePath))
         .map((asset) => asset.filePath);
       await this.repo.deactivateMissingLocalLyricAssets(song.id, presentPaths);
+
+      // Keep the legacy playback table aligned with the active revisioned assets.
+      // Empty paths clear deleted local sidecars instead of leaving stale references.
+      const reconciledAssets = await this.repo.listLyricAssets(song.id);
+      const activeLrc = reconciledAssets.find((asset) => asset.format === 'lrc' && asset.isActive);
+      const activeElrc = reconciledAssets.find((asset) => asset.format === 'elrc' && asset.isActive);
+      const legacyLyrics = await this.repo.getLyricsBySongId(song.id);
+      if (legacyLyrics || activeLrc || activeElrc) {
+        await this.repo.upsertLyricsPaths({
+          songId: song.id,
+          lrcPath: activeLrc?.filePath ?? null,
+          elrcPath: activeElrc?.filePath ?? null,
+          source: activeLrc?.source ?? activeElrc?.source ?? undefined,
+        });
+      }
       if (!hasOriginal && !hasInstrumental) unavailableSongs++;
     }
 
