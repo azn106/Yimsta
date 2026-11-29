@@ -1461,7 +1461,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
         musicbrainzId: row.musicbrainz_id ?? null,
       } : null;
     }
-    const assignments = entries.map(([key], index) => `${columns[key]} = ${index + 2}`);
+    const assignments = entries.map(([key], index) => `${columns[key]} = $${index + 2}`);
     const values = entries.map(([, value]) => value);
     const result = await this.db.query(
       `UPDATE artists SET ${assignments.join(', ')} WHERE id = $1 RETURNING *`,
