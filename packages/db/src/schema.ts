@@ -354,6 +354,18 @@ export const downloadJobs = pgTable(
   ],
 );
 
+export const downloadJobAdmissions = pgTable(
+  'download_job_admissions',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    admittedAt: timestamp('admitted_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('download_job_admissions_user_time_idx').on(table.userId, table.admittedAt)],
+);
+
 export const queueItems = pgTable(
   'queue_items',
   {
