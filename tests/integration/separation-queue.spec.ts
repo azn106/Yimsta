@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BullMqSeparationQueue } from '../../apps/worker/src/separation-queue.js';
 
 const redisUrl = process.env.TEST_REDIS_URL;
-const suite = describe.skipIf(!redisUrl)('BullMQ separation queue Redis integration', () => {
+describe.skipIf(!redisUrl)('BullMQ separation queue Redis integration', () => {
   const queueName = `yimsta-separation-it-${crypto.randomUUID().replace(/-/g, '')}`;
   const redis = new Redis(redisUrl!, { maxRetriesPerRequest: null });
   const queue = new Queue(queueName, { connection: redis });
