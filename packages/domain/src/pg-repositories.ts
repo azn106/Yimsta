@@ -2326,7 +2326,7 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
 
   async acquireReplacementSongLock(songId: number): Promise<AbortSignal | null> {
     if (this.replacementSongLocks.has(songId) || this.replacementSongLocksPending.has(songId)) {
-      return false;
+      return null;
     }
     this.replacementSongLocksPending.add(songId);
     let client: Awaited<ReturnType<DbHandle['pool']['connect']>> | null = null;
