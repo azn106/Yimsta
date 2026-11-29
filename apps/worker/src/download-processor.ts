@@ -559,6 +559,8 @@ export class TrackPipelineProcessor {
       withGpuLock?: <T>(fn: () => Promise<T>) => Promise<T>;
       previewMode?: boolean;
       fetchFn?: typeof fetch;
+      /** Explicit artwork transport override for isolated tests; production defaults to the SSRF-safe transport. */
+      fetchArtworkFn?: (url: string) => Promise<{ buffer: Buffer; mime?: string } | null>;
       sampleAudioPath?: string;
     },
   ) {}
@@ -672,6 +674,7 @@ export class TrackPipelineProcessor {
     artworkUrl?: string | null,
   ): Promise<{ buffer: Buffer; mime?: string } | null> {
     if (!artworkUrl || !isValidArtworkUrl(artworkUrl)) return null;
+    if (this.deps.fetchArtworkFn) return this.deps.fetchArtworkFn(artworkUrl);
     return fetchArtworkSafely(artworkUrl);
   }
 
