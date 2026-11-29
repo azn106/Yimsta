@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { Queue, Worker } from 'bullmq';
+import { Queue, QueueEvents, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import { assertPreviewModeSafety, createLogger, loadConfig } from '@yimsta/config';
 import { createPgDbHandle } from '@yimsta/db';
@@ -16,6 +16,7 @@ import {
   PgPipelineRepository,
   PipelineRepositoryPort,
   QQMusicProviderAdapter,
+  verifyValidMp3File,
 } from '@yimsta/domain';
 import { AudioEngineClient, CancellationNotConfirmedError } from './audio-engine-client.js';
 import { TrackPipelineProcessor, YtDlpTrackExecutor } from './download-processor.js';
@@ -58,7 +59,7 @@ export async function processSeparationWorkerJob(params: {
   >;
   signal?: AbortSignal;
   pollIntervalMs?: number;
-}): Promise<void> {
+}): Promise<string | null> {
   const data = params.job.data ?? {};
   const trackJobId = typeof data.trackJobId === 'string' && data.trackJobId ? data.trackJobId : null;
   const replacementJobId =
@@ -105,9 +106,18 @@ export async function processSeparationWorkerJob(params: {
     }
   };
 
+  if (params.job.name && params.job.name !== 'separate-instrumental') {
+    throw new Error(`Unsupported separation queue job type: ${params.job.name}`);
+  }
+  const inputPath = typeof data.inputPath === 'string' ? data.inputPath : '';
+  const outputInstrumentalPath = typeof data.outputInstrumentalPath === 'string' ? data.outputInstrumentalPath : '';
+  if (!inputPath || !outputInstrumentalPath) {
+    throw new Error('Separation queue job is missing inputPath or outputInstrumentalPath');
+  }
+
   if (await checkCancelled()) {
     await finalizeCancelledInRepo();
-    return;
+    return null;
   }
 
   const attemptNumber = (params.job.attemptsMade ?? 0) + 1;
@@ -138,8 +148,8 @@ export async function processSeparationWorkerJob(params: {
   try {
     const sep = await params.withGpuLock((lockSignal) =>
       params.audioEngine.separateInstrumental({
-        inputPath: String(data.inputPath),
-        outputInstrumentalPath: String(data.outputInstrumentalPath),
+        inputPath,
+        outputInstrumentalPath,
         outputVocalPath: typeof data.outputVocalPath === 'string' ? data.outputVocalPath : undefined,
         requestId,
         title: typeof data.title === 'string' ? data.title : undefined,
@@ -160,19 +170,21 @@ export async function processSeparationWorkerJob(params: {
 
     if (sep.cancelled || sep.code === 'OPERATION_CANCELLED' || abortController.signal.aborted) {
       await finalizeCancelledInRepo();
-      return;
+      return null;
     }
 
-    if (!sep.ok) {
-      throw new Error(sep.error || sep.code || 'Audio separation failed');
+    if (!sep.ok || !sep.instrumental_mp3_path) {
+      throw new Error(sep.error || sep.code || 'Audio separation did not produce an instrumental file');
     }
+    await verifyValidMp3File(sep.instrumental_mp3_path);
+    return sep.instrumental_mp3_path;
   } catch (err) {
     if (err instanceof CancellationNotConfirmedError) {
       throw err;
     }
     if (abortController.signal.aborted || (await checkCancelled().catch(() => false))) {
       await finalizeCancelledInRepo();
-      return;
+      return null;
     }
     throw err;
   } finally {
@@ -295,6 +307,10 @@ async function bootstrap(): Promise<void> {
   const libs = await catalogRepo.listLibraries();
   const defaultLibraryId = libs[0]?.id ?? 1;
 
+  const separationQueue = new Queue('yimsta-separation', { connection: redis });
+  const separationQueueEvents = new QueueEvents('yimsta-separation', { connection: redis });
+  await separationQueueEvents.waitUntilReady();
+
   const trackProcessor = new TrackPipelineProcessor({
     pipelineRepo,
     catalogRepo,
@@ -311,6 +327,32 @@ async function bootstrap(): Promise<void> {
       await redis.publish(channel, eventId);
     },
     withGpuLock: (fn, options) => withGlobalGpuLock(redis, config.audioEngineTimeoutMs, fn, options),
+    separationQueue: {
+      async separate(params) {
+        const requestId = params.requestId?.trim() || crypto.randomUUID();
+        const jobId = `sep-${requestId.replace(/[^A-Za-z0-9_-]/g, '-')}`;
+        const { signal: _signal, ...payload } = params;
+        let separationJob = await separationQueue.getJob(jobId);
+        if (separationJob) {
+          if (await separationJob.getState() === 'failed') {
+            await separationJob.retry('failed');
+          }
+        } else {
+          separationJob = await separationQueue.add('separate-instrumental', payload, {
+            jobId,
+            attempts: 3,
+            backoff: { type: 'exponential', delay: 5000 },
+            removeOnComplete: 1000,
+            removeOnFail: 1000,
+          });
+        }
+        const result: unknown = await separationJob.waitUntilFinished(separationQueueEvents);
+        if (typeof result !== 'string' || !result.trim()) {
+          throw new Error('Separation worker completed without an instrumental output path');
+        }
+        return result;
+      },
+    },
   });
 
   const startupJobRecon = await trackProcessor.reconcileInterruptedJobsOnStartup();
@@ -354,7 +396,7 @@ async function bootstrap(): Promise<void> {
   const separationWorker = new Worker(
     'yimsta-separation',
     async (job) => {
-      await processSeparationWorkerJob({
+      return processSeparationWorkerJob({
         job: {
           id: job.id,
           name: job.name,
@@ -395,6 +437,8 @@ async function bootstrap(): Promise<void> {
     await downloadWorker.close();
     await separationWorker.close();
     await scanWorker.close();
+    await separationQueueEvents.close();
+    await separationQueue.close();
     await downloadQueue.close();
     await redis.quit();
     await dbHandle.close();
