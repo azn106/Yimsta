@@ -138,6 +138,65 @@ describe('RM3 download admission and room-aware scheduling', () => {
     });
   });
 
+  it('applies active-job, track and rate limits to a guest controller without sharing them with other controllers', async () => {
+    const store = new InMemoryYimstaStore();
+    const repo = new InMemoryPipelineRepository(store);
+    const service = serviceFor(repo);
+
+    for (let i = 0; i < 3; i++) {
+      await service.createDownloadJob({
+        userId: null,
+        admissionKey: 'guest:room-a:controller-1',
+        defaultLibraryId: 1,
+        request: { tracks: tracks(1, 'room-a') },
+      });
+    }
+
+    await expect(service.createDownloadJob({
+      userId: null,
+      admissionKey: 'guest:room-a:controller-1',
+      defaultLibraryId: 1,
+      request: { tracks: tracks(1, 'room-a') },
+    })).rejects.toMatchObject({ code: 'DOWNLOAD_ACTIVE_JOB_LIMIT' });
+
+    await expect(service.createDownloadJob({
+      userId: null,
+      admissionKey: 'guest:room-a:controller-2',
+      defaultLibraryId: 1,
+      request: { tracks: tracks(1, 'room-a') },
+    })).resolves.toMatchObject({ job: { userId: null } });
+  });
+
+  it('serializes concurrent guest-controller admissions across repository instances', async () => {
+    const store = new InMemoryYimstaStore();
+    const first = serviceFor(new InMemoryPipelineRepository(store), {
+      ...DEFAULT_DOWNLOAD_ADMISSION_LIMITS,
+      maxActiveJobsPerUser: 10,
+      maxActiveTracksPerUser: 25,
+    });
+    const second = serviceFor(new InMemoryPipelineRepository(store), {
+      ...DEFAULT_DOWNLOAD_ADMISSION_LIMITS,
+      maxActiveJobsPerUser: 10,
+      maxActiveTracksPerUser: 25,
+    });
+
+    const submit = (service: PipelineService) => service.createDownloadJob({
+      userId: null,
+      admissionKey: 'guest:room-b:controller-9',
+      defaultLibraryId: 1,
+      request: { tracks: tracks(15, 'room-b') },
+    });
+    const results = await Promise.allSettled([submit(first), submit(second)]);
+
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    const rejected = results.find((result) => result.status === 'rejected');
+    expect(rejected?.status).toBe('rejected');
+    if (rejected?.status === 'rejected') {
+      expect(rejected.reason).toBeInstanceOf(DownloadAdmissionLimitError);
+      expect(rejected.reason.code).toBe('DOWNLOAD_ACTIVE_TRACK_LIMIT');
+    }
+  });
+
   it('round-robins queued tracks across five rooms instead of draining one room batch first', async () => {
     const store = new InMemoryYimstaStore();
     const repo = new InMemoryPipelineRepository(store);
