@@ -1074,6 +1074,31 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         ),
       ).rejects.toMatchObject({ code: '23505', constraint: 'lyric_assets_one_active_variant_uidx' });
 
+      // A revision number is unique within a song/format/language, even when inactive.
+      await expect(
+        scoped.query(
+          `INSERT INTO lyric_assets (song_id, format, language, file_path, revision, is_active)
+           VALUES ($1, 'lrc', 'en', '/library/Artist/Song.en.v1-duplicate.lrc', 1, FALSE)`,
+          [songId],
+        ),
+      ).rejects.toMatchObject({ code: '23505', constraint: 'lyric_assets_song_format_language_revision_uidx' });
+
+      await expect(
+        scoped.query(
+          `INSERT INTO lyric_assets (song_id, format, language, file_path)
+           VALUES ($1, 'ass', 'en', '/library/Artist/Song.ass')`,
+          [songId],
+        ),
+      ).rejects.toMatchObject({ code: '23514', constraint: 'lyric_assets_format_check' });
+
+      await expect(
+        scoped.query(
+          `INSERT INTO lyric_assets (song_id, format, language, file_path)
+           VALUES ($1, 'txt', '  ', '/library/Artist/Song.txt')`,
+          [songId],
+        ),
+      ).rejects.toMatchObject({ code: '23514', constraint: 'lyric_assets_language_nonempty_check' });
+
       // Legacy row must be preserved and backfilled with session_id from queue_items
       const jobsAfterUpgrade = await scoped.query<{
         id: string;
