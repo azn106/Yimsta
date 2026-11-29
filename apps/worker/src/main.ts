@@ -66,10 +66,11 @@ export async function processSeparationWorkerJob(params: {
   const replacementJobId =
     typeof data.replacementJobId === 'string' && data.replacementJobId ? data.replacementJobId : null;
 
-  const checkCancelled = async (): Promise<boolean> => {
-    if (params.signal?.aborted) return true;
-    if (!params.pipelineRepo) return false;
-    if (trackJobId && typeof params.pipelineRepo.findDownloadTrackJob === 'function') {
+  type ParentJobState = 'active' | 'cancelled' | 'superseded';
+  const getParentJobState = async (): Promise<ParentJobState> => {
+    if (params.signal?.aborted) return 'cancelled';
+    if (!params.pipelineRepo) return 'active';
+    if (trackJobId) {
       const found = await params.pipelineRepo.findDownloadTrackJob(trackJobId);
       if (
         !found ||
@@ -78,16 +79,22 @@ export async function processSeparationWorkerJob(params: {
         found.job.status === 'cancelled' ||
         found.job.status === 'cancelling'
       ) {
-        return true;
+        return 'cancelled';
+      }
+      // A child separation must not outlive a failed, completed or otherwise
+      // superseded parent attempt (for example after startup reconciliation).
+      if (found.track.status !== 'processing' || found.job.status !== 'processing') {
+        return 'superseded';
       }
     }
     if (replacementJobId) {
       const rep = await params.pipelineRepo.findReplacementJob(replacementJobId);
       if (!rep || rep.status === 'cancelled' || rep.status === 'cancelling') {
-        return true;
+        return 'cancelled';
       }
+      if (rep.status !== 'separating') return 'superseded';
     }
-    return false;
+    return 'active';
   };
 
   const finalizeCancelledInRepo = async () => {
@@ -119,8 +126,9 @@ export async function processSeparationWorkerJob(params: {
     throw new Error('Separation queue job is missing inputPath or outputInstrumentalPath');
   }
 
-  if (await checkCancelled()) {
-    await finalizeCancelledInRepo();
+  const initialParentState = await getParentJobState();
+  if (initialParentState !== 'active') {
+    if (initialParentState === 'cancelled') await finalizeCancelledInRepo();
     return null;
   }
 
@@ -141,9 +149,9 @@ export async function processSeparationWorkerJob(params: {
 
   const watchTimer = params.pipelineRepo
     ? setInterval(() => {
-        void checkCancelled()
-          .then((cancelled) => {
-            if (cancelled) abortController.abort();
+        void getParentJobState()
+          .then((state) => {
+            if (state !== 'active') abortController.abort();
           })
           .catch(() => {});
       }, params.pollIntervalMs ?? 500)
@@ -151,8 +159,9 @@ export async function processSeparationWorkerJob(params: {
 
   try {
     const engineHealth = await params.audioEngine.health();
-    if (abortController.signal.aborted || (await checkCancelled())) {
-      await finalizeCancelledInRepo();
+    const parentStateAfterHealth = await getParentJobState();
+    if (abortController.signal.aborted || parentStateAfterHealth !== 'active') {
+      if (parentStateAfterHealth === 'cancelled') await finalizeCancelledInRepo();
       return null;
     }
     if (!engineHealth.ok || !engineHealth.cudaAvailable) {
@@ -184,8 +193,10 @@ export async function processSeparationWorkerJob(params: {
     );
 
     if (sep.cancelled || sep.code === 'OPERATION_CANCELLED' || abortController.signal.aborted) {
-      await finalizeCancelledInRepo();
-      return null;
+      const parentStateAfterSeparation = await getParentJobState();
+      if (parentStateAfterSeparation === 'cancelled') await finalizeCancelledInRepo();
+      if (parentStateAfterSeparation !== 'active') return null;
+      throw new Error('Audio Engine cancelled separation while the parent job remains active');
     }
 
     if (!sep.ok || !sep.instrumental_mp3_path) {
@@ -197,10 +208,12 @@ export async function processSeparationWorkerJob(params: {
     if (err instanceof CancellationNotConfirmedError) {
       throw err;
     }
-    if (abortController.signal.aborted || (await checkCancelled().catch(() => false))) {
+    const parentStateAfterError = await getParentJobState().catch(() => 'active' as const);
+    if (parentStateAfterError === 'cancelled') {
       await finalizeCancelledInRepo();
       return null;
     }
+    if (parentStateAfterError === 'superseded') return null;
     throw err;
   } finally {
     if (watchTimer) clearInterval(watchTimer);
