@@ -31,6 +31,36 @@ function createFakePool(applied = new Map<string, string>()) {
   return { pool: pool as unknown as Pool, client, statements, applied };
 }
 
+describe('lyrics asset schema', () => {
+  it('models language-aware lyric formats, revisions, and one active asset per variant', () => {
+    const cfg = getTableConfig(schema.lyricAssets);
+    expect(cfg.name).toBe('lyric_assets');
+    expect(cfg.columns.map((column) => column.name)).toEqual([
+      'id',
+      'song_id',
+      'format',
+      'language',
+      'file_path',
+      'source',
+      'source_url',
+      'checksum',
+      'revision',
+      'is_active',
+      'created_at',
+      'updated_at',
+    ]);
+    expect(cfg.indexes.map((entry) => entry.config.name)).toContain(
+      'lyric_assets_song_format_language_revision_uidx',
+    );
+    expect(cfg.indexes.map((entry) => entry.config.name)).toContain(
+      'lyric_assets_one_active_variant_uidx',
+    );
+    expect(cfg.foreignKeys.some((entry) => entry.reference().columns[0]?.name === 'song_id')).toBe(
+      true,
+    );
+  });
+});
+
 describe('runMigrations', () => {
   afterEach(() => vi.restoreAllMocks());
 
