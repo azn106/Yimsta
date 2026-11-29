@@ -363,7 +363,10 @@ export const downloadJobAdmissions = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     admittedAt: timestamp('admitted_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index('download_job_admissions_user_time_idx').on(table.userId, table.admittedAt)],
+  (table) => [
+    index('download_job_admissions_user_time_idx').on(table.userId, table.admittedAt),
+    index('download_job_admissions_expiry_idx').on(table.admittedAt),
+  ],
 );
 
 export const queueItems = pgTable(
