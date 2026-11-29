@@ -32,6 +32,7 @@ import type { CatalogRepositoryPort } from './catalog-service.js';
 import {
   ActiveReplacementConflictError,
   DownloadAdmissionLimitError,
+  PipelineValidationError,
   DEFAULT_DOWNLOAD_ADMISSION_LIMITS,
   ACTIVE_REPLACEMENT_STATUSES,
   DEFAULT_RUNTIME_PIPELINE_SETTINGS,
@@ -1303,6 +1304,13 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
     admissionLimits?: import('./pipeline-service.js').DownloadAdmissionLimits;
   }): Promise<void> {
     const limits = params.admissionLimits ?? DEFAULT_DOWNLOAD_ADMISSION_LIMITS;
+    if (params.tracks.length > limits.maxTracksPerJob) {
+      throw new PipelineValidationError(
+        400,
+        'DOWNLOAD_TRACK_LIMIT_EXCEEDED',
+        `A download request may contain at most ${limits.maxTracksPerJob} tracks`,
+      );
+    }
     const persist = async () => this.store.withTransaction(async () => {
       if (params.job.userId !== null) {
         const userId = params.job.userId;
