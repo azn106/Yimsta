@@ -933,7 +933,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
     });
   });
 
-  it('upgrades a database with original 0000-0005 applied via runMigrations(), skips 0005 without checksum error, reconciles legacy rows, and enforces 0006-0011 idempotently', async () => {
+  it('upgrades a database with original 0000-0005 applied via runMigrations(), skips 0005 without checksum error, reconciles legacy rows, and enforces 0006-0012 idempotently', async () => {
     await withIsolatedSchema(async (scoped) => {
       await scoped.query(`
         CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -968,6 +968,11 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       }
 
       const { userId, libraryId, songId } = await seedMinimalCatalog(scoped, 'upgrade-0006');
+      await scoped.query(
+        `INSERT INTO lyrics (song_id, lrc_path, elrc_path, source)
+         VALUES ($1, '/library/Artist/Song.lrc', '/library/Artist/Song.elrc.lrc', 'lrclib')`,
+        [songId],
+      );
       await seedRoomSession(scoped, userId, 'room-up6', 'UP66');
 
       const qiRes = await scoped.query<{ id: number }>(
@@ -1007,11 +1012,67 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         '0009_download_admission_limits.sql',
         '0010_guest_controller_download_admission.sql',
         '0011_music_catalog_foundation.sql',
+        '0012_lyrics_asset_history.sql',
       ]);
       const checksumByVersion = new Map(appliedRows.rows.map((r) => [r.version, r.checksum]));
       for (const file of priorFiles) {
         expect(checksumByVersion.get(file)).toBe(recordedChecksums.get(file));
       }
+
+      const migratedLyrics = await scoped.query<{
+        format: string;
+        language: string;
+        file_path: string;
+        source: string | null;
+        revision: number;
+        is_active: boolean;
+      }>(
+        `SELECT format, language, file_path, source, revision, is_active
+           FROM lyric_assets WHERE song_id = $1 ORDER BY format`,
+        [songId],
+      );
+      expect(migratedLyrics.rows).toEqual([
+        {
+          format: 'elrc',
+          language: 'und',
+          file_path: '/library/Artist/Song.elrc.lrc',
+          source: 'lrclib',
+          revision: 1,
+          is_active: true,
+        },
+        {
+          format: 'lrc',
+          language: 'und',
+          file_path: '/library/Artist/Song.lrc',
+          source: 'lrclib',
+          revision: 1,
+          is_active: true,
+        },
+      ]);
+
+      // A historical revision remains available while a single newer revision is active.
+      await scoped.query(
+        `UPDATE lyric_assets SET is_active = FALSE
+          WHERE song_id = $1 AND format = 'lrc' AND language = 'und' AND revision = 1`,
+        [songId],
+      );
+      await scoped.query(
+        `INSERT INTO lyric_assets (song_id, format, language, file_path, source, revision, is_active)
+         VALUES ($1, 'lrc', 'und', '/library/Artist/Song.v2.lrc', 'manual', 2, TRUE)`,
+        [songId],
+      );
+      await scoped.query(
+        `INSERT INTO lyric_assets (song_id, format, language, file_path, source, revision, is_active)
+         VALUES ($1, 'lrc', 'en', '/library/Artist/Song.en.lrc', 'manual', 1, TRUE)`,
+        [songId],
+      );
+      await expect(
+        scoped.query(
+          `INSERT INTO lyric_assets (song_id, format, language, file_path, revision, is_active)
+           VALUES ($1, 'lrc', 'und', '/library/Artist/Song.duplicate.lrc', 3, TRUE)`,
+          [songId],
+        ),
+      ).rejects.toMatchObject({ code: '23505', constraint: 'lyric_assets_one_active_variant_uidx' });
 
       // Legacy row must be preserved and backfilled with session_id from queue_items
       const jobsAfterUpgrade = await scoped.query<{
