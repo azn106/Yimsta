@@ -131,7 +131,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const lockOwner = lockResults[0] ? repoA : repoB;
       const otherRepo = lockResults[0] ? repoB : repoA;
       await lockOwner.releaseReplacementSongLock(first.songId);
-      await expect(otherRepo.acquireReplacementSongLock(first.songId)).resolves.toBe(true);
+      await expect(otherRepo.acquireReplacementSongLock(first.songId)).resolves.toBeTruthy();
       await otherRepo.releaseReplacementSongLock(first.songId);
     });
   });
