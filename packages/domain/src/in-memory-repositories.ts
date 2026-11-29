@@ -11,6 +11,7 @@ import type {
   DownloadTrackJobRecord,
   InMemoryYimstaStore,
   LibraryRecord,
+  LyricAssetRecord,
   LyricRecord,
   MediaActivationJournalRecord,
   MediaAssetRecord,
@@ -1177,6 +1178,58 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
     if (params.source !== undefined) existing.source = params.source;
     existing.updatedAt = new Date();
     return existing;
+  }
+
+  async listLyricAssets(songId: number): Promise<LyricAssetRecord[]> {
+    return this.store.data.lyricAssets
+      .filter((asset) => asset.songId === songId)
+      .sort((a, b) => a.format.localeCompare(b.format) || a.language.localeCompare(b.language) || a.revision - b.revision);
+  }
+
+  async reconcileLocalLyricAsset(params: {
+    songId: number; format: 'lrc' | 'elrc' | 'txt'; language?: string;
+    filePath: string; checksum: string; source?: string | null;
+  }): Promise<LyricAssetRecord> {
+    const language = params.language?.trim() || 'und';
+    const active = this.store.data.lyricAssets.find((asset) =>
+      asset.songId === params.songId && asset.format === params.format &&
+      asset.language === language && asset.isActive);
+    const source = params.source ?? 'local';
+    if (active && active.checksum === params.checksum) {
+      active.filePath = params.filePath;
+      active.source = source;
+      active.updatedAt = new Date();
+      return active;
+    }
+    if (active) {
+      active.isActive = false;
+      active.updatedAt = new Date();
+    }
+    const revision = this.store.data.lyricAssets
+      .filter((asset) => asset.songId === params.songId && asset.format === params.format && asset.language === language)
+      .reduce((max, asset) => Math.max(max, asset.revision), 0) + 1;
+    const now = new Date();
+    const created: LyricAssetRecord = {
+      id: this.store.data.counters.lyricAsset++, songId: params.songId,
+      format: params.format, language, filePath: params.filePath,
+      source, sourceUrl: null, checksum: params.checksum, revision,
+      isActive: true, createdAt: now, updatedAt: now,
+    };
+    this.store.data.lyricAssets.push(created);
+    return created;
+  }
+
+  async deactivateMissingLocalLyricAssets(songId: number, presentPaths: string[]): Promise<number> {
+    const present = new Set(presentPaths);
+    let changed = 0;
+    for (const asset of this.store.data.lyricAssets) {
+      if (asset.songId === songId && asset.source === 'local' && asset.isActive && !present.has(asset.filePath)) {
+        asset.isActive = false;
+        asset.updatedAt = new Date();
+        changed++;
+      }
+    }
+    return changed;
   }
 
   async listPlaylistsForUser(userId: number): Promise<Array<PlaylistRecord & { songCount: number; shared: boolean }>> {
