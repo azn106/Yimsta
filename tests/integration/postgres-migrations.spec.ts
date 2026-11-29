@@ -409,7 +409,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const repeatedCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(repeatedCount.rows[0]?.count).toBe('8');
+      expect(repeatedCount.rows[0]?.count).toBe('9');
     });
   });
 
@@ -437,7 +437,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const migrationCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(migrationCount.rows[0]?.count).toBe('8');
+      expect(migrationCount.rows[0]?.count).toBe('9');
     });
   });
 
@@ -806,7 +806,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
     });
   });
 
-  it('upgrades a database with original 0000-0005 applied via runMigrations(), skips 0005 without checksum error, reconciles legacy rows, and enforces 0006 idempotently', async () => {
+  it('upgrades a database with original 0000-0005 applied via runMigrations(), skips 0005 without checksum error, reconciles legacy rows, and enforces 0006-0008 idempotently', async () => {
     await withIsolatedSchema(async (scoped) => {
       await scoped.query(`
         CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -876,6 +876,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         ...priorFiles,
         '0006_download_track_jobs_session_integrity.sql',
         '0007_job_cancellation_lifecycle.sql',
+        '0008_replacement_job_concurrency.sql',
       ]);
       const checksumByVersion = new Map(appliedRows.rows.map((r) => [r.version, r.checksum]));
       for (const file of priorFiles) {
