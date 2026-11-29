@@ -1156,7 +1156,7 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
 
   async upsertLyricsPaths(params: {
     songId: number;
-    lrcPath?: string;
+    lrcPath?: string | null;
     elrcPath?: string | null;
     source?: string | null;
   }): Promise<LyricRecord> {
@@ -1173,7 +1173,7 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
       this.store.data.lyrics.push(created);
       return created;
     }
-    if (params.lrcPath !== undefined) existing.lrcPath = params.lrcPath;
+    if (params.lrcPath !== undefined) existing.lrcPath = params.lrcPath ?? '';
     if (params.elrcPath !== undefined) existing.elrcPath = params.elrcPath;
     if (params.source !== undefined) existing.source = params.source;
     existing.updatedAt = new Date();
