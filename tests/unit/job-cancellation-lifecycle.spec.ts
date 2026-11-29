@@ -821,7 +821,7 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
     })).rejects.toThrow(/parent download or replacement job id/);
   });
 
-  it('11) YtDlpTrackExecutor terminates spawned child and descendant process group on abort', async () => {
+  it('13) YtDlpTrackExecutor terminates spawned child and descendant process group on abort', async () => {
     if (process.platform === 'win32') return;
 
     const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'yimsta-ytdlp-pg-'));
