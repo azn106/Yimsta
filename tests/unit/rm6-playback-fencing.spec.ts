@@ -68,7 +68,9 @@ describe('RM6 exact playback fencing and synchronisation authority', () => {
       }),
     ).rejects.toMatchObject({ statusCode: 409, code: 'FUTURE_FENCE_TOKEN' });
 
-    const { playbackEpoch: _playbackEpoch, seekEpoch: _seekEpoch, ...epochlessPulse } = basePulse;
+    const epochlessPulse = { ...basePulse };
+    delete epochlessPulse.playbackEpoch;
+    delete epochlessPulse.seekEpoch;
     await expect(
       f.service.recordPlaybackSyncPulse(epochlessPulse),
     ).rejects.toMatchObject({ statusCode: 409, code: 'STALE_PLAYBACK_EPOCH' });
