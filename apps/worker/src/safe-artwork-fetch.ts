@@ -32,8 +32,10 @@ export function isPublicArtworkAddress(address: string): boolean {
   // Only globally routable unicast IPv6 (2000::/3) is accepted. This
   // deliberately rejects mapped, transition, local, multicast and reserved ranges.
   if (!/^[23][0-9a-f]{3}:/.test(normalized)) return false;
-  if (normalized.startsWith('2001:db8:') || normalized.startsWith('2001:10:') ||
-      normalized.startsWith('2002:') || normalized.startsWith('3fff:')) return false;
+  const secondHextet = normalized.split(':')[1] || '0';
+  if ((normalized.startsWith('2001:') && Number.parseInt(secondHextet, 16) <= 0x01ff) ||
+      normalized.startsWith('2001:db8:') || normalized.startsWith('2002:') ||
+      normalized.startsWith('3fff:')) return false;
   return true;
 }
 
@@ -75,6 +77,11 @@ function requestOnce(url: URL, signal: AbortSignal): Promise<{
       lookup: pinnedLookup,
       servername: hostname,
     }, (res) => {
+      const declaredLength = Number(res.headers['content-length']);
+      if (Number.isFinite(declaredLength) && declaredLength > MAX_ARTWORK_BYTES) {
+        req.destroy(new Error('Artwork response exceeds 10 MB'));
+        return;
+      }
       const chunks: Buffer[] = [];
       let total = 0;
       res.on('data', (chunk: Buffer | string) => {
