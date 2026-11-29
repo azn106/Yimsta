@@ -849,7 +849,7 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
         },
       },
       audioEngine: engine,
-      withGpuLock,
+      withGpuLock: withGpuLock as any,
       pipelineRepo: pipelineRepo as any,
     })).resolves.toBeNull();
 
