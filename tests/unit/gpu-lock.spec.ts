@@ -55,8 +55,9 @@ describe('withGlobalGpuLock', () => {
       signal.addEventListener('abort', () => reject(new Error('operation aborted')), { once: true });
     }));
 
+    const rejected = expect(running).rejects.toThrow('Global GPU separation lock lease was lost');
     await vi.advanceTimersByTimeAsync(1000);
-    await expect(running).rejects.toThrow('Global GPU separation lock lease was lost');
+    await rejected;
     expect(redis.eval).toHaveBeenCalledWith(
       expect.stringContaining('del'),
       1,
