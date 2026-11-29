@@ -1780,13 +1780,16 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
   }
 
   async deactivateMissingLocalLyricAssets(songId: number, presentPaths: string[]): Promise<number> {
-    const res = await this.db.query(
-      `UPDATE lyric_assets SET is_active = FALSE, updated_at = NOW()
-       WHERE song_id = $1 AND source = 'local' AND is_active = TRUE
-         AND NOT (file_path = ANY($2::text[]))`,
-      [songId, presentPaths],
-    );
-    return res.rowCount ?? 0;
+    return this.db.withTransaction(async (_tx, client) => {
+      await client.query('SELECT id FROM songs WHERE id = $1 FOR UPDATE', [songId]);
+      const res = await client.query(
+        `UPDATE lyric_assets SET is_active = FALSE, updated_at = NOW()
+         WHERE song_id = $1 AND source = 'local' AND is_active = TRUE
+           AND NOT (file_path = ANY($2::text[]))`,
+        [songId, presentPaths],
+      );
+      return res.rowCount ?? 0;
+    });
   }
 
   async listPlaylistsForUser(
