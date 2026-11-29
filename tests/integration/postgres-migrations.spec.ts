@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPgDbHandle, runMigrations } from '../../packages/db/src/pg-client.js';
 import { ActiveReplacementConflictError } from '../../packages/domain/src/pipeline-service.js';
@@ -83,7 +84,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
 
   it('backfills legacy album artists and song/album genres without changing media paths', async () => {
     await withIsolatedSchema(async (scoped) => {
-      const migrationsDir = path.resolve(import.meta.dirname, '../../packages/db/migrations');
+      const migrationsDir = resolve(import.meta.dirname, '../../packages/db/migrations');
       await scoped.query(`
         CREATE TABLE IF NOT EXISTS schema_migrations (
           version TEXT PRIMARY KEY,
@@ -95,7 +96,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         .filter((entry) => /^\d{4}_.+\.sql$/.test(entry) && entry < '0011_music_catalog_foundation.sql')
         .sort();
       for (const version of migrationFiles) {
-        const sqlText = await readFile(path.join(migrationsDir, version), 'utf8');
+        const sqlText = await readFile(join(migrationsDir, version), 'utf8');
         await scoped.query(sqlText);
         await scoped.query(
           'INSERT INTO schema_migrations (version, checksum) VALUES ($1, $2)',
@@ -535,7 +536,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const repeatedCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(repeatedCount.rows[0]?.count).toBe('11');
+      expect(repeatedCount.rows[0]?.count).toBe('12');
     });
   });
 
@@ -563,7 +564,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const migrationCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(migrationCount.rows[0]?.count).toBe('11');
+      expect(migrationCount.rows[0]?.count).toBe('12');
     });
   });
 
@@ -932,7 +933,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
     });
   });
 
-  it('upgrades a database with original 0000-0005 applied via runMigrations(), skips 0005 without checksum error, reconciles legacy rows, and enforces 0006-0010 idempotently', async () => {
+  it('upgrades a database with original 0000-0005 applied via runMigrations(), skips 0005 without checksum error, reconciles legacy rows, and enforces 0006-0011 idempotently', async () => {
     await withIsolatedSchema(async (scoped) => {
       await scoped.query(`
         CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -1005,6 +1006,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         '0008_replacement_job_concurrency.sql',
         '0009_download_admission_limits.sql',
         '0010_guest_controller_download_admission.sql',
+        '0011_music_catalog_foundation.sql',
       ]);
       const checksumByVersion = new Map(appliedRows.rows.map((r) => [r.version, r.checksum]));
       for (const file of priorFiles) {
