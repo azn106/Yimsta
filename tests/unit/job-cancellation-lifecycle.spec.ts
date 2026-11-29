@@ -858,6 +858,36 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
     expect(finalizeCancelledDownloadTrack).not.toHaveBeenCalled();
   });
 
+  it('14) stale replacement separation stops after its parent leaves separating state', async () => {
+    const findReplacementJob = vi.fn(async () => ({ status: 'completed' }));
+    const updateReplacementJob = vi.fn(async () => null);
+    const pipelineRepo = { findReplacementJob, updateReplacementJob };
+    const engineFetch = vi.fn(async () => new Response('{}', { status: 404 }));
+    const engine = new AudioEngineClient('http://audio.local:8000', 5000, engineFetch as typeof fetch);
+    const withGpuLock = vi.fn(async (fn: (signal: AbortSignal) => Promise<unknown>) =>
+      fn(new AbortController().signal),
+    );
+
+    await expect(processSeparationWorkerJob({
+      job: {
+        id: 'sep-stale-replacement',
+        name: 'separate-instrumental',
+        data: {
+          replacementJobId: 'replacement-already-completed',
+          inputPath: '/tmp/input.mp3',
+          outputInstrumentalPath: '/tmp/output.mp3',
+        },
+      },
+      audioEngine: engine,
+      withGpuLock: withGpuLock as any,
+      pipelineRepo: pipelineRepo as any,
+    })).resolves.toBeNull();
+
+    expect(engineFetch).not.toHaveBeenCalled();
+    expect(withGpuLock).not.toHaveBeenCalled();
+    expect(updateReplacementJob).not.toHaveBeenCalled();
+  });
+
   it('13) YtDlpTrackExecutor terminates spawned child and descendant process group on abort', async () => {
     if (process.platform === 'win32') return;
 
