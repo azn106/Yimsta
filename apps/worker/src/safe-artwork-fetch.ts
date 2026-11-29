@@ -75,7 +75,7 @@ function requestOnce(url: URL, signal: AbortSignal): Promise<{
       method: 'GET',
       headers: { accept: 'image/*' },
       lookup: pinnedLookup,
-      servername: hostname,
+      servername: net.isIP(hostname) ? undefined : hostname,
     }, (res) => {
       const declaredLength = Number(res.headers['content-length']);
       if (Number.isFinite(declaredLength) && declaredLength > MAX_ARTWORK_BYTES) {
