@@ -263,10 +263,16 @@ describeLiveStack('Live PostgreSQL + Redis API and Socket.IO end-to-end verifica
     expect(pulse.positionSeconds).toBeCloseTo(23.75, 1);
     expect(pulse.queueItemId).toBe(queueItemId);
 
-    const persistedControllerCount = await scopedDbHandle!.query<{ count: number }>(
-      'SELECT COUNT(*)::int AS count FROM room_controllers WHERE session_id = $1',
+    const persistedPlayback = await scopedDbHandle!.query<{
+      playing: boolean;
+      position_ms: number;
+      duration_seconds: number;
+    }>(
+      'SELECT playing, position_ms, duration_seconds FROM room_states WHERE session_id = $1',
       [sessionId],
     );
-    expect(persistedControllerCount.rows[0]?.count).toBeGreaterThanOrEqual(2);
+    expect(persistedPlayback.rows).toMatchObject([
+      { playing: true, position_ms: 23_750, duration_seconds: 180 },
+    ]);
   }, 30_000);
 });
