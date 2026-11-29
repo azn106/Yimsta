@@ -1286,7 +1286,7 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
 }
 
 export class InMemoryPipelineRepository implements PipelineRepositoryPort {
-  private readonly replacementSongLocks = new Set<number>();
+  private readonly replacementSongLocks = new Map<number, AbortController>();
 
   constructor(private readonly store: InMemoryYimstaStore) {}
 
@@ -1566,10 +1566,11 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
     return structuredClone(normalized);
   }
 
-  async acquireReplacementSongLock(songId: number): Promise<boolean> {
-    if (this.replacementSongLocks.has(songId)) return false;
-    this.replacementSongLocks.add(songId);
-    return true;
+  async acquireReplacementSongLock(songId: number): Promise<AbortSignal | null> {
+    if (this.replacementSongLocks.has(songId)) return null;
+    const controller = new AbortController();
+    this.replacementSongLocks.set(songId, controller);
+    return controller.signal;
   }
 
   async releaseReplacementSongLock(songId: number): Promise<void> {
