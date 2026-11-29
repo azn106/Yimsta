@@ -1625,13 +1625,16 @@ export class TrackPipelineProcessor {
       return;
     }
     if (latestJob.status === 'cancelling') {
-      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
-        status: 'cancelled',
-        progress: 0,
-        message: 'Replacement cancelled',
-        error: null,
-      });
-      await this.deps.pipelineRepo.releaseReplacementSongLock(song.id);
+      try {
+        await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+          status: 'cancelled',
+          progress: 0,
+          message: 'Replacement cancelled',
+          error: null,
+        });
+      } finally {
+        await this.deps.pipelineRepo.releaseReplacementSongLock(song.id);
+      }
       return;
     }
 
@@ -2184,13 +2187,16 @@ export class TrackPipelineProcessor {
       return;
     }
     if (latestJob.status === 'cancelling') {
-      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
-        status: 'cancelled',
-        progress: 0,
-        message: 'Instrumental regeneration cancelled',
-        error: null,
-      });
-      await this.deps.pipelineRepo.releaseReplacementSongLock(song.id);
+      try {
+        await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+          status: 'cancelled',
+          progress: 0,
+          message: 'Instrumental regeneration cancelled',
+          error: null,
+        });
+      } finally {
+        await this.deps.pipelineRepo.releaseReplacementSongLock(song.id);
+      }
       return;
     }
 
