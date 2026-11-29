@@ -42,6 +42,7 @@ import {
   isValidArtworkUrl,
   validateAndCanonicalizeYouTubeUrl,
 } from '@yimsta/shared';
+import { fetchArtworkSafely } from './safe-artwork-fetch.js';
 import { AudioEngineClient, CancellationNotConfirmedError } from './audio-engine-client.js';
 
 function terminateSpawnedProcessGroup(pid: number | undefined): void {
@@ -670,30 +671,8 @@ export class TrackPipelineProcessor {
   private async fetchValidArtworkBuffer(
     artworkUrl?: string | null,
   ): Promise<{ buffer: Buffer; mime?: string } | null> {
-    if (!artworkUrl || !isValidArtworkUrl(artworkUrl)) {
-      return null;
-    }
-    const fetchImpl = this.deps.fetchFn ?? fetch;
-    try {
-      const res = await fetchImpl(artworkUrl, {
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (!res.ok) return null;
-      const contentType = res.headers.get('content-type') || '';
-      const arrBuf = await res.arrayBuffer();
-      if (arrBuf.byteLength === 0 || arrBuf.byteLength > 10 * 1024 * 1024) return null;
-      const buf = Buffer.from(arrBuf);
-      const isImageMagic =
-        (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) ||
-        (buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) ||
-        (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP');
-      if (!contentType.startsWith('image/') && !isImageMagic) {
-        return null;
-      }
-      return { buffer: buf, mime: contentType || undefined };
-    } catch {
-      return null;
-    }
+    if (!artworkUrl || !isValidArtworkUrl(artworkUrl)) return null;
+    return fetchArtworkSafely(artworkUrl);
   }
 
   private async runInstrumentalSeparation(params: {
