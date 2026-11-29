@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPgDbHandle, runMigrations } from '../../packages/db/src/pg-client.js';
+import { ActiveReplacementConflictError } from '../../packages/domain/src/pipeline-service.js';
+import { PgPipelineRepository } from '../../packages/domain/src/pg-repositories.js';
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 
@@ -78,6 +80,61 @@ async function seedRoomSession(
 
 describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it('serializes same-song replacement admission and worker execution across repository instances', async () => {
+    await withIsolatedSchema(async (scoped) => {
+      await runMigrations(scoped.pool);
+      const first = await seedMinimalCatalog(scoped, 'replacement-lock-a');
+      const second = await seedMinimalCatalog(scoped, 'replacement-lock-b');
+      const repoA = new PgPipelineRepository(scoped);
+      const repoB = new PgPipelineRepository(scoped);
+      const now = new Date();
+      const makeJob = (id: string, songId: number) => ({
+        id,
+        songId,
+        type: 'replace_instrumental' as const,
+        youtubeUrl: null,
+        reSeparateInstrumental: true,
+        refetchLyrics: false,
+        status: 'queued' as const,
+        progress: 0,
+        message: 'queued',
+        error: null,
+        rollbackError: null,
+        postCommitError: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const admission = await Promise.allSettled([
+        repoA.createReplacementJob(makeJob('rep-concurrent-a', first.songId)),
+        repoB.createReplacementJob(makeJob('rep-concurrent-b', first.songId)),
+      ]);
+      expect(admission.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+      const rejected = admission.find((result) => result.status === 'rejected');
+      expect(rejected?.status).toBe('rejected');
+      if (rejected?.status === 'rejected') {
+        expect(rejected.reason).toBeInstanceOf(ActiveReplacementConflictError);
+      }
+
+      // A different song is independent and can be admitted concurrently.
+      await expect(
+        repoB.createReplacementJob(makeJob('rep-independent-song', second.songId)),
+      ).resolves.toMatchObject({ songId: second.songId, status: 'queued' });
+
+      // PostgreSQL session advisory locks fence separate repository/worker instances.
+      const lockResults = await Promise.all([
+        repoA.acquireReplacementSongLock(first.songId),
+        repoB.acquireReplacementSongLock(first.songId),
+      ]);
+      expect(lockResults.filter(Boolean)).toHaveLength(1);
+      const lockOwner = lockResults[0] ? repoA : repoB;
+      const otherRepo = lockResults[0] ? repoB : repoA;
+      await lockOwner.releaseReplacementSongLock(first.songId);
+      await expect(otherRepo.acquireReplacementSongLock(first.songId)).resolves.toBe(true);
+      await otherRepo.releaseReplacementSongLock(first.songId);
+    });
+  });
 
   it('applies the complete schema (0000-0008) to an empty isolated schema and is safely repeatable', async () => {
     await withIsolatedSchema(async (scoped) => {
