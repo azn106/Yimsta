@@ -1952,13 +1952,14 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
       );
     }
     await this.db.withTransaction(async (_tx, client) => {
-      if (params.job.userId !== null) {
+      if (params.job.admissionKey) {
+        const admissionKey = params.job.admissionKey;
         const userId = params.job.userId;
-        await acquirePgAdvisoryXactLock(client, `yimsta:download-admission:${userId}`);
+        await acquirePgAdvisoryXactLock(client, `yimsta:download-admission:${admissionKey}`);
         const activeJobs = await client.query<{ count: number }>(
           `SELECT COUNT(*)::int AS count FROM download_jobs
-           WHERE user_id = $1 AND status IN ('queued', 'downloading', 'processing', 'cancelling')`,
-          [userId],
+           WHERE admission_key = $1 AND status IN ('queued', 'downloading', 'processing', 'cancelling')`,
+          [admissionKey],
         );
         if (Number(activeJobs.rows[0]?.count ?? 0) >= limits.maxActiveJobsPerUser) {
           throw new DownloadAdmissionLimitError(
@@ -1971,7 +1972,7 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
           `SELECT COUNT(*)::int AS count
            FROM download_track_jobs t
            INNER JOIN download_jobs j ON j.id = t.download_job_id
-           WHERE j.user_id = $1
+           WHERE j.admission_key = $1
              AND j.status IN ('queued', 'downloading', 'processing', 'cancelling')
              AND t.status IN ('queued', 'downloading', 'processing', 'cancelling')`,
           [userId],
@@ -1986,14 +1987,14 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
 
         await client.query(
           `DELETE FROM download_job_admissions
-           WHERE user_id = $1 AND admitted_at < clock_timestamp() - INTERVAL '1 minute'`,
-          [userId],
+           WHERE admission_key = $1 AND admitted_at < clock_timestamp() - INTERVAL '1 minute'`,
+          [admissionKey],
         );
         const recentAdmissions = await client.query<{ count: number }>(
           `SELECT COUNT(*)::int AS count
            FROM download_job_admissions
-           WHERE user_id = $1 AND admitted_at > clock_timestamp() - INTERVAL '1 minute'`,
-          [userId],
+           WHERE admission_key = $1 AND admitted_at > clock_timestamp() - INTERVAL '1 minute'`,
+          [admissionKey],
         );
         if (Number(recentAdmissions.rows[0]?.count ?? 0) >= limits.jobCreationsPerMinute) {
           throw new DownloadAdmissionLimitError(
@@ -2001,15 +2002,16 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
             `You may create at most ${limits.jobCreationsPerMinute} download jobs per minute`,
           );
         }
-        await client.query('INSERT INTO download_job_admissions (user_id, admitted_at) VALUES ($1, clock_timestamp())', [userId]);
+        await client.query('INSERT INTO download_job_admissions (user_id, admission_key, admitted_at) VALUES ($1, $2, clock_timestamp())', [userId, admissionKey]);
       }
 
       await client.query(
-        `INSERT INTO download_jobs (id, user_id, library_id, source_url_or_query, status, total_tracks)
-         VALUES ($1,$2,$3,$4,$5,$6)`,
+        `INSERT INTO download_jobs (id, user_id, admission_key, library_id, source_url_or_query, status, total_tracks)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
         [
           params.job.id,
           params.job.userId,
+          params.job.admissionKey ?? null,
           params.job.libraryId,
           params.job.sourceUrlOrQuery,
           params.job.status,
@@ -2677,6 +2679,7 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
     return {
       id: r.id,
       userId: r.user_id,
+      admissionKey: r.admission_key ?? null,
       libraryId: r.library_id,
       sourceUrlOrQuery: r.source_url_or_query,
       status: r.status,
