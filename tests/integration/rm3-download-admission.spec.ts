@@ -103,9 +103,10 @@ describeLive('RM3 shared PostgreSQL download admission across API instances', ()
     return user.id;
   }
 
-  function createJob(handle: YimstaNestHandle, userId: number, count = 1) {
+  function createJob(handle: YimstaNestHandle, userId: number | null, count = 1, admissionKey?: string) {
     return handle.ctx.pipelineService.createDownloadJob({
       userId,
+      admissionKey,
       defaultLibraryId: libraryId,
       request: { tracks: makeTracks(count) },
       deferQueueDispatch: true,
@@ -135,6 +136,20 @@ describeLive('RM3 shared PostgreSQL download admission across API instances', ()
     await expect(createJob(second!, userId, 6)).rejects.toMatchObject({
       code: 'DOWNLOAD_ACTIVE_TRACK_LIMIT',
     });
+  });
+
+  it('shares guest-controller quotas across API instances but isolates different controllers', async () => {
+    const sameController = 'guest:rm3-room:controller-a';
+    for (let index = 0; index < 3; index++) {
+      await createJob(index % 2 === 0 ? first! : second!, null, 1, sameController);
+    }
+
+    await expect(createJob(second!, null, 1, sameController)).rejects.toMatchObject({
+      code: 'DOWNLOAD_ACTIVE_JOB_LIMIT',
+    });
+
+    await expect(createJob(second!, null, 1, 'guest:rm3-room:controller-b'))
+      .resolves.toMatchObject({ job: { userId: null } });
   });
 
   it('retains the ten-per-minute admission count after jobs are cancelled', async () => {
