@@ -263,6 +263,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         'genres',
         'libraries',
         'lyrics',
+        'lyric_assets',
         'media_activation_journals',
         'media_assets',
         'outbox_events',
@@ -288,7 +289,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const migrationCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(migrationCount.rows[0]?.count).toBe('12');
+      expect(migrationCount.rows[0]?.count).toBe('13');
 
       const replacementIndex = await scoped.query<{ indexname: string }>(
         `SELECT indexname FROM pg_indexes
@@ -536,7 +537,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const repeatedCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(repeatedCount.rows[0]?.count).toBe('12');
+      expect(repeatedCount.rows[0]?.count).toBe('13');
     });
   });
 
@@ -564,7 +565,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const migrationCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(migrationCount.rows[0]?.count).toBe('12');
+      expect(migrationCount.rows[0]?.count).toBe('13');
     });
   });
 
