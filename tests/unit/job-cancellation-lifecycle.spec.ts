@@ -728,10 +728,44 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
     });
     resolveSeparate(new Response(JSON.stringify({ ok: false, cancelled: true, code: 'OPERATION_CANCELLED' }), { status: 409 }));
 
-    await expect(jobPromise).resolves.toBeUndefined();
+    await expect(jobPromise).resolves.toBeNull();
     expect(releaseGpu).toBe(true);
     expect((await pipelineRepo.findDownloadJob(created.job.id))?.job.status).toBe('cancelled');
     expect((await pipelineRepo.findDownloadJob(created.job.id))?.tracks[0].status).toBe('cancelled');
+  });
+
+  it('10) separation queue worker returns only a verified instrumental output path', async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'yimsta-separation-result-'));
+    tempDirs.push(tmpRoot);
+    const outputPath = path.join(tmpRoot, 'instrumental.mp3');
+    const samplePath = resolveSampleMp3();
+    const engine = new AudioEngineClient('http://audio.local:8000', 5000, async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/separate')) {
+        const body = JSON.parse(String(init?.body || '{}'));
+        await fs.copyFile(samplePath, body.output_instrumental_path);
+        return new Response(JSON.stringify({
+          ok: true,
+          instrumental_mp3_path: body.output_instrumental_path,
+        }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+    const result = await processSeparationWorkerJob({
+      job: {
+        id: 'sep-result-1',
+        name: 'separate-instrumental',
+        data: {
+          inputPath: samplePath,
+          outputInstrumentalPath: outputPath,
+          requestId: 'sep-result-request-1',
+        },
+      },
+      audioEngine: engine,
+      withGpuLock: async (fn, options) => fn(options?.signal ?? new AbortController().signal),
+    });
+    expect(result).toBe(outputPath);
+    expect(await fs.readFile(outputPath)).toHaveLength((await fs.readFile(samplePath)).length);
   });
 
   it('11) YtDlpTrackExecutor terminates spawned child and descendant process group on abort', async () => {
