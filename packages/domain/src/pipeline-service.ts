@@ -270,6 +270,7 @@ export class PipelineService {
 
   async createDownloadJob(params: {
     userId: number | null;
+    admissionKey?: string;
     defaultLibraryId: number;
     request: CreateDownloadJobRequest;
     deferQueueDispatch?: boolean;
@@ -334,6 +335,7 @@ export class PipelineService {
     const job: DownloadJobRecord = {
       id: jobId,
       userId: params.userId,
+      admissionKey: params.admissionKey ?? (params.userId === null ? null : `user:${params.userId}`),
       libraryId,
       sourceUrlOrQuery: params.request.urlOrQuery || incomingTracks[0].title,
       status: 'queued',
