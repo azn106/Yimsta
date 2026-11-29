@@ -68,8 +68,7 @@ export async function processSeparationWorkerJob(params: {
 
   type ParentJobState = 'active' | 'cancelled' | 'superseded';
   const getParentJobState = async (): Promise<ParentJobState> => {
-    if (params.signal?.aborted) return 'cancelled';
-    if (!params.pipelineRepo) return 'active';
+    if (!params.pipelineRepo) return params.signal?.aborted ? 'cancelled' : 'active';
     if (trackJobId) {
       if (typeof params.pipelineRepo.findDownloadTrackJob !== 'function') {
         throw new Error('Pipeline repository cannot verify the parent download track state');
@@ -97,7 +96,7 @@ export async function processSeparationWorkerJob(params: {
       }
       if (rep.status !== 'separating') return 'superseded';
     }
-    return 'active';
+    return params.signal?.aborted ? 'cancelled' : 'active';
   };
 
   const finalizeCancelledInRepo = async () => {
