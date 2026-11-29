@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -63,7 +64,6 @@ describeLiveStack('Live PostgreSQL + Redis API and Socket.IO end-to-end verifica
   let first: YimstaNestHandle | null = null;
   let second: YimstaNestHandle | null = null;
   let firstServer: any;
-  let secondServer: any;
   let firstUrl = '';
   let secondUrl = '';
   let stageSocket: Socket | null = null;
@@ -91,7 +91,7 @@ describeLiveStack('Live PostgreSQL + Redis API and Socket.IO end-to-end verifica
     );
 
     adminDbHandle = createPgDbHandle(databaseUrl!);
-    schemaName = `live_e2e_${crypto.randomUUID().replace(/-/g, '')}`;
+    schemaName = `live_e2e_${randomUUID().replace(/-/g, '')}`;
     await adminDbHandle.query(`CREATE SCHEMA "${schemaName}"`);
 
     const scopedUrl = new URL(databaseUrl!);
@@ -136,7 +136,6 @@ describeLiveStack('Live PostgreSQL + Redis API and Socket.IO end-to-end verifica
     expect(second.ctx.redis).not.toBeNull();
     expect(await second.ctx.redis!.ping()).toBe('PONG');
     await second.app.listen(0);
-    secondServer = second.app.getHttpServer();
     secondUrl = `http://127.0.0.1:${(secondServer.address() as AddressInfo).port}`;
   }, 30_000);
 
