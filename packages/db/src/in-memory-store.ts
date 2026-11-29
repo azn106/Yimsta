@@ -209,6 +209,7 @@ export interface DownloadTrackJobRecord {
   songId: number | null;
   sessionId: string | null;
   queueItemId: number | null;
+  position?: number;
   error: string | null;
   aggregateVersion: number;
   createdAt: Date;
@@ -317,6 +318,7 @@ interface SnapshotData {
   queueItems: QueueItemRecord[];
   downloadJobs: DownloadJobRecord[];
   downloadTrackJobs: DownloadTrackJobRecord[];
+  downloadJobAdmissions: Array<{ userId: number; admittedAt: Date }>;
   replacementJobs: ReplacementJobRecord[];
   songVerifiedSources: Map<number, SongVerifiedSourceRecord>;
   mediaAssets: MediaAssetRecord[];
@@ -377,6 +379,7 @@ export class InMemoryYimstaStore implements OutboxStorePort {
       queueItems: [],
       downloadJobs: [],
       downloadTrackJobs: [],
+      downloadJobAdmissions: [],
       replacementJobs: [],
       songVerifiedSources: new Map(),
       mediaAssets: [],
