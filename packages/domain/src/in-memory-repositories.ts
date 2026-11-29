@@ -31,6 +31,9 @@ import { SessionDomainError, type SessionRepositoryPort } from './session-coordi
 import type { CatalogRepositoryPort } from './catalog-service.js';
 import {
   ActiveReplacementConflictError,
+  DownloadAdmissionLimitError,
+  PipelineValidationError,
+  DEFAULT_DOWNLOAD_ADMISSION_LIMITS,
   ACTIVE_REPLACEMENT_STATUSES,
   DEFAULT_RUNTIME_PIPELINE_SETTINGS,
   getAllowedDownloadTrackSourceStatuses,
@@ -1298,8 +1301,59 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
     job: DownloadJobRecord;
     tracks: DownloadTrackJobRecord[];
     outboxEvents: OutboxEventEnvelope[];
+    admissionLimits?: import('./pipeline-service.js').DownloadAdmissionLimits;
   }): Promise<void> {
-    await this.store.withTransaction(async () => {
+    const limits = params.admissionLimits ?? DEFAULT_DOWNLOAD_ADMISSION_LIMITS;
+    if (params.tracks.length > limits.maxTracksPerJob) {
+      throw new PipelineValidationError(
+        400,
+        'DOWNLOAD_TRACK_LIMIT_EXCEEDED',
+        `A download request may contain at most ${limits.maxTracksPerJob} tracks`,
+      );
+    }
+    const persist = async () => this.store.withTransaction(async () => {
+      if (params.job.admissionKey) {
+        const admissionKey = params.job.admissionKey;
+        const userId = params.job.userId;
+        const activeJobs = this.store.data.downloadJobs.filter(
+          (job) => job.admissionKey === admissionKey &&
+            ['queued', 'downloading', 'processing', 'cancelling'].includes(job.status),
+        ).length;
+        if (activeJobs >= limits.maxActiveJobsPerUser) {
+          throw new DownloadAdmissionLimitError(
+            'DOWNLOAD_ACTIVE_JOB_LIMIT',
+            `You may have at most ${limits.maxActiveJobsPerUser} active download jobs`,
+          );
+        }
+        const activeJobIds = new Set(
+          this.store.data.downloadJobs
+            .filter((job) => job.admissionKey === admissionKey &&
+              ['queued', 'downloading', 'processing', 'cancelling'].includes(job.status))
+            .map((job) => job.id),
+        );
+        const activeTracks = this.store.data.downloadTrackJobs.filter(
+          (track) => activeJobIds.has(track.downloadJobId) &&
+            ['queued', 'downloading', 'processing', 'cancelling'].includes(track.status),
+        ).length;
+        if (activeTracks + params.tracks.length > limits.maxActiveTracksPerUser) {
+          throw new DownloadAdmissionLimitError(
+            'DOWNLOAD_ACTIVE_TRACK_LIMIT',
+            `You may have at most ${limits.maxActiveTracksPerUser} queued or processing tracks`,
+          );
+        }
+        const now = Date.now();
+        this.store.data.downloadJobAdmissions = this.store.data.downloadJobAdmissions.filter(
+          (entry) => now - entry.admittedAt.getTime() < 60_000,
+        );
+        const recent = this.store.data.downloadJobAdmissions.filter((entry) => entry.admissionKey === admissionKey).length;
+        if (recent >= limits.jobCreationsPerMinute) {
+          throw new DownloadAdmissionLimitError(
+            'DOWNLOAD_JOB_RATE_LIMIT',
+            `You may create at most ${limits.jobCreationsPerMinute} download jobs per minute`,
+          );
+        }
+        this.store.data.downloadJobAdmissions.push({ admissionKey, userId, admittedAt: new Date(now) });
+      }
       this.store.data.downloadJobs.push(structuredClone(params.job));
       for (const t of params.tracks) {
         this.store.data.downloadTrackJobs.push(structuredClone(t));
@@ -1308,6 +1362,11 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
         await this.store.appendOutboxEvent(ev);
       }
     });
+    if (!params.job.admissionKey) {
+      await persist();
+    } else {
+      await this.store.withLock(`download-admission:${params.job.admissionKey}`, persist);
+    }
   }
 
   async listDownloadJobs(): Promise<Array<{ job: DownloadJobRecord; tracks: DownloadTrackJobRecord[] }>> {
@@ -1548,6 +1607,24 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
     return this.store.data.downloadTrackJobs
       .filter((t) => t.status === 'queued' && !blockedJobIds.has(t.downloadJobId))
       .map((t) => structuredClone(t));
+  }
+
+  async listDownloadTracksForScheduling(): Promise<DownloadTrackJobRecord[]> {
+    const activeJobIds = new Set(
+      this.store.data.downloadJobs
+        .filter((j) => ['queued', 'downloading', 'processing', 'cancelling'].includes(j.status))
+        .map((j) => j.id),
+    );
+    return this.store.data.downloadTrackJobs
+      .filter((t) => activeJobIds.has(t.downloadJobId) &&
+        ['queued', 'downloading', 'processing', 'cancelling'].includes(t.status))
+      .map((t) => structuredClone(t))
+      .sort((a, b) =>
+        a.createdAt.getTime() - b.createdAt.getTime() ||
+        (a.position ?? 0) - (b.position ?? 0) ||
+        a.downloadJobId.localeCompare(b.downloadJobId) ||
+        a.id.localeCompare(b.id),
+      );
   }
 
   async createReplacementJob(job: ReplacementJobRecord): Promise<ReplacementJobRecord> {

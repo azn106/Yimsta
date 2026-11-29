@@ -139,7 +139,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
     });
   });
 
-  it('applies the complete schema (0000-0008) to an empty isolated schema and is safely repeatable', async () => {
+  it('applies the complete schema (0000-0010) to an empty isolated schema and is safely repeatable', async () => {
     await withIsolatedSchema(async (scoped) => {
       await runMigrations(scoped.pool);
 
@@ -155,6 +155,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         'artists',
         'consumer_checkpoints',
         'dead_letter_events',
+        'download_job_admissions',
         'download_jobs',
         'download_track_jobs',
         'favorites',
@@ -184,7 +185,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const migrationCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(migrationCount.rows[0]?.count).toBe('9');
+      expect(migrationCount.rows[0]?.count).toBe('11');
 
       const replacementIndex = await scoped.query<{ indexname: string }>(
         `SELECT indexname FROM pg_indexes
@@ -208,10 +209,12 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
               ('room_states', 'playback_epoch'),
               ('room_states', 'queue_version'),
               ('room_states', 'seek_epoch'),
-              ('user_sessions', 'token_jti')
+              ('user_sessions', 'token_jti'),
+              ('download_jobs', 'admission_key'),
+              ('download_job_admissions', 'admission_key')
             )`,
       );
-      expect(requiredColumns.rows).toHaveLength(11);
+      expect(requiredColumns.rows).toHaveLength(13);
 
       const pgConstraints = await scoped.query<{ conname: string; contype: string; def: string }>(
         `SELECT c.conname, c.contype::text AS contype, pg_get_constraintdef(c.oid) AS def
@@ -409,7 +412,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const repeatedCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(repeatedCount.rows[0]?.count).toBe('9');
+      expect(repeatedCount.rows[0]?.count).toBe('11');
     });
   });
 
@@ -437,7 +440,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const migrationCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(migrationCount.rows[0]?.count).toBe('9');
+      expect(migrationCount.rows[0]?.count).toBe('11');
     });
   });
 
@@ -806,7 +809,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
     });
   });
 
-  it('upgrades a database with original 0000-0005 applied via runMigrations(), skips 0005 without checksum error, reconciles legacy rows, and enforces 0006-0008 idempotently', async () => {
+  it('upgrades a database with original 0000-0005 applied via runMigrations(), skips 0005 without checksum error, reconciles legacy rows, and enforces 0006-0010 idempotently', async () => {
     await withIsolatedSchema(async (scoped) => {
       await scoped.query(`
         CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -877,6 +880,8 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         '0006_download_track_jobs_session_integrity.sql',
         '0007_job_cancellation_lifecycle.sql',
         '0008_replacement_job_concurrency.sql',
+        '0009_download_admission_limits.sql',
+        '0010_guest_controller_download_admission.sql',
       ]);
       const checksumByVersion = new Map(appliedRows.rows.map((r) => [r.version, r.checksum]));
       for (const file of priorFiles) {

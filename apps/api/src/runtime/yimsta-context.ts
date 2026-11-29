@@ -497,8 +497,8 @@ export async function createYimstaContext(
     options.queuePort ??
     (downloadQueue
       ? {
-          async enqueueDownloadTrack(trackJobId: string) {
-            await downloadQueue!.add('process-track', { trackJobId }, { jobId: trackJobId });
+          async enqueueDownloadTrack(trackJobId: string, priority = 1) {
+            await downloadQueue!.add('process-track', { trackJobId }, { jobId: trackJobId, priority });
           },
           async hasDownloadTrackJob(trackJobId: string) {
             return Boolean(await downloadQueue!.getJob(trackJobId));
@@ -509,14 +509,19 @@ export async function createYimstaContext(
             await downloadQueue!.add(
               jobName,
               { replacementJobId },
-              { jobId: replacementJobId },
+              { jobId: replacementJobId, priority: 1 },
             );
           },
         }
       : undefined);
 
   const resolver = options.resolver ?? new DefaultExternalResolver();
-  const pipelineService = new PipelineService(pipelineRepo, resolver, defaultQueuePort);
+  const pipelineService = new PipelineService(pipelineRepo, resolver, defaultQueuePort, {
+    maxTracksPerJob: config.downloadMaxTracksPerJob,
+    maxActiveJobsPerUser: config.downloadMaxActiveJobsPerUser,
+    maxActiveTracksPerUser: config.downloadMaxActiveTracksPerUser,
+    jobCreationsPerMinute: config.downloadJobCreationsPerMinute,
+  });
   const mode = activeMode;
   const settingsStore = createSettingsStore(
     mode,

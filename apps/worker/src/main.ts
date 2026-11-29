@@ -15,6 +15,7 @@ import {
   PgMediaAssetRepository,
   PgPipelineRepository,
   PipelineRepositoryPort,
+  getFairDownloadTrackPriorities,
   QQMusicProviderAdapter,
   verifyValidMp3File,
 } from '@yimsta/domain';
@@ -225,7 +226,7 @@ export async function processSeparationWorkerJob(params: {
 
 export async function reEnqueueQueuedJobs(params: {
   pipelineRepo: Pick<PgPipelineRepository, 'listQueuedDownloadTracks' | 'listQueuedReplacementJobs'> &
-    Partial<Pick<PgPipelineRepository, 'findDownloadJob' | 'findReplacementJob'>>;
+    Partial<Pick<PgPipelineRepository, 'findDownloadJob' | 'findReplacementJob' | 'listDownloadTracksForScheduling'>>;
   downloadQueue: Pick<Queue, 'getJob' | 'add'>;
   logger?: { info: (obj: unknown, msg: string) => void; warn?: (obj: unknown, msg: string) => void };
 }): Promise<{ reEnqueuedTracks: number; reEnqueuedReplacements: number }> {
@@ -233,6 +234,10 @@ export async function reEnqueueQueuedJobs(params: {
   let reEnqueuedReplacements = 0;
 
   const queuedTracks = await params.pipelineRepo.listQueuedDownloadTracks();
+  const schedulingTracks = params.pipelineRepo.listDownloadTracksForScheduling
+    ? await params.pipelineRepo.listDownloadTracksForScheduling()
+    : queuedTracks;
+  const priorities = getFairDownloadTrackPriorities(schedulingTracks);
   for (const track of queuedTracks) {
     try {
       const existing = await params.downloadQueue.getJob(track.id);
@@ -254,7 +259,11 @@ export async function reEnqueueQueuedJobs(params: {
         }
       }
 
-      await params.downloadQueue.add('process-track', { trackJobId: track.id }, { jobId: track.id });
+      await params.downloadQueue.add(
+        'process-track',
+        { trackJobId: track.id },
+        { jobId: track.id, priority: priorities.get(track.id) ?? 1 },
+      );
       reEnqueuedTracks++;
     } catch (err) {
       params.logger?.warn?.(
@@ -282,7 +291,7 @@ export async function reEnqueueQueuedJobs(params: {
       await params.downloadQueue.add(
         jobName,
         { replacementJobId: rep.id },
-        { jobId: rep.id },
+        { jobId: rep.id, priority: 1 },
       );
       reEnqueuedReplacements++;
     } catch (err) {
@@ -338,6 +347,7 @@ async function bootstrap(): Promise<void> {
   const defaultLibraryId = libs[0]?.id ?? 1;
 
   const separationQueue = new Queue('yimsta-separation', { connection: redis });
+  await separationQueue.setGlobalConcurrency(config.separationWorkerConcurrency);
   const separationQueueEvents = new QueueEvents('yimsta-separation', { connection: redis });
   await separationQueueEvents.waitUntilReady();
 
@@ -364,6 +374,7 @@ async function bootstrap(): Promise<void> {
   logger.info({ startupJobRecon }, 'Interrupted download/replacement job reconciliation complete');
 
   const downloadQueue = new Queue('yimsta-download', { connection: redis });
+  await downloadQueue.setGlobalConcurrency(config.downloadWorkerConcurrency);
   await reEnqueueQueuedJobs({ pipelineRepo, downloadQueue, logger });
 
   let recoveryRunning = false;
@@ -395,7 +406,7 @@ async function bootstrap(): Promise<void> {
         { signal: workerShutdownController.signal },
       );
     },
-    { connection: redis, concurrency: 1 },
+    { connection: redis, concurrency: config.downloadWorkerConcurrency },
   );
 
   const separationWorker = new Worker(
@@ -414,7 +425,7 @@ async function bootstrap(): Promise<void> {
         signal: workerShutdownController.signal,
       });
     },
-    { connection: redis, concurrency: 1 },
+    { connection: redis, concurrency: config.separationWorkerConcurrency },
   );
 
   const scanWorker = new Worker(

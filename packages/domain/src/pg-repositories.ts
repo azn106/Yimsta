@@ -36,6 +36,9 @@ import { SessionDomainError, type SessionRepositoryPort } from './session-coordi
 import type { CatalogRepositoryPort } from './catalog-service.js';
 import {
   ActiveReplacementConflictError,
+  DownloadAdmissionLimitError,
+  PipelineValidationError,
+  DEFAULT_DOWNLOAD_ADMISSION_LIMITS,
   DEFAULT_RUNTIME_PIPELINE_SETTINGS,
   getAllowedDownloadTrackSourceStatuses,
   type PipelineRepositoryPort,
@@ -1938,14 +1941,77 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
     job: DownloadJobRecord;
     tracks: DownloadTrackJobRecord[];
     outboxEvents: OutboxEventEnvelope[];
+    admissionLimits?: import('./pipeline-service.js').DownloadAdmissionLimits;
   }): Promise<void> {
+    const limits = params.admissionLimits ?? DEFAULT_DOWNLOAD_ADMISSION_LIMITS;
+    if (params.tracks.length > limits.maxTracksPerJob) {
+      throw new PipelineValidationError(
+        400,
+        'DOWNLOAD_TRACK_LIMIT_EXCEEDED',
+        `A download request may contain at most ${limits.maxTracksPerJob} tracks`,
+      );
+    }
     await this.db.withTransaction(async (_tx, client) => {
+      if (params.job.admissionKey) {
+        const admissionKey = params.job.admissionKey;
+        const userId = params.job.userId;
+        await acquirePgAdvisoryXactLock(client, `yimsta:download-admission:${admissionKey}`);
+        const activeJobs = await client.query<{ count: number }>(
+          `SELECT COUNT(*)::int AS count FROM download_jobs
+           WHERE admission_key = $1 AND status IN ('queued', 'downloading', 'processing', 'cancelling')`,
+          [admissionKey],
+        );
+        if (Number(activeJobs.rows[0]?.count ?? 0) >= limits.maxActiveJobsPerUser) {
+          throw new DownloadAdmissionLimitError(
+            'DOWNLOAD_ACTIVE_JOB_LIMIT',
+            `You may have at most ${limits.maxActiveJobsPerUser} active download jobs`,
+          );
+        }
+
+        const activeTracks = await client.query<{ count: number }>(
+          `SELECT COUNT(*)::int AS count
+           FROM download_track_jobs t
+           INNER JOIN download_jobs j ON j.id = t.download_job_id
+           WHERE j.admission_key = $1
+             AND j.status IN ('queued', 'downloading', 'processing', 'cancelling')
+             AND t.status IN ('queued', 'downloading', 'processing', 'cancelling')`,
+          [admissionKey],
+        );
+        const activeTrackCount = Number(activeTracks.rows[0]?.count ?? 0);
+        if (activeTrackCount + params.tracks.length > limits.maxActiveTracksPerUser) {
+          throw new DownloadAdmissionLimitError(
+            'DOWNLOAD_ACTIVE_TRACK_LIMIT',
+            `You may have at most ${limits.maxActiveTracksPerUser} queued or processing tracks`,
+          );
+        }
+
+        await client.query(
+          `DELETE FROM download_job_admissions
+           WHERE admission_key = $1 AND admitted_at < clock_timestamp() - INTERVAL '1 minute'`,
+          [admissionKey],
+        );
+        const recentAdmissions = await client.query<{ count: number }>(
+          `SELECT COUNT(*)::int AS count
+           FROM download_job_admissions
+           WHERE admission_key = $1 AND admitted_at > clock_timestamp() - INTERVAL '1 minute'`,
+          [admissionKey],
+        );
+        if (Number(recentAdmissions.rows[0]?.count ?? 0) >= limits.jobCreationsPerMinute) {
+          throw new DownloadAdmissionLimitError(
+            'DOWNLOAD_JOB_RATE_LIMIT',
+            `You may create at most ${limits.jobCreationsPerMinute} download jobs per minute`,
+          );
+        }
+        await client.query('INSERT INTO download_job_admissions (user_id, admission_key, admitted_at) VALUES ($1, $2, clock_timestamp())', [userId, admissionKey]);
+      }
+
       await client.query(
-        `INSERT INTO download_jobs (id, user_id, library_id, source_url_or_query, status, total_tracks)
-         VALUES ($1,$2,$3,$4,$5,$6)`,
+        `INSERT INTO download_jobs (id, user_id, admission_key, library_id, source_url_or_query, status, total_tracks)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
         [
           params.job.id,
           params.job.userId,
+          params.job.admissionKey ?? null,
           params.job.libraryId,
           params.job.sourceUrlOrQuery,
           params.job.status,
@@ -1955,8 +2021,8 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
       for (const t of params.tracks) {
         await client.query(
           `INSERT INTO download_track_jobs
-            (id, download_job_id, title, artist, album, duration, spotify_url, youtube_url, artwork_url, metadata, status, session_id, queue_item_id, aggregate_version)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+            (id, download_job_id, title, artist, album, duration, spotify_url, youtube_url, artwork_url, metadata, status, session_id, queue_item_id, position, aggregate_version)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
           [
             t.id,
             t.downloadJobId,
@@ -1971,6 +2037,7 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
             t.status,
             t.sessionId,
             t.queueItemId,
+            t.position ?? 0,
             t.aggregateVersion,
           ],
         );
@@ -2281,7 +2348,19 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
        FROM download_track_jobs t
        JOIN download_jobs j ON j.id = t.download_job_id
        WHERE t.status = 'queued' AND j.status NOT IN ('cancelling', 'cancelled')
-       ORDER BY t.created_at ASC`,
+       ORDER BY t.created_at ASC, t.download_job_id ASC, t.position ASC, t.id ASC`,
+    );
+    return res.rows.map((r) => this.mapTrack(r));
+  }
+
+  async listDownloadTracksForScheduling(): Promise<DownloadTrackJobRecord[]> {
+    const res = await this.db.query(
+      `SELECT t.*
+       FROM download_track_jobs t
+       JOIN download_jobs j ON j.id = t.download_job_id
+       WHERE t.status IN ('queued', 'downloading', 'processing', 'cancelling')
+         AND j.status IN ('queued', 'downloading', 'processing', 'cancelling')
+       ORDER BY t.created_at ASC, t.download_job_id ASC, t.position ASC, t.id ASC`,
     );
     return res.rows.map((r) => this.mapTrack(r));
   }
@@ -2600,6 +2679,7 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
     return {
       id: r.id,
       userId: r.user_id,
+      admissionKey: r.admission_key ?? null,
       libraryId: r.library_id,
       sourceUrlOrQuery: r.source_url_or_query,
       status: r.status,
@@ -2631,6 +2711,7 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
       songId: r.song_id,
       sessionId: r.session_id,
       queueItemId: r.queue_item_id,
+      position: Number(r.position ?? 0),
       error: r.error,
       aggregateVersion: r.aggregate_version,
       createdAt: new Date(r.created_at),

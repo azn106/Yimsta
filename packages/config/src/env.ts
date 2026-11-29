@@ -41,6 +41,12 @@ const EnvInputSchema = z.object({
   AUDIO_ENGINE_URL: z.string().default('http://localhost:8090'),
   AUDIO_ENGINE_TIMEOUT_MS: z.coerce.number().int().min(1000).default(600_000),
   GPU_SEPARATION_ENABLED: BooleanFlagSchema.default(true),
+  DOWNLOAD_MAX_TRACKS_PER_JOB: z.coerce.number().int().min(1).max(100).default(20),
+  DOWNLOAD_MAX_ACTIVE_JOBS_PER_USER: z.coerce.number().int().min(1).max(100).default(3),
+  DOWNLOAD_MAX_ACTIVE_TRACKS_PER_USER: z.coerce.number().int().min(1).max(500).default(25),
+  DOWNLOAD_JOB_CREATIONS_PER_MINUTE: z.coerce.number().int().min(1).max(1000).default(10),
+  DOWNLOAD_WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(32).default(1),
+  SEPARATION_WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(1),
 
   PREVIEW_MODE: BooleanFlagSchema.default(false),
   AUTO_REGISTER_SAMPLE_LIBRARY: BooleanFlagSchema.default(false),
@@ -82,6 +88,12 @@ export interface YimstaConfig {
   audioEngineUrl: string;
   audioEngineTimeoutMs: number;
   gpuSeparationEnabled: boolean;
+  downloadMaxTracksPerJob: number;
+  downloadMaxActiveJobsPerUser: number;
+  downloadMaxActiveTracksPerUser: number;
+  downloadJobCreationsPerMinute: number;
+  downloadWorkerConcurrency: number;
+  separationWorkerConcurrency: number;
   previewMode: boolean;
   autoRegisterSampleLibrary: boolean;
   legacySqliteEnabled: boolean;
@@ -225,6 +237,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): YimstaConfig {
     audioEngineUrl: parsed.AUDIO_ENGINE_URL,
     audioEngineTimeoutMs: parsed.AUDIO_ENGINE_TIMEOUT_MS,
     gpuSeparationEnabled: parsed.GPU_SEPARATION_ENABLED,
+    downloadMaxTracksPerJob: parsed.DOWNLOAD_MAX_TRACKS_PER_JOB,
+    downloadMaxActiveJobsPerUser: parsed.DOWNLOAD_MAX_ACTIVE_JOBS_PER_USER,
+    downloadMaxActiveTracksPerUser: parsed.DOWNLOAD_MAX_ACTIVE_TRACKS_PER_USER,
+    downloadJobCreationsPerMinute: parsed.DOWNLOAD_JOB_CREATIONS_PER_MINUTE,
+    downloadWorkerConcurrency: parsed.DOWNLOAD_WORKER_CONCURRENCY,
+    separationWorkerConcurrency: parsed.SEPARATION_WORKER_CONCURRENCY,
     previewMode: parsed.PREVIEW_MODE,
     autoRegisterSampleLibrary: parsed.AUTO_REGISTER_SAMPLE_LIBRARY,
     legacySqliteEnabled: parsed.LEGACY_SQLITE_ENABLED,

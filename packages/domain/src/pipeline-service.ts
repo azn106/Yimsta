@@ -53,11 +53,33 @@ export class ActiveReplacementConflictError extends PipelineValidationError {
   }
 }
 
+export interface DownloadAdmissionLimits {
+  maxTracksPerJob: number;
+  maxActiveJobsPerUser: number;
+  maxActiveTracksPerUser: number;
+  jobCreationsPerMinute: number;
+}
+
+export const DEFAULT_DOWNLOAD_ADMISSION_LIMITS: DownloadAdmissionLimits = {
+  maxTracksPerJob: 20,
+  maxActiveJobsPerUser: 3,
+  maxActiveTracksPerUser: 25,
+  jobCreationsPerMinute: 10,
+};
+
+export class DownloadAdmissionLimitError extends PipelineValidationError {
+  constructor(code: string, message: string) {
+    super(429, code, message);
+    this.name = 'DownloadAdmissionLimitError';
+  }
+}
+
 export interface PipelineRepositoryPort {
   createDownloadJobWithTracksAndOutbox(params: {
     job: DownloadJobRecord;
     tracks: DownloadTrackJobRecord[];
     outboxEvents: OutboxEventEnvelope[];
+    admissionLimits?: DownloadAdmissionLimits;
   }): Promise<void>;
   listDownloadJobs(): Promise<Array<{ job: DownloadJobRecord; tracks: DownloadTrackJobRecord[] }>>;
   listDownloadJobsForUser?(userId: number): Promise<Array<{ job: DownloadJobRecord; tracks: DownloadTrackJobRecord[] }>>;
@@ -78,6 +100,7 @@ export interface PipelineRepositoryPort {
     outboxEvent: OutboxEventEnvelope;
   }): Promise<DownloadTrackJobRecord | null>;
   listQueuedDownloadTracks(): Promise<DownloadTrackJobRecord[]>;
+  listDownloadTracksForScheduling?(): Promise<DownloadTrackJobRecord[]>;
   createReplacementJob(job: ReplacementJobRecord): Promise<ReplacementJobRecord>;
   acquireReplacementSongLock(songId: number): Promise<AbortSignal>;
   releaseReplacementSongLock(songId: number): Promise<void>;
@@ -114,7 +137,7 @@ export interface ExternalResolverPort {
 }
 
 export interface JobQueueEnqueuePort {
-  enqueueDownloadTrack(trackJobId: string): Promise<void>;
+  enqueueDownloadTrack(trackJobId: string, priority?: number): Promise<void>;
   hasDownloadTrackJob?(trackJobId: string): Promise<boolean>;
   enqueueReplacement(replacementJobId: string, type?: ReplacementJobType): Promise<void>;
 }
@@ -160,11 +183,35 @@ export const DEFAULT_RUNTIME_PIPELINE_SETTINGS: RuntimePipelineSettings = {
   },
 };
 
+export function getFairDownloadTrackPriorities(
+  tracks: DownloadTrackJobRecord[],
+): Map<string, number> {
+  const ordered = [...tracks].sort((a, b) =>
+    a.createdAt.getTime() - b.createdAt.getTime() ||
+    (a.position ?? 0) - (b.position ?? 0) ||
+    a.downloadJobId.localeCompare(b.downloadJobId) ||
+    a.id.localeCompare(b.id),
+  );
+  const turns = new Map<string, number>();
+  const priorities = new Map<string, number>();
+  for (const track of ordered) {
+    // Tracks without a room are kept in their own job lane. Room-backed
+    // requests share one lane per session so one room cannot monopolise FIFO.
+    const lane = track.sessionId ?? `job:${track.downloadJobId}`;
+    const turn = (turns.get(lane) ?? 0) + 1;
+    turns.set(lane, turn);
+    // BullMQ priorities are positive integers; cap at its supported maximum.
+    priorities.set(track.id, Math.min(turn, 2_097_151));
+  }
+  return priorities;
+}
+
 export class PipelineService {
   constructor(
     private readonly repo: PipelineRepositoryPort,
     private readonly resolver?: ExternalResolverPort,
     private readonly queuePort?: JobQueueEnqueuePort,
+    private readonly admissionLimits: DownloadAdmissionLimits = DEFAULT_DOWNLOAD_ADMISSION_LIMITS,
   ) {}
 
   async resolve(query: string, limit = 10, offset = 0): Promise<ResolvedTrack[]> {
@@ -223,6 +270,7 @@ export class PipelineService {
 
   async createDownloadJob(params: {
     userId: number | null;
+    admissionKey?: string;
     defaultLibraryId: number;
     request: CreateDownloadJobRequest;
     deferQueueDispatch?: boolean;
@@ -240,7 +288,7 @@ export class PipelineService {
           throw new PipelineValidationError(400, 'DISALLOWED_URL', 'Blocked external URL');
         }
       }
-      const resolved = await this.resolve(params.request.urlOrQuery, 100, 0);
+      const resolved = await this.resolve(params.request.urlOrQuery, this.admissionLimits.maxTracksPerJob + 1, 0);
       if (resolved.length === 0) {
         incomingTracks.push({
           title: params.request.urlOrQuery,
@@ -276,10 +324,18 @@ export class PipelineService {
     if (incomingTracks.length === 0) {
       throw new PipelineValidationError(400, 'NO_TRACKS', 'At least one track or URL is required');
     }
+    if (incomingTracks.length > this.admissionLimits.maxTracksPerJob) {
+      throw new PipelineValidationError(
+        400,
+        'DOWNLOAD_TRACK_LIMIT_EXCEEDED',
+        `A download request may contain at most ${this.admissionLimits.maxTracksPerJob} tracks`,
+      );
+    }
 
     const job: DownloadJobRecord = {
       id: jobId,
       userId: params.userId,
+      admissionKey: params.admissionKey ?? (params.userId === null ? null : `user:${params.userId}`),
       libraryId,
       sourceUrlOrQuery: params.request.urlOrQuery || incomingTracks[0].title,
       status: 'queued',
@@ -345,6 +401,7 @@ export class PipelineService {
         songId: null,
         sessionId: t.sessionId ?? null,
         queueItemId: t.queueItemId ?? null,
+        position: tracks.length,
         error: null,
         aggregateVersion: 1,
         createdAt: now,
@@ -370,7 +427,7 @@ export class PipelineService {
       );
     }
 
-    await this.repo.createDownloadJobWithTracksAndOutbox({ job, tracks, outboxEvents });
+    await this.repo.createDownloadJobWithTracksAndOutbox({ job, tracks, outboxEvents, admissionLimits: this.admissionLimits });
 
     if (!params.deferQueueDispatch && this.queuePort) {
       await this.dispatchDownloadTracks(tracks);
@@ -385,13 +442,17 @@ export class PipelineService {
     if (!this.queuePort) {
       return { dispatchedTrackIds, failedTracks };
     }
+    const schedulingTracks = this.repo.listDownloadTracksForScheduling
+      ? await this.repo.listDownloadTracksForScheduling()
+      : await this.repo.listQueuedDownloadTracks();
+    const priorities = getFairDownloadTrackPriorities(schedulingTracks);
     for (const t of tracks) {
       try {
         if (this.queuePort.hasDownloadTrackJob && (await this.queuePort.hasDownloadTrackJob(t.id))) {
           dispatchedTrackIds.push(t.id);
           continue;
         }
-        await this.queuePort.enqueueDownloadTrack(t.id);
+        await this.queuePort.enqueueDownloadTrack(t.id, priorities.get(t.id) ?? 1);
         dispatchedTrackIds.push(t.id);
       } catch (err) {
         failedTracks.push({
@@ -446,7 +507,11 @@ export class PipelineService {
       return 'skipped';
     }
 
-    await this.queuePort.enqueueDownloadTrack(latestTrack.id);
+    const schedulingTracks = this.repo.listDownloadTracksForScheduling
+      ? await this.repo.listDownloadTracksForScheduling()
+      : await this.repo.listQueuedDownloadTracks();
+    const priorities = getFairDownloadTrackPriorities(schedulingTracks);
+    await this.queuePort.enqueueDownloadTrack(latestTrack.id, priorities.get(latestTrack.id) ?? 1);
     return 'dispatched';
   }
 

@@ -34,7 +34,7 @@ function createFakePool(applied = new Map<string, string>()) {
 describe('runMigrations', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('applies all numbered migrations 0000-0008 in order and records checksums', async () => {
+  it('applies all numbered migrations 0000-0010 in order and records checksums', async () => {
     const fake = createFakePool();
     await runMigrations(fake.pool);
 
@@ -48,6 +48,8 @@ describe('runMigrations', () => {
       '0006_download_track_jobs_session_integrity.sql',
       '0007_job_cancellation_lifecycle.sql',
       '0008_replacement_job_concurrency.sql',
+      '0009_download_admission_limits.sql',
+      '0010_guest_controller_download_admission.sql',
     ]);
 
     const migrationSql = fake.statements.filter(
@@ -60,9 +62,11 @@ describe('runMigrations', () => {
         sql.startsWith('-- 0005_final_integrity_corrections.sql') ||
         sql.startsWith('-- 0006_download_track_jobs_session_integrity.sql') ||
         sql.startsWith('-- 0007_job_cancellation_lifecycle.sql') ||
-        sql.startsWith('-- 0008_replacement_job_concurrency.sql'),
+        sql.startsWith('-- 0008_replacement_job_concurrency.sql') ||
+        sql.startsWith('-- 0009_download_admission_limits.sql') ||
+        sql.startsWith('-- 0010_guest_controller_download_admission.sql'),
     );
-    expect(migrationSql).toHaveLength(9);
+    expect(migrationSql).toHaveLength(11);
 
     expect(fake.client.release).toHaveBeenCalledOnce();
     expect(fake.client.query).toHaveBeenCalledWith('SELECT pg_advisory_lock($1, $2)', [190352, 1]);
@@ -87,7 +91,9 @@ describe('runMigrations', () => {
           sql.startsWith('-- 0005_final_integrity_corrections.sql') ||
           sql.startsWith('-- 0006_download_track_jobs_session_integrity.sql') ||
           sql.startsWith('-- 0007_job_cancellation_lifecycle.sql') ||
-          sql.startsWith('-- 0008_replacement_job_concurrency.sql'),
+          sql.startsWith('-- 0008_replacement_job_concurrency.sql') ||
+          sql.startsWith('-- 0009_download_admission_limits.sql') ||
+          sql.startsWith('-- 0010_guest_controller_download_admission.sql'),
       ),
     ).toBe(false);
   });
