@@ -212,7 +212,7 @@ describeLiveStack('Live PostgreSQL + Redis API and Socket.IO end-to-end verifica
       'SELECT id FROM sessions WHERE id = $1',
       [sessionId],
     );
-    const persistedQueueItem = await scopedDbHandle!.query<{ id: string; song_id: number }>(
+    const persistedQueueItem = await scopedDbHandle!.query<{ id: number; song_id: number }>(
       'SELECT id, song_id FROM queue_items WHERE id = $1',
       [queueItemId],
     );
