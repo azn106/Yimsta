@@ -152,6 +152,9 @@ export const songs = pgTable(
     index('songs_norm_title_idx').on(table.normalizedTitle),
     index('idx_songs_artist_id').on(table.artistId),
     index('idx_songs_album_id').on(table.albumId),
+    index('songs_musicbrainz_recording_idx')
+      .on(table.musicbrainzRecordingId)
+      .where(sql`${table.musicbrainzRecordingId} IS NOT NULL AND BTRIM(${table.musicbrainzRecordingId}) <> ''`),
     check('chk_songs_variant', sql`${table.variant} IN ('original', 'instrumental', 'vocal')`),
     check('chk_songs_duration', sql`${table.duration} >= 0`),
     check('chk_songs_file_size', sql`${table.fileSize} >= 0`),
