@@ -1312,10 +1312,11 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
       );
     }
     const persist = async () => this.store.withTransaction(async () => {
-      if (params.job.userId !== null) {
+      if (params.job.admissionKey) {
+        const admissionKey = params.job.admissionKey;
         const userId = params.job.userId;
         const activeJobs = this.store.data.downloadJobs.filter(
-          (job) => job.userId === userId &&
+          (job) => job.admissionKey === admissionKey &&
             ['queued', 'downloading', 'processing', 'cancelling'].includes(job.status),
         ).length;
         if (activeJobs >= limits.maxActiveJobsPerUser) {
@@ -1326,7 +1327,7 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
         }
         const activeJobIds = new Set(
           this.store.data.downloadJobs
-            .filter((job) => job.userId === userId &&
+            .filter((job) => job.admissionKey === admissionKey &&
               ['queued', 'downloading', 'processing', 'cancelling'].includes(job.status))
             .map((job) => job.id),
         );
@@ -1344,14 +1345,14 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
         this.store.data.downloadJobAdmissions = this.store.data.downloadJobAdmissions.filter(
           (entry) => now - entry.admittedAt.getTime() < 60_000,
         );
-        const recent = this.store.data.downloadJobAdmissions.filter((entry) => entry.userId === userId).length;
+        const recent = this.store.data.downloadJobAdmissions.filter((entry) => entry.admissionKey === admissionKey).length;
         if (recent >= limits.jobCreationsPerMinute) {
           throw new DownloadAdmissionLimitError(
             'DOWNLOAD_JOB_RATE_LIMIT',
             `You may create at most ${limits.jobCreationsPerMinute} download jobs per minute`,
           );
         }
-        this.store.data.downloadJobAdmissions.push({ userId, admittedAt: new Date(now) });
+        this.store.data.downloadJobAdmissions.push({ admissionKey, userId, admittedAt: new Date(now) });
       }
       this.store.data.downloadJobs.push(structuredClone(params.job));
       for (const t of params.tracks) {
@@ -1361,10 +1362,10 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
         await this.store.appendOutboxEvent(ev);
       }
     });
-    if (params.job.userId === null) {
+    if (!params.job.admissionKey) {
       await persist();
     } else {
-      await this.store.withLock(`download-admission:${params.job.userId}`, persist);
+      await this.store.withLock(`download-admission:${params.job.admissionKey}`, persist);
     }
   }
 
