@@ -134,6 +134,30 @@ describe('safe artwork fetch SSRF guards', () => {
     expect(calls).toBe(4);
   });
 
+  it('rejects image content types when the response bytes are not a supported image', async () => {
+    const result = await fetchArtworkSafely('https://art.example/image.jpg', {
+      resolveAddress: async () => ({ address: '93.184.216.34', family: 4 }),
+      request: async () => ({
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+        body: Buffer.from('<html>not an image</html>'),
+      }),
+    });
+    expect(result).toBeNull();
+  });
+
+  it('rejects a content type that conflicts with the detected image format', async () => {
+    const result = await fetchArtworkSafely('https://art.example/image.jpg', {
+      resolveAddress: async () => ({ address: '93.184.216.34', family: 4 }),
+      request: async () => ({
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+        body: imageBody,
+      }),
+    });
+    expect(result).toBeNull();
+  });
+
   it('aborts a request when the overall timeout expires', async () => {
     const result = fetchArtworkSafely('https://art.example/image.jpg', {
       timeoutMs: 5,
@@ -141,6 +165,14 @@ describe('safe artwork fetch SSRF guards', () => {
       request: (_url, signal) => new Promise((_resolve, reject) => {
         signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
       }),
+    });
+    await expect(result).resolves.toBeNull();
+  });
+
+  it('bounds DNS resolution with the overall request timeout', async () => {
+    const result = fetchArtworkSafely('https://art.example/image.jpg', {
+      timeoutMs: 5,
+      resolveAddress: () => new Promise(() => undefined),
     });
     await expect(result).resolves.toBeNull();
   });
