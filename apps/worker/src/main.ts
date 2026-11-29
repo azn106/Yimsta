@@ -112,6 +112,9 @@ export async function processSeparationWorkerJob(params: {
   }
   const inputPath = typeof data.inputPath === 'string' ? data.inputPath : '';
   const outputInstrumentalPath = typeof data.outputInstrumentalPath === 'string' ? data.outputInstrumentalPath : '';
+  if (!trackJobId && !replacementJobId) {
+    throw new Error('Separation queue job is missing its parent download or replacement job id');
+  }
   if (!inputPath || !outputInstrumentalPath) {
     throw new Error('Separation queue job is missing inputPath or outputInstrumentalPath');
   }
