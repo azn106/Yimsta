@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { Queue, Worker } from 'bullmq';
+import { Queue, QueueEvents, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import { assertPreviewModeSafety, createLogger, loadConfig } from '@yimsta/config';
 import { createPgDbHandle } from '@yimsta/db';
@@ -16,11 +16,13 @@ import {
   PgPipelineRepository,
   PipelineRepositoryPort,
   QQMusicProviderAdapter,
+  verifyValidMp3File,
 } from '@yimsta/domain';
 import { AudioEngineClient, CancellationNotConfirmedError } from './audio-engine-client.js';
 import { TrackPipelineProcessor, YtDlpTrackExecutor } from './download-processor.js';
 import { withGlobalGpuLock } from './gpu-lock.js';
 import { LibraryWatcher } from './library-watcher.js';
+import { BullMqSeparationQueue } from './separation-queue.js';
 
 export async function dispatchDownloadWorkerJob(
   processor: Pick<
@@ -49,7 +51,7 @@ export async function dispatchDownloadWorkerJob(
 }
 
 export async function processSeparationWorkerJob(params: {
-  job: { id?: string; name?: string; data: Record<string, unknown>; attemptsMade?: number };
+  job: { id?: string; name: string; data: Record<string, unknown>; attemptsMade?: number };
   audioEngine: AudioEngineClient;
   withGpuLock: <T>(fn: (signal: AbortSignal) => Promise<T>, options?: { signal?: AbortSignal }) => Promise<T>;
   pipelineRepo?: Pick<
@@ -58,16 +60,19 @@ export async function processSeparationWorkerJob(params: {
   >;
   signal?: AbortSignal;
   pollIntervalMs?: number;
-}): Promise<void> {
+}): Promise<string | null> {
   const data = params.job.data ?? {};
   const trackJobId = typeof data.trackJobId === 'string' && data.trackJobId ? data.trackJobId : null;
   const replacementJobId =
     typeof data.replacementJobId === 'string' && data.replacementJobId ? data.replacementJobId : null;
 
-  const checkCancelled = async (): Promise<boolean> => {
-    if (params.signal?.aborted) return true;
-    if (!params.pipelineRepo) return false;
-    if (trackJobId && typeof params.pipelineRepo.findDownloadTrackJob === 'function') {
+  type ParentJobState = 'active' | 'cancelled' | 'superseded';
+  const getParentJobState = async (): Promise<ParentJobState> => {
+    if (!params.pipelineRepo) return params.signal?.aborted ? 'cancelled' : 'active';
+    if (trackJobId) {
+      if (typeof params.pipelineRepo.findDownloadTrackJob !== 'function') {
+        throw new Error('Pipeline repository cannot verify the parent download track state');
+      }
       const found = await params.pipelineRepo.findDownloadTrackJob(trackJobId);
       if (
         !found ||
@@ -76,16 +81,22 @@ export async function processSeparationWorkerJob(params: {
         found.job.status === 'cancelled' ||
         found.job.status === 'cancelling'
       ) {
-        return true;
+        return 'cancelled';
+      }
+      // A child separation must not outlive a failed, completed or otherwise
+      // superseded parent attempt (for example after startup reconciliation).
+      if (found.track.status !== 'processing' || found.job.status !== 'processing') {
+        return 'superseded';
       }
     }
     if (replacementJobId) {
       const rep = await params.pipelineRepo.findReplacementJob(replacementJobId);
       if (!rep || rep.status === 'cancelled' || rep.status === 'cancelling') {
-        return true;
+        return 'cancelled';
       }
+      if (rep.status !== 'separating') return 'superseded';
     }
-    return false;
+    return params.signal?.aborted ? 'cancelled' : 'active';
   };
 
   const finalizeCancelledInRepo = async () => {
@@ -105,9 +116,22 @@ export async function processSeparationWorkerJob(params: {
     }
   };
 
-  if (await checkCancelled()) {
-    await finalizeCancelledInRepo();
-    return;
+  if (params.job.name !== 'separate-instrumental') {
+    throw new Error(`Unsupported separation queue job type: ${params.job.name}`);
+  }
+  const inputPath = typeof data.inputPath === 'string' ? data.inputPath : '';
+  const outputInstrumentalPath = typeof data.outputInstrumentalPath === 'string' ? data.outputInstrumentalPath : '';
+  if (!trackJobId && !replacementJobId) {
+    throw new Error('Separation queue job is missing its parent download or replacement job id');
+  }
+  if (!inputPath || !outputInstrumentalPath) {
+    throw new Error('Separation queue job is missing inputPath or outputInstrumentalPath');
+  }
+
+  const initialParentState = await getParentJobState();
+  if (initialParentState !== 'active') {
+    if (initialParentState === 'cancelled') await finalizeCancelledInRepo();
+    return null;
   }
 
   const attemptNumber = (params.job.attemptsMade ?? 0) + 1;
@@ -127,19 +151,31 @@ export async function processSeparationWorkerJob(params: {
 
   const watchTimer = params.pipelineRepo
     ? setInterval(() => {
-        void checkCancelled()
-          .then((cancelled) => {
-            if (cancelled) abortController.abort();
+        void getParentJobState()
+          .then((state) => {
+            if (state !== 'active') abortController.abort();
           })
           .catch(() => {});
       }, params.pollIntervalMs ?? 500)
     : null;
 
   try {
+    const engineHealth = await params.audioEngine.health();
+    const parentStateAfterHealth = await getParentJobState();
+    if (abortController.signal.aborted || parentStateAfterHealth !== 'active') {
+      if (parentStateAfterHealth === 'cancelled') await finalizeCancelledInRepo();
+      return null;
+    }
+    if (!engineHealth.ok || !engineHealth.cudaAvailable) {
+      throw new Error(
+        'Audio engine GPU separation unavailable; CPU fallback is disabled by policy',
+      );
+    }
+
     const sep = await params.withGpuLock((lockSignal) =>
       params.audioEngine.separateInstrumental({
-        inputPath: String(data.inputPath),
-        outputInstrumentalPath: String(data.outputInstrumentalPath),
+        inputPath,
+        outputInstrumentalPath,
         outputVocalPath: typeof data.outputVocalPath === 'string' ? data.outputVocalPath : undefined,
         requestId,
         title: typeof data.title === 'string' ? data.title : undefined,
@@ -159,21 +195,27 @@ export async function processSeparationWorkerJob(params: {
     );
 
     if (sep.cancelled || sep.code === 'OPERATION_CANCELLED' || abortController.signal.aborted) {
-      await finalizeCancelledInRepo();
-      return;
+      const parentStateAfterSeparation = await getParentJobState();
+      if (parentStateAfterSeparation === 'cancelled') await finalizeCancelledInRepo();
+      if (parentStateAfterSeparation !== 'active') return null;
+      throw new Error('Audio Engine cancelled separation while the parent job remains active');
     }
 
-    if (!sep.ok) {
-      throw new Error(sep.error || sep.code || 'Audio separation failed');
+    if (!sep.ok || !sep.instrumental_mp3_path) {
+      throw new Error(sep.error || sep.code || 'Audio separation did not produce an instrumental file');
     }
+    await verifyValidMp3File(sep.instrumental_mp3_path);
+    return sep.instrumental_mp3_path;
   } catch (err) {
     if (err instanceof CancellationNotConfirmedError) {
       throw err;
     }
-    if (abortController.signal.aborted || (await checkCancelled().catch(() => false))) {
+    const parentStateAfterError = await getParentJobState().catch(() => 'active' as const);
+    if (parentStateAfterError === 'cancelled') {
       await finalizeCancelledInRepo();
-      return;
+      return null;
     }
+    if (parentStateAfterError === 'superseded') return null;
     throw err;
   } finally {
     if (watchTimer) clearInterval(watchTimer);
@@ -295,6 +337,10 @@ async function bootstrap(): Promise<void> {
   const libs = await catalogRepo.listLibraries();
   const defaultLibraryId = libs[0]?.id ?? 1;
 
+  const separationQueue = new Queue('yimsta-separation', { connection: redis });
+  const separationQueueEvents = new QueueEvents('yimsta-separation', { connection: redis });
+  await separationQueueEvents.waitUntilReady();
+
   const trackProcessor = new TrackPipelineProcessor({
     pipelineRepo,
     catalogRepo,
@@ -311,6 +357,7 @@ async function bootstrap(): Promise<void> {
       await redis.publish(channel, eventId);
     },
     withGpuLock: (fn, options) => withGlobalGpuLock(redis, config.audioEngineTimeoutMs, fn, options),
+    separationQueue: new BullMqSeparationQueue(separationQueue, separationQueueEvents),
   });
 
   const startupJobRecon = await trackProcessor.reconcileInterruptedJobsOnStartup();
@@ -354,7 +401,7 @@ async function bootstrap(): Promise<void> {
   const separationWorker = new Worker(
     'yimsta-separation',
     async (job) => {
-      await processSeparationWorkerJob({
+      return processSeparationWorkerJob({
         job: {
           id: job.id,
           name: job.name,
@@ -395,6 +442,8 @@ async function bootstrap(): Promise<void> {
     await downloadWorker.close();
     await separationWorker.close();
     await scanWorker.close();
+    await separationQueueEvents.close();
+    await separationQueue.close();
     await downloadQueue.close();
     await redis.quit();
     await dbHandle.close();

@@ -678,6 +678,9 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
     const engine = new AudioEngineClient('http://audio.local:8000', 5000, async (input, init) => {
       const url = String(input);
       const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (url.endsWith('/health')) {
+        return new Response(JSON.stringify({ ok: true, cuda_available: true }), { status: 200 });
+      }
       if (url.endsWith('/separate')) {
         sepReqId = body.request_id;
         return new Promise<Response>((r) => {
@@ -697,6 +700,7 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
     const jobPromise = processSeparationWorkerJob({
       job: {
         id: 'sep-job-1',
+        name: 'separate-instrumental',
         data: {
           trackJobId: track.id,
           inputPath: '/tmp/in.mp3',
@@ -728,13 +732,166 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
     });
     resolveSeparate(new Response(JSON.stringify({ ok: false, cancelled: true, code: 'OPERATION_CANCELLED' }), { status: 409 }));
 
-    await expect(jobPromise).resolves.toBeUndefined();
+    await expect(jobPromise).resolves.toBeNull();
     expect(releaseGpu).toBe(true);
     expect((await pipelineRepo.findDownloadJob(created.job.id))?.job.status).toBe('cancelled');
     expect((await pipelineRepo.findDownloadJob(created.job.id))?.tracks[0].status).toBe('cancelled');
   });
 
-  it('11) YtDlpTrackExecutor terminates spawned child and descendant process group on abort', async () => {
+  it('10) separation queue worker returns only a verified instrumental output path', async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'yimsta-separation-result-'));
+    tempDirs.push(tmpRoot);
+    const outputPath = path.join(tmpRoot, 'instrumental.mp3');
+    const samplePath = resolveSampleMp3();
+    const engine = new AudioEngineClient('http://audio.local:8000', 5000, async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/health')) {
+        return new Response(JSON.stringify({ ok: true, cuda_available: true }), { status: 200 });
+      }
+      if (url.endsWith('/separate')) {
+        const body = JSON.parse(String(init?.body || '{}'));
+        await fs.copyFile(samplePath, body.output_instrumental_path);
+        return new Response(JSON.stringify({
+          ok: true,
+          instrumental_mp3_path: body.output_instrumental_path,
+        }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+    const result = await processSeparationWorkerJob({
+      job: {
+        id: 'sep-result-1',
+        name: 'separate-instrumental',
+        data: {
+          trackJobId: 'track-separation-result-1',
+          inputPath: samplePath,
+          outputInstrumentalPath: outputPath,
+          requestId: 'sep-result-request-1',
+        },
+      },
+      audioEngine: engine,
+      withGpuLock: async (fn, options) => fn(options?.signal ?? new AbortController().signal),
+    });
+    expect(result).toBe(outputPath);
+    expect(await fs.readFile(outputPath)).toHaveLength((await fs.readFile(samplePath)).length);
+  });
+
+  it('11) production processor delegates instrumental separation to the queue port', async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'yimsta-separation-producer-route-'));
+    tempDirs.push(tmpRoot);
+    const engineFetch = vi.fn(async () => new Response('{}', { status: 404 }));
+    const engine = new AudioEngineClient('http://audio.local:8000', 5000, engineFetch as typeof fetch);
+    const h = await makeHarness('separation-queue-route', engine);
+    const outputPath = path.join(tmpRoot, 'queued-instrumental.mp3');
+    const separate = vi.fn(async () => {
+      await fs.copyFile(h.sample, outputPath);
+      return outputPath;
+    });
+    (h.processor as any).deps.separationQueue = { separate };
+
+    const result = await (h.processor as any).runInstrumentalSeparation({
+      trackJobId: 'track-queue-route',
+      inputPath: h.sample,
+      outputInstrumentalPath: outputPath,
+      requestId: 'track-queue-route-attempt-1',
+      title: 'Snooze',
+      artist: 'SZA',
+    });
+
+    expect(result).toBe(outputPath);
+    expect(separate).toHaveBeenCalledWith(expect.objectContaining({
+      trackJobId: 'track-queue-route',
+      requestId: 'track-queue-route-attempt-1',
+    }));
+    expect(engineFetch).not.toHaveBeenCalled();
+  });
+
+  it('12) separation worker rejects jobs without a durable parent identity', async () => {
+    const engine = new AudioEngineClient('http://audio.local:8000', 5000, vi.fn() as typeof fetch);
+    await expect(processSeparationWorkerJob({
+      job: {
+        id: 'sep-orphan',
+        name: 'separate-instrumental',
+        data: {
+          inputPath: '/tmp/input.mp3',
+          outputInstrumentalPath: '/tmp/output.mp3',
+        },
+      },
+      audioEngine: engine,
+      withGpuLock: async (fn, options) => fn(options?.signal ?? new AbortController().signal),
+    })).rejects.toThrow(/parent download or replacement job id/);
+  });
+
+  it('13) stale separation work stops without changing an already failed parent job', async () => {
+    const findDownloadTrackJob = vi.fn(async () => ({
+      track: { status: 'failed' },
+      job: { status: 'failed' },
+    }));
+    const finalizeCancelledDownloadTrack = vi.fn(async () => null);
+    const pipelineRepo = {
+      findDownloadTrackJob,
+      finalizeCancelledDownloadTrack,
+    };
+    const engineFetch = vi.fn(async () => new Response('{}', { status: 404 }));
+    const engine = new AudioEngineClient('http://audio.local:8000', 5000, engineFetch as typeof fetch);
+    const withGpuLock = vi.fn(async (fn: (signal: AbortSignal) => Promise<unknown>) =>
+      fn(new AbortController().signal),
+    );
+
+    await expect(processSeparationWorkerJob({
+      job: {
+        id: 'sep-stale-parent',
+        name: 'separate-instrumental',
+        data: {
+          trackJobId: 'track-already-failed',
+          inputPath: '/tmp/input.mp3',
+          outputInstrumentalPath: '/tmp/output.mp3',
+        },
+      },
+      audioEngine: engine,
+      withGpuLock: withGpuLock as any,
+      pipelineRepo: pipelineRepo as any,
+    })).resolves.toBeNull();
+
+    expect(engineFetch).not.toHaveBeenCalled();
+    expect(withGpuLock).not.toHaveBeenCalled();
+    expect(finalizeCancelledDownloadTrack).not.toHaveBeenCalled();
+  });
+
+  it('14) stale replacement separation stops after its parent leaves separating state', async () => {
+    const findReplacementJob = vi.fn(async () => ({ status: 'completed' }));
+    const updateReplacementJob = vi.fn(async () => null);
+    const pipelineRepo = { findReplacementJob, updateReplacementJob };
+    const engineFetch = vi.fn(async () => new Response('{}', { status: 404 }));
+    const engine = new AudioEngineClient('http://audio.local:8000', 5000, engineFetch as typeof fetch);
+    const withGpuLock = vi.fn(async (fn: (signal: AbortSignal) => Promise<unknown>) =>
+      fn(new AbortController().signal),
+    );
+    const shutdownController = new AbortController();
+    shutdownController.abort();
+
+    await expect(processSeparationWorkerJob({
+      job: {
+        id: 'sep-stale-replacement',
+        name: 'separate-instrumental',
+        data: {
+          replacementJobId: 'replacement-already-completed',
+          inputPath: '/tmp/input.mp3',
+          outputInstrumentalPath: '/tmp/output.mp3',
+        },
+      },
+      audioEngine: engine,
+      withGpuLock: withGpuLock as any,
+      pipelineRepo: pipelineRepo as any,
+      signal: shutdownController.signal,
+    })).resolves.toBeNull();
+
+    expect(engineFetch).not.toHaveBeenCalled();
+    expect(withGpuLock).not.toHaveBeenCalled();
+    expect(updateReplacementJob).not.toHaveBeenCalled();
+  });
+
+  it('15) YtDlpTrackExecutor terminates spawned child and descendant process group on abort', async () => {
     if (process.platform === 'win32') return;
 
     const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'yimsta-ytdlp-pg-'));

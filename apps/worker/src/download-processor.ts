@@ -187,6 +187,30 @@ function execProcessGroupCommand(
   });
 }
 
+export interface InstrumentalSeparationParams {
+  trackJobId?: string;
+  replacementJobId?: string;
+  inputPath: string;
+  outputInstrumentalPath: string;
+  requestId?: string;
+  title: string;
+  artist: string;
+  album?: string;
+  albumArtist?: string;
+  track?: string;
+  disc?: string;
+  date?: string;
+  genre?: string;
+  isrc?: string;
+  artworkPath?: string;
+  bitrate?: string;
+  signal?: AbortSignal;
+}
+
+export interface SeparationQueuePort {
+  separate(params: InstrumentalSeparationParams): Promise<string | null>;
+}
+
 export interface TrackDownloadExecutor {
   downloadAudio(params: {
     track: DownloadTrackJobRecord;
@@ -556,6 +580,7 @@ export class TrackPipelineProcessor {
       notifyOutbox?: (channel: string, eventId: string) => Promise<void>;
       notifyReplacement?: (job: ReplacementJobRecord) => Promise<void> | void;
       withGpuLock?: <T>(fn: (signal: AbortSignal) => Promise<T>, options?: { signal?: AbortSignal }) => Promise<T>;
+      separationQueue?: SeparationQueuePort;
       previewMode?: boolean;
       fetchFn?: typeof fetch;
       /** Explicit artwork transport override for isolated tests; production defaults to the SSRF-safe transport. */
@@ -664,23 +689,7 @@ export class TrackPipelineProcessor {
     return fetchArtworkSafely(artworkUrl);
   }
 
-  private async runInstrumentalSeparation(params: {
-    inputPath: string;
-    outputInstrumentalPath: string;
-    requestId?: string;
-    title: string;
-    artist: string;
-    album?: string;
-    albumArtist?: string;
-    track?: string;
-    disc?: string;
-    date?: string;
-    genre?: string;
-    isrc?: string;
-    artworkPath?: string;
-    bitrate?: string;
-    signal?: AbortSignal;
-  }): Promise<string | null> {
+  private async runInstrumentalSeparation(params: InstrumentalSeparationParams): Promise<string | null> {
     if (params.signal?.aborted) {
       throw new JobCancelledError(params.requestId ?? 'separation');
     }
@@ -697,6 +706,20 @@ export class TrackPipelineProcessor {
       }
       await verifyValidMp3File(params.outputInstrumentalPath);
       return params.outputInstrumentalPath;
+    }
+
+    if (this.deps.separationQueue) {
+      const separatedPath = await this.deps.separationQueue.separate(params);
+      if (params.signal?.aborted || !separatedPath) {
+        throw new JobCancelledError(params.requestId ?? 'separation');
+      }
+      await verifyValidMp3File(separatedPath);
+      return separatedPath;
+    }
+
+    // Inline execution is retained only for isolated unit tests. Production must use the dedicated BullMQ worker.
+    if (process.env.NODE_ENV !== 'test') {
+      throw new Error('Dedicated separation queue is not configured; refusing inline production separation');
     }
 
     const engineHealth = await this.deps.audioEngine.health();
@@ -1387,6 +1410,7 @@ export class TrackPipelineProcessor {
             (trackYear ? String(trackYear) : undefined);
 
           const separatedPath = await this.runInstrumentalSeparation({
+            trackJobId: track.id,
             inputPath: activatedOrig.activePath,
             outputInstrumentalPath: stagedInstPath,
             requestId: nextSeparationRequestId(),
@@ -1777,6 +1801,7 @@ export class TrackPipelineProcessor {
 
         stagedInstrumentalPath = path.join(stagingDir, `${baseFilename} (Instrumental).mp3`);
         await this.runInstrumentalSeparation({
+          replacementJobId: job.id,
           inputPath: stagedMainPath,
           outputInstrumentalPath: stagedInstrumentalPath,
           requestId: `rep-audio-${job.id}-att-${attemptNum}-${++separationSeq}`,
@@ -2277,6 +2302,7 @@ export class TrackPipelineProcessor {
       await this.assertReplacementNotCancelled(job.id, abortController.signal);
 
       await this.runInstrumentalSeparation({
+        replacementJobId: job.id,
         inputPath: sourceOriginalPath,
         outputInstrumentalPath: stagedInstrumentalPath,
         requestId: `rep-inst-${job.id}-att-${attemptNum}-${++separationSeq}`,

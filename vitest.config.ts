@@ -11,6 +11,7 @@ export default defineConfig({
       '@yimsta/contracts': path.resolve(root, 'packages/contracts/dist/index.js'),
       '@yimsta/db': path.resolve(root, 'packages/db/dist/index.js'),
       '@yimsta/domain': path.resolve(root, 'packages/domain/dist/index.js'),
+      bullmq: path.resolve(root, 'apps/worker/node_modules/bullmq'),
       ioredis: path.resolve(root, 'apps/api/node_modules/ioredis'),
     },
   },
