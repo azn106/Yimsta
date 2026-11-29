@@ -77,7 +77,7 @@ describe('BullMqSeparationQueue', () => {
   });
 
   it('joins a concurrent producer retry when another producer already moved the child job', async () => {
-    const getState = vi.fn().mockResolvedValueOnce('failed').mockResolvedValueOnce('active');
+    const getState = vi.fn().mockResolvedValueOnce('failed').mockResolvedValueOnce('completed');
     const job = {
       getState,
       retry: vi.fn().mockRejectedValue(new Error('Job is no longer failed')),
