@@ -25,17 +25,28 @@ import type {
   UserRecord,
   UserSessionRecord,
 } from '@yimsta/db';
-import { PgOutboxStore, acquirePgAdvisoryXactLock } from '@yimsta/db';
+import {
+  PgOutboxStore,
+  acquirePgAdvisoryXactLock,
+  deriveAdvisoryLockPair,
+} from '@yimsta/db';
 import { DomainAuthError, type UserRepositoryPort } from './auth-service.js';
 import { StaleReplacementError, type MediaAssetRepositoryPort } from './media-storage.js';
 import { SessionDomainError, type SessionRepositoryPort } from './session-coordinator.js';
 import type { CatalogRepositoryPort } from './catalog-service.js';
 import {
+  ActiveReplacementConflictError,
   DEFAULT_RUNTIME_PIPELINE_SETTINGS,
   getAllowedDownloadTrackSourceStatuses,
   type PipelineRepositoryPort,
   type RuntimePipelineSettings,
 } from './pipeline-service.js';
+
+async function connectReplacementLockClient(db: DbHandle) {
+  return db.pool.connect();
+}
+
+type ReplacementLockClient = Awaited<ReturnType<typeof connectReplacementLockClient>>;
 
 export class PgUserRepository implements UserRepositoryPort {
   constructor(private readonly db: DbHandle) {}
@@ -1910,6 +1921,14 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
 
 export class PgPipelineRepository implements PipelineRepositoryPort {
   private readonly outboxStore: PgOutboxStore;
+  private readonly replacementSongLocks = new Map<
+    number,
+    {
+      client: ReplacementLockClient;
+      abortController: AbortController;
+      onConnectionFailure: () => void;
+    }
+  >();
 
   constructor(private readonly db: DbHandle) {
     this.outboxStore = new PgOutboxStore(db);
@@ -2268,29 +2287,85 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
   }
 
   async createReplacementJob(job: ReplacementJobRecord): Promise<ReplacementJobRecord> {
-    const res = await this.db.query(
-      `INSERT INTO replacement_jobs (
-        id, song_id, type, youtube_url, re_separate_instrumental, refetch_lyrics,
-        status, progress, message, error, rollback_error, post_commit_error
-      )
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-       RETURNING *`,
-      [
-        job.id,
-        job.songId,
-        job.type ?? 'replace_audio',
-        job.youtubeUrl ?? null,
-        job.reSeparateInstrumental,
-        job.refetchLyrics,
-        job.status,
-        job.progress ?? 0,
-        job.message ?? null,
-        job.error ?? null,
-        job.rollbackError ?? null,
-        job.postCommitError ?? null,
-      ],
-    );
-    return this.mapReplacementJob(res.rows[0]);
+    return this.db.withTransaction(async (_tx, client) => {
+      // Serialize admission per song. The partial unique index remains the
+      // final invariant for writes that do not use this repository.
+      await acquirePgAdvisoryXactLock(client, `yimsta:replacement-admission:${job.songId}`);
+      const active = await client.query<{ id: string }>(
+        `SELECT id FROM replacement_jobs
+         WHERE song_id = $1
+           AND status IN ('queued','downloading','processing','separating','finalising','cancelling')
+         ORDER BY created_at DESC
+         LIMIT 1
+         FOR UPDATE`,
+        [job.songId],
+      );
+      if (active.rows[0]) {
+        throw new ActiveReplacementConflictError(job.songId, active.rows[0].id);
+      }
+      const res = await client.query(
+        `INSERT INTO replacement_jobs (
+          id, song_id, type, youtube_url, re_separate_instrumental, refetch_lyrics,
+          status, progress, message, error, rollback_error, post_commit_error
+        )
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+         RETURNING *`,
+        [
+          job.id,
+          job.songId,
+          job.type ?? 'replace_audio',
+          job.youtubeUrl ?? null,
+          job.reSeparateInstrumental,
+          job.refetchLyrics,
+          job.status,
+          job.progress ?? 0,
+          job.message ?? null,
+          job.error ?? null,
+          job.rollbackError ?? null,
+          job.postCommitError ?? null,
+        ],
+      );
+      return this.mapReplacementJob(res.rows[0]);
+    });
+  }
+
+  async acquireReplacementSongLock(songId: number): Promise<AbortSignal> {
+    let client: ReplacementLockClient | null = null;
+    let onConnectionFailure: (() => void) | null = null;
+    const abortController = new AbortController();
+    try {
+      client = await this.db.pool.connect();
+      onConnectionFailure = () => abortController.abort();
+      client.on('error', onConnectionFailure);
+      client.on('end', onConnectionFailure);
+      const [classId, objectId] = deriveAdvisoryLockPair(`yimsta:replacement-worker:${songId}`);
+      // Wait on PostgreSQL rather than acknowledging a queued replacement while
+      // the previous job is still releasing its lock during final cleanup.
+      await client.query('SELECT pg_advisory_lock($1, $2)', [classId, objectId]);
+      this.replacementSongLocks.set(songId, { client, abortController, onConnectionFailure });
+      return abortController.signal;
+    } catch (error) {
+      if (client && onConnectionFailure) {
+        client.removeListener('error', onConnectionFailure);
+        client.removeListener('end', onConnectionFailure);
+      }
+      client?.release();
+      throw error;
+    }
+  }
+
+  async releaseReplacementSongLock(songId: number): Promise<void> {
+    const lock = this.replacementSongLocks.get(songId);
+    if (!lock) return;
+    this.replacementSongLocks.delete(songId);
+    lock.client.removeListener('error', lock.onConnectionFailure);
+    lock.client.removeListener('end', lock.onConnectionFailure);
+    try {
+      const [classId, objectId] = deriveAdvisoryLockPair(`yimsta:replacement-worker:${songId}`);
+      await lock.client.query('SELECT pg_advisory_unlock($1, $2)', [classId, objectId]);
+    } finally {
+      lock.client.release();
+    }
   }
 
   async listReplacementJobs(songId?: number): Promise<ReplacementJobRecord[]> {

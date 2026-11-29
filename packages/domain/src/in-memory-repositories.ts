@@ -30,6 +30,7 @@ import { StaleReplacementError, type MediaAssetRepositoryPort } from './media-st
 import { SessionDomainError, type SessionRepositoryPort } from './session-coordinator.js';
 import type { CatalogRepositoryPort } from './catalog-service.js';
 import {
+  ActiveReplacementConflictError,
   ACTIVE_REPLACEMENT_STATUSES,
   DEFAULT_RUNTIME_PIPELINE_SETTINGS,
   getAllowedDownloadTrackSourceStatuses,
@@ -1285,6 +1286,12 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
 }
 
 export class InMemoryPipelineRepository implements PipelineRepositoryPort {
+  private readonly replacementSongLocks = new Map<
+    number,
+    { controller: AbortController; release: () => void; tail: Promise<void> }
+  >();
+  private readonly replacementSongLockTails = new Map<number, Promise<void>>();
+
   constructor(private readonly store: InMemoryYimstaStore) {}
 
   async createDownloadJobWithTracksAndOutbox(params: {
@@ -1544,6 +1551,13 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
   }
 
   async createReplacementJob(job: ReplacementJobRecord): Promise<ReplacementJobRecord> {
+    const active = this.store.data.replacementJobs.find(
+      (replacement) =>
+        replacement.songId === job.songId && ACTIVE_REPLACEMENT_STATUSES.has(replacement.status),
+    );
+    if (active) {
+      throw new ActiveReplacementConflictError(job.songId, active.id);
+    }
     const normalized: ReplacementJobRecord = {
       ...structuredClone(job),
       type: job.type ?? 'replace_audio',
@@ -1554,6 +1568,31 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
     };
     this.store.data.replacementJobs.push(normalized);
     return structuredClone(normalized);
+  }
+
+  async acquireReplacementSongLock(songId: number): Promise<AbortSignal> {
+    const previous = this.replacementSongLockTails.get(songId) ?? Promise.resolve();
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(() => hold);
+    this.replacementSongLockTails.set(songId, tail);
+    await previous;
+
+    const controller = new AbortController();
+    this.replacementSongLocks.set(songId, { controller, release, tail });
+    return controller.signal;
+  }
+
+  async releaseReplacementSongLock(songId: number): Promise<void> {
+    const lock = this.replacementSongLocks.get(songId);
+    if (!lock) return;
+    this.replacementSongLocks.delete(songId);
+    lock.release();
+    if (this.replacementSongLockTails.get(songId) === lock.tail) {
+      this.replacementSongLockTails.delete(songId);
+    }
   }
 
   async listReplacementJobs(songId?: number): Promise<ReplacementJobRecord[]> {

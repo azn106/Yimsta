@@ -539,7 +539,6 @@ async function atomicInstallFile(stagedPath: string, destinationPath: string): P
  * NEVER directly mutates room queue or session tables.
  */
 export class TrackPipelineProcessor {
-  private readonly songLocks = new Map<number, string>();
   private readonly activeAbortControllers = new Set<AbortController>();
 
   constructor(
@@ -591,19 +590,6 @@ export class TrackPipelineProcessor {
       external.removeEventListener('abort', onExternalAbort);
       this.activeAbortControllers.delete(controller);
     };
-  }
-
-  private tryAcquireSongLock(songId: number): string | null {
-    if (this.songLocks.has(songId)) return null;
-    const token = crypto.randomUUID();
-    this.songLocks.set(songId, token);
-    return token;
-  }
-
-  private releaseSongLock(songId: number, token: string): void {
-    if (this.songLocks.get(songId) === token) {
-      this.songLocks.delete(songId);
-    }
   }
 
   private async findTrackWithJob(trackJobId: string): Promise<{
@@ -1623,15 +1609,32 @@ export class TrackPipelineProcessor {
       return;
     }
 
-    const lockToken = this.tryAcquireSongLock(song.id);
-    if (!lockToken) {
-      const conflictMsg = `Concurrent replacement lock active for song ${song.id}`;
-      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
-        status: 'failed',
-        progress: 0,
-        message: conflictMsg,
-        error: conflictMsg,
-      });
+    // A PostgreSQL session advisory lock fences this song across every worker
+    // process. A duplicate BullMQ delivery is a no-op, not a failed replacement.
+    const lockSignal = await this.deps.pipelineRepo.acquireReplacementSongLock(song.id);
+    if (!lockSignal) return;
+    let latestJob: ReplacementJobRecord | null;
+    try {
+      latestJob = await this.deps.pipelineRepo.findReplacementJob(job.id);
+    } catch (error) {
+      await this.deps.pipelineRepo.releaseReplacementSongLock(song.id);
+      throw error;
+    }
+    if (!latestJob || ['ready', 'completed', 'failed', 'cancelled'].includes(latestJob.status)) {
+      await this.deps.pipelineRepo.releaseReplacementSongLock(song.id);
+      return;
+    }
+    if (latestJob.status === 'cancelling') {
+      try {
+        await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+          status: 'cancelled',
+          progress: 0,
+          message: 'Replacement cancelled',
+          error: null,
+        });
+      } finally {
+        await this.deps.pipelineRepo.releaseReplacementSongLock(song.id);
+      }
       return;
     }
 
@@ -1646,6 +1649,8 @@ export class TrackPipelineProcessor {
 
     const abortController = new AbortController();
     const unlinkAbort = this.linkExternalAbort(abortController, opts?.signal);
+    // Losing the PostgreSQL session lock aborts this worker before media activation.
+    const unlinkLockAbort = this.linkExternalAbort(abortController, lockSignal);
     const attemptNum = opts?.attemptNumber ?? 1;
     let separationSeq = 0;
     const cancelWatch = setInterval(() => {
@@ -2125,11 +2130,12 @@ export class TrackPipelineProcessor {
     } finally {
       clearInterval(cancelWatch);
       unlinkAbort();
+      unlinkLockAbort();
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
       if (!rollbackFailed) {
         await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
       }
-      this.releaseSongLock(song.id, lockToken);
+      await this.deps.pipelineRepo.releaseReplacementSongLock(song.id);
     }
   }
 
@@ -2165,15 +2171,32 @@ export class TrackPipelineProcessor {
       return;
     }
 
-    const lockToken = this.tryAcquireSongLock(song.id);
-    if (!lockToken) {
-      const conflictMsg = `Concurrent replacement lock active for song ${song.id}`;
-      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
-        status: 'failed',
-        progress: 0,
-        message: conflictMsg,
-        error: conflictMsg,
-      });
+    // A PostgreSQL session advisory lock fences this song across every worker
+    // process. A duplicate BullMQ delivery is a no-op, not a failed replacement.
+    const lockSignal = await this.deps.pipelineRepo.acquireReplacementSongLock(song.id);
+    if (!lockSignal) return;
+    let latestJob: ReplacementJobRecord | null;
+    try {
+      latestJob = await this.deps.pipelineRepo.findReplacementJob(job.id);
+    } catch (error) {
+      await this.deps.pipelineRepo.releaseReplacementSongLock(song.id);
+      throw error;
+    }
+    if (!latestJob || ['ready', 'completed', 'failed', 'cancelled'].includes(latestJob.status)) {
+      await this.deps.pipelineRepo.releaseReplacementSongLock(song.id);
+      return;
+    }
+    if (latestJob.status === 'cancelling') {
+      try {
+        await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+          status: 'cancelled',
+          progress: 0,
+          message: 'Instrumental regeneration cancelled',
+          error: null,
+        });
+      } finally {
+        await this.deps.pipelineRepo.releaseReplacementSongLock(song.id);
+      }
       return;
     }
 
@@ -2188,6 +2211,8 @@ export class TrackPipelineProcessor {
 
     const abortController = new AbortController();
     const unlinkAbort = this.linkExternalAbort(abortController, opts?.signal);
+    // Losing the PostgreSQL session lock aborts this worker before media activation.
+    const unlinkLockAbort = this.linkExternalAbort(abortController, lockSignal);
     const attemptNum = opts?.attemptNumber ?? 1;
     let separationSeq = 0;
     const cancelWatch = setInterval(() => {
@@ -2514,11 +2539,12 @@ export class TrackPipelineProcessor {
     } finally {
       clearInterval(cancelWatch);
       unlinkAbort();
+      unlinkLockAbort();
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
       if (!rollbackFailed) {
         await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
       }
-      this.releaseSongLock(song.id, lockToken);
+      await this.deps.pipelineRepo.releaseReplacementSongLock(song.id);
     }
   }
 

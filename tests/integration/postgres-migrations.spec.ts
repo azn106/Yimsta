@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPgDbHandle, runMigrations } from '../../packages/db/src/pg-client.js';
+import { ActiveReplacementConflictError } from '../../packages/domain/src/pipeline-service.js';
+import { PgPipelineRepository } from '../../packages/domain/src/pg-repositories.js';
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 
@@ -79,7 +81,65 @@ async function seedRoomSession(
 describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('applies the complete schema (0000-0007) to an empty isolated schema and is safely repeatable', async () => {
+  it('serializes same-song replacement admission and worker execution across repository instances', async () => {
+    await withIsolatedSchema(async (scoped) => {
+      await runMigrations(scoped.pool);
+      const first = await seedMinimalCatalog(scoped, 'replacement-lock-a');
+      const second = await seedMinimalCatalog(scoped, 'replacement-lock-b');
+      const repoA = new PgPipelineRepository(scoped);
+      const repoB = new PgPipelineRepository(scoped);
+      const now = new Date();
+      const makeJob = (id: string, songId: number) => ({
+        id,
+        songId,
+        type: 'replace_instrumental' as const,
+        youtubeUrl: null,
+        reSeparateInstrumental: true,
+        refetchLyrics: false,
+        status: 'queued' as const,
+        progress: 0,
+        message: 'queued',
+        error: null,
+        rollbackError: null,
+        postCommitError: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const admission = await Promise.allSettled([
+        repoA.createReplacementJob(makeJob('rep-concurrent-a', first.songId)),
+        repoB.createReplacementJob(makeJob('rep-concurrent-b', first.songId)),
+      ]);
+      expect(admission.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+      const rejected = admission.find((result) => result.status === 'rejected');
+      expect(rejected?.status).toBe('rejected');
+      if (rejected?.status === 'rejected') {
+        expect(rejected.reason).toBeInstanceOf(ActiveReplacementConflictError);
+      }
+
+      // A different song is independent and can be admitted concurrently.
+      await expect(
+        repoB.createReplacementJob(makeJob('rep-independent-song', second.songId)),
+      ).resolves.toMatchObject({ songId: second.songId, status: 'queued' });
+
+      // PostgreSQL session advisory locks fence separate repository/worker instances.
+      const firstLockSignal = await repoA.acquireReplacementSongLock(first.songId);
+      expect(firstLockSignal.aborted).toBe(false);
+      let secondLockAcquired = false;
+      const secondLockPromise = repoB.acquireReplacementSongLock(first.songId).then((signal) => {
+        secondLockAcquired = true;
+        return signal;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(secondLockAcquired).toBe(false);
+      await repoA.releaseReplacementSongLock(first.songId);
+      const secondLockSignal = await secondLockPromise;
+      expect(secondLockSignal.aborted).toBe(false);
+      await repoB.releaseReplacementSongLock(first.songId);
+    });
+  });
+
+  it('applies the complete schema (0000-0008) to an empty isolated schema and is safely repeatable', async () => {
     await withIsolatedSchema(async (scoped) => {
       await runMigrations(scoped.pool);
 
@@ -124,7 +184,14 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const migrationCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(migrationCount.rows[0]?.count).toBe('8');
+      expect(migrationCount.rows[0]?.count).toBe('9');
+
+      const replacementIndex = await scoped.query<{ indexname: string }>(
+        `SELECT indexname FROM pg_indexes
+          WHERE schemaname = current_schema()
+            AND indexname = 'replacement_jobs_one_active_per_song_uidx'`,
+      );
+      expect(replacementIndex.rowCount).toBe(1);
 
       const requiredColumns = await scoped.query<{ table_name: string; column_name: string }>(
         `SELECT table_name, column_name
@@ -342,7 +409,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const repeatedCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(repeatedCount.rows[0]?.count).toBe('8');
+      expect(repeatedCount.rows[0]?.count).toBe('9');
     });
   });
 
@@ -370,7 +437,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const migrationCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(migrationCount.rows[0]?.count).toBe('8');
+      expect(migrationCount.rows[0]?.count).toBe('9');
     });
   });
 
@@ -739,7 +806,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
     });
   });
 
-  it('upgrades a database with original 0000-0005 applied via runMigrations(), skips 0005 without checksum error, reconciles legacy rows, and enforces 0006 idempotently', async () => {
+  it('upgrades a database with original 0000-0005 applied via runMigrations(), skips 0005 without checksum error, reconciles legacy rows, and enforces 0006-0008 idempotently', async () => {
     await withIsolatedSchema(async (scoped) => {
       await scoped.query(`
         CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -809,6 +876,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         ...priorFiles,
         '0006_download_track_jobs_session_integrity.sql',
         '0007_job_cancellation_lifecycle.sql',
+        '0008_replacement_job_concurrency.sql',
       ]);
       const checksumByVersion = new Map(appliedRows.rows.map((r) => [r.version, r.checksum]));
       for (const file of priorFiles) {

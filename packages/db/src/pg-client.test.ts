@@ -34,7 +34,7 @@ function createFakePool(applied = new Map<string, string>()) {
 describe('runMigrations', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('applies all numbered migrations 0000-0007 in order and records checksums', async () => {
+  it('applies all numbered migrations 0000-0008 in order and records checksums', async () => {
     const fake = createFakePool();
     await runMigrations(fake.pool);
 
@@ -47,6 +47,7 @@ describe('runMigrations', () => {
       '0005_final_integrity_corrections.sql',
       '0006_download_track_jobs_session_integrity.sql',
       '0007_job_cancellation_lifecycle.sql',
+      '0008_replacement_job_concurrency.sql',
     ]);
 
     const migrationSql = fake.statements.filter(
@@ -58,9 +59,10 @@ describe('runMigrations', () => {
         sql.startsWith('-- 0004_database_finalisation_and_indexes.sql') ||
         sql.startsWith('-- 0005_final_integrity_corrections.sql') ||
         sql.startsWith('-- 0006_download_track_jobs_session_integrity.sql') ||
-        sql.startsWith('-- 0007_job_cancellation_lifecycle.sql'),
+        sql.startsWith('-- 0007_job_cancellation_lifecycle.sql') ||
+        sql.startsWith('-- 0008_replacement_job_concurrency.sql'),
     );
-    expect(migrationSql).toHaveLength(8);
+    expect(migrationSql).toHaveLength(9);
 
     expect(fake.client.release).toHaveBeenCalledOnce();
     expect(fake.client.query).toHaveBeenCalledWith('SELECT pg_advisory_lock($1, $2)', [190352, 1]);
@@ -84,7 +86,8 @@ describe('runMigrations', () => {
           sql.startsWith('-- 0004_database_finalisation_and_indexes.sql') ||
           sql.startsWith('-- 0005_final_integrity_corrections.sql') ||
           sql.startsWith('-- 0006_download_track_jobs_session_integrity.sql') ||
-          sql.startsWith('-- 0007_job_cancellation_lifecycle.sql'),
+          sql.startsWith('-- 0007_job_cancellation_lifecycle.sql') ||
+          sql.startsWith('-- 0008_replacement_job_concurrency.sql'),
       ),
     ).toBe(false);
   });
@@ -115,7 +118,7 @@ describe('runMigrations', () => {
     expect(fake.client.release).toHaveBeenCalledOnce();
   });
 
-  it('verifies migration 0004/0005/0006/0007 safety rules and Drizzle schema parity', async () => {
+  it('verifies migration 0004-0008 safety rules and Drizzle schema parity', async () => {
     const migrationsDir = path.resolve(import.meta.dirname, '../migrations');
     const sql0004 = await fs.readFile(
       path.join(migrationsDir, '0004_database_finalisation_and_indexes.sql'),
@@ -131,6 +134,10 @@ describe('runMigrations', () => {
     );
     const sql0007 = await fs.readFile(
       path.join(migrationsDir, '0007_job_cancellation_lifecycle.sql'),
+      'utf8',
+    );
+    const sql0008 = await fs.readFile(
+      path.join(migrationsDir, '0008_replacement_job_concurrency.sql'),
       'utf8',
     );
 
@@ -152,6 +159,8 @@ describe('runMigrations', () => {
     expect(sql0007).toContain('chk_download_track_jobs_status');
     expect(sql0007).toContain('chk_replacement_jobs_status');
     expect(sql0007).toContain("'cancelling'");
+    expect(sql0008).toContain('replacement_jobs_one_active_per_song_uidx');
+    expect(sql0008).toContain("'cancelling'");
 
     // Keep 0005 original integrity boundaries and move queue_item/session CHECK to 0006
     expect(sql0005).not.toContain('chk_download_track_jobs_queue_item_requires_session');
@@ -287,6 +296,7 @@ describe('runMigrations', () => {
       'idx_media_assets_replacement_job',
       'queue_items_one_playing_per_session_uidx',
       'media_assets_one_active_per_variant_uidx',
+      'replacement_jobs_one_active_per_song_uidx',
     ]) {
       expect(drizzleIndexNames.has(idx), `Missing Drizzle index ${idx}`).toBe(true);
     }
