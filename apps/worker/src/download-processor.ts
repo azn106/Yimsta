@@ -556,7 +556,7 @@ export class TrackPipelineProcessor {
       logger: YimstaLogger;
       notifyOutbox?: (channel: string, eventId: string) => Promise<void>;
       notifyReplacement?: (job: ReplacementJobRecord) => Promise<void> | void;
-      withGpuLock?: <T>(fn: () => Promise<T>) => Promise<T>;
+      withGpuLock?: <T>(fn: (signal: AbortSignal) => Promise<T>, options?: { signal?: AbortSignal }) => Promise<T>;
       previewMode?: boolean;
       fetchFn?: typeof fetch;
       /** Explicit artwork transport override for isolated tests; production defaults to the SSRF-safe transport. */
@@ -723,8 +723,8 @@ export class TrackPipelineProcessor {
       );
     }
 
-    const runGpu = this.deps.withGpuLock ?? ((fn) => fn());
-    const sep = await runGpu(() =>
+    const runGpu = this.deps.withGpuLock ?? ((fn) => fn(new AbortController().signal));
+    const sep = await runGpu((lockSignal) =>
       this.deps.audioEngine.separateInstrumental({
         inputPath: params.inputPath,
         outputInstrumentalPath: params.outputInstrumentalPath,
@@ -740,8 +740,9 @@ export class TrackPipelineProcessor {
         isrc: params.isrc,
         artworkPath: params.artworkPath,
         bitrate: params.bitrate,
-        signal: params.signal,
+        signal: params.signal ? AbortSignal.any([params.signal, lockSignal]) : lockSignal,
       }),
+      { signal: params.signal },
     );
 
     if (sep.cancelled || sep.code === 'OPERATION_CANCELLED' || params.signal?.aborted) {
