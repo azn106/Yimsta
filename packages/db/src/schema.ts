@@ -79,7 +79,11 @@ export const artists = pgTable(
     musicbrainzId: text('musicbrainz_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index('artists_musicbrainz_idx').on(table.musicbrainzId)],
+  (table) => [
+    uniqueIndex('artists_musicbrainz_uidx')
+      .on(sql`LOWER(BTRIM(${table.musicbrainzId}))`)
+      .where(sql`${table.musicbrainzId} IS NOT NULL AND BTRIM(${table.musicbrainzId}) <> ''`),
+  ],
 );
 
 export const albums = pgTable(
@@ -93,9 +97,16 @@ export const albums = pgTable(
     title: text('title').notNull(),
     year: integer('year'),
     artworkPath: text('artwork_path'),
+    musicbrainzReleaseId: text('musicbrainz_release_id'),
+    musicbrainzReleaseGroupId: text('musicbrainz_release_group_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [uniqueIndex('albums_artist_title_uidx').on(table.artistId, table.title)],
+  (table) => [
+    uniqueIndex('albums_artist_title_uidx').on(table.artistId, table.title),
+    uniqueIndex('albums_musicbrainz_release_uidx')
+      .on(sql`LOWER(BTRIM(${table.musicbrainzReleaseId}))`)
+      .where(sql`${table.musicbrainzReleaseId} IS NOT NULL AND BTRIM(${table.musicbrainzReleaseId}) <> ''`),
+  ],
 );
 
 export const songs = pgTable(
@@ -122,6 +133,7 @@ export const songs = pgTable(
     albumArtist: text('album_artist'),
     releaseDate: text('release_date'),
     isrc: text('isrc'),
+    musicbrainzRecordingId: text('musicbrainz_recording_id'),
     metadataProvenance: text('metadata_provenance'),
     variant: text('variant').notNull().default('original'), // 'original' | 'instrumental' | 'vocal'
     fileSize: bigint('file_size', { mode: 'number' }).notNull().default(0),
@@ -140,6 +152,9 @@ export const songs = pgTable(
     index('songs_norm_title_idx').on(table.normalizedTitle),
     index('idx_songs_artist_id').on(table.artistId),
     index('idx_songs_album_id').on(table.albumId),
+    index('songs_musicbrainz_recording_idx')
+      .on(table.musicbrainzRecordingId)
+      .where(sql`${table.musicbrainzRecordingId} IS NOT NULL AND BTRIM(${table.musicbrainzRecordingId}) <> ''`),
     check('chk_songs_variant', sql`${table.variant} IN ('original', 'instrumental', 'vocal')`),
     check('chk_songs_duration', sql`${table.duration} >= 0`),
     check('chk_songs_file_size', sql`${table.fileSize} >= 0`),
@@ -165,6 +180,70 @@ export const songArtists = pgTable(
     uniqueIndex('song_artists_song_artist_uidx').on(table.songId, table.artistId),
     index('idx_song_artists_artist_id').on(table.artistId),
     check('chk_song_artists_position', sql`${table.position} >= 0`),
+  ],
+);
+
+// Domain 4: Normalized Music Catalogue Relationships
+export const genres = pgTable(
+  'genres',
+  {
+    id: serial('id').primaryKey(),
+    name: text('name').notNull(),
+    normalizedName: text('normalized_name').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('genres_normalized_name_uidx').on(table.normalizedName),
+    check('genres_name_nonempty_check', sql`BTRIM(${table.name}) <> ''`),
+    check('genres_normalized_name_nonempty_check', sql`BTRIM(${table.normalizedName}) <> ''`),
+  ],
+);
+
+export const albumArtists = pgTable(
+  'album_artists',
+  {
+    id: serial('id').primaryKey(),
+    albumId: integer('album_id').notNull().references(() => albums.id, { onDelete: 'cascade' }),
+    artistId: integer('artist_id').notNull().references(() => artists.id, { onDelete: 'cascade' }),
+    position: integer('position').notNull().default(0),
+  },
+  (table) => [
+    uniqueIndex('album_artists_album_artist_uidx').on(table.albumId, table.artistId),
+    uniqueIndex('album_artists_album_position_uidx').on(table.albumId, table.position),
+    index('album_artists_artist_idx').on(table.artistId),
+    check('album_artists_position_check', sql`${table.position} >= 0`),
+  ],
+);
+
+export const songGenres = pgTable(
+  'song_genres',
+  {
+    id: serial('id').primaryKey(),
+    songId: integer('song_id').notNull().references(() => songs.id, { onDelete: 'cascade' }),
+    genreId: integer('genre_id').notNull().references(() => genres.id, { onDelete: 'cascade' }),
+    position: integer('position').notNull().default(0),
+  },
+  (table) => [
+    uniqueIndex('song_genres_song_genre_uidx').on(table.songId, table.genreId),
+    uniqueIndex('song_genres_song_position_uidx').on(table.songId, table.position),
+    index('song_genres_genre_idx').on(table.genreId),
+    check('song_genres_position_check', sql`${table.position} >= 0`),
+  ],
+);
+
+export const albumGenres = pgTable(
+  'album_genres',
+  {
+    id: serial('id').primaryKey(),
+    albumId: integer('album_id').notNull().references(() => albums.id, { onDelete: 'cascade' }),
+    genreId: integer('genre_id').notNull().references(() => genres.id, { onDelete: 'cascade' }),
+    position: integer('position').notNull().default(0),
+  },
+  (table) => [
+    uniqueIndex('album_genres_album_genre_uidx').on(table.albumId, table.genreId),
+    uniqueIndex('album_genres_album_position_uidx').on(table.albumId, table.position),
+    index('album_genres_genre_idx').on(table.genreId),
+    check('album_genres_position_check', sql`${table.position} >= 0`),
   ],
 );
 
