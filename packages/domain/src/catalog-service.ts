@@ -138,7 +138,7 @@ export interface CatalogRepositoryPort {
   getLyricsBySongId(songId: number): Promise<LyricRecord | null>;
   upsertLyricsPaths(params: {
     songId: number;
-    lrcPath?: string;
+    lrcPath?: string | null;
     elrcPath?: string | null;
     source?: string | null;
   }): Promise<LyricRecord>;
