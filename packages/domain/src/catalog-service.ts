@@ -340,31 +340,26 @@ export class CatalogService {
       importedSongs++;
     }
 
-    // Reconcile persisted paths against disk after imports. A song can have an
-    // original and an instrumental independently; only clear the missing variant.
-    // Keep the song row as a metadata tombstone when both files are gone so
-    // download history and a future re-download can still reference it.
+    // Reconcile missing local lyric sidecars only after every original/instrumental
+    // file has been imported. Both variants can point to the same logical song.
     let reconciledSongs = 0;
     let unavailableSongs = 0;
     const knownSongs = await this.repo.findSongsByLibrary(libraryId);
     for (const song of knownSongs) {
-      const hasOriginal = Boolean(
-        song.mainAudioPath && fsSync.existsSync(song.mainAudioPath),
-      );
-      const hasInstrumental = Boolean(
-        song.instrumentalAudioPath && fsSync.existsSync(song.instrumentalAudioPath),
-      );
-
+      const hasOriginal = Boolean(song.mainAudioPath && fsSync.existsSync(song.mainAudioPath));
+      const hasInstrumental = Boolean(song.instrumentalAudioPath && fsSync.existsSync(song.instrumentalAudioPath));
       const patch: Partial<SongRecord> = {};
       if (song.mainAudioPath && !hasOriginal) patch.mainAudioPath = null;
-      if (song.instrumentalAudioPath && !hasInstrumental) {
-        patch.instrumentalAudioPath = null;
-      }
-
+      if (song.instrumentalAudioPath && !hasInstrumental) patch.instrumentalAudioPath = null;
       if (Object.keys(patch).length > 0) {
         await this.repo.updateSongPathsAndVersion(song.id, patch);
         reconciledSongs++;
       }
+      const assets = await this.repo.listLyricAssets(song.id);
+      const presentPaths = assets
+        .filter((asset) => asset.source === 'local' && asset.isActive && fsSync.existsSync(asset.filePath))
+        .map((asset) => asset.filePath);
+      await this.repo.deactivateMissingLocalLyricAssets(song.id, presentPaths);
       if (!hasOriginal && !hasInstrumental) unavailableSongs++;
     }
 
@@ -498,32 +493,52 @@ export class CatalogService {
       artworkPath,
     });
 
-    // Sidecar LRC / eLRC discovery in directory
+    // Discover sidecars once per logical song/format. If multiple files match the
+    // same format, leave them untouched rather than attaching an ambiguous lyric.
     const dir = path.dirname(audioFullPath);
     const entries = await fs.readdir(dir, { withFileTypes: true });
-    let lrcPath: string | undefined;
-    let elrcPath: string | null | undefined;
+    const candidates = new Map<'lrc' | 'elrc' | 'txt', string[]>();
     for (const entry of entries) {
       if (!entry.isFile()) continue;
       const lower = entry.name.toLowerCase();
-      if (!lower.endsWith('.elrc.lrc') && !lower.endsWith('.lrc')) continue;
-      const sideBase = lower.endsWith('.elrc.lrc')
-        ? entry.name.slice(0, -9)
-        : entry.name.slice(0, -4);
-      if (matchesSidecarLyricStem(sideBase, baseName, normalizedTitle)) {
-        const candidate = path.join(dir, entry.name);
-        try {
-          const content = await fs.readFile(candidate, 'utf8');
-          if (isLrcContentValid(content)) {
-            if (lower.endsWith('.elrc.lrc')) elrcPath = candidate;
-            else lrcPath = candidate;
-          }
-        } catch {}
+      const format: 'lrc' | 'elrc' | 'txt' | null = lower.endsWith('.elrc.lrc')
+        ? 'elrc'
+        : lower.endsWith('.lrc') ? 'lrc' : lower.endsWith('.txt') ? 'txt' : null;
+      if (!format) continue;
+      const suffixLength = format === 'elrc' ? 9 : 4;
+      const sideBase = entry.name.slice(0, -suffixLength);
+      if (!matchesSidecarLyricStem(sideBase, baseName, normalizedTitle)) continue;
+      const candidate = path.join(dir, entry.name);
+      try {
+        const content = await fs.readFile(candidate, 'utf8');
+        const valid = format === 'txt' ? content.trim().length > 0 : isLrcContentValid(content);
+        if (!valid) continue;
+        const found = candidates.get(format) ?? [];
+        found.push(candidate);
+        candidates.set(format, found);
+      } catch {
+        // An unreadable sidecar is not imported or used to deactivate another asset.
       }
     }
 
-    if (lrcPath || elrcPath) {
-      await this.repo.upsertLyricsPaths({ songId: song.id, lrcPath, elrcPath, source: 'local' });
+    const legacyPaths: { lrcPath?: string; elrcPath?: string } = {};
+    for (const format of ['lrc', 'elrc', 'txt'] as const) {
+      const matches = candidates.get(format) ?? [];
+      if (matches.length !== 1) continue;
+      const filePath = matches[0];
+      const content = await fs.readFile(filePath);
+      const checksum = crypto.createHash('sha256').update(content).digest('hex');
+      await this.repo.reconcileLocalLyricAsset({
+        songId: song.id, format, language: 'und', filePath, checksum, source: 'local',
+      });
+      if (format === 'lrc') legacyPaths.lrcPath = filePath;
+      if (format === 'elrc') legacyPaths.elrcPath = filePath;
+    }
+
+    if (legacyPaths.lrcPath || legacyPaths.elrcPath) {
+      await this.repo.upsertLyricsPaths({
+        songId: song.id, ...legacyPaths, source: 'local',
+      });
     }
 
     return song;
