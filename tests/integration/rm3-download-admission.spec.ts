@@ -152,6 +152,14 @@ describeLive('RM3 shared PostgreSQL download admission across API instances', ()
       .resolves.toMatchObject({ job: { userId: null } });
   });
 
+  it('enforces guest-controller active-track limits across API instances', async () => {
+    const key = 'guest:rm3-track-room:controller-track';
+    await createJob(first!, null, 20, key);
+    await expect(createJob(second!, null, 6, key)).rejects.toMatchObject({
+      code: 'DOWNLOAD_ACTIVE_TRACK_LIMIT',
+    });
+  });
+
   it('retains the ten-per-minute admission count after jobs are cancelled', async () => {
     const userId = await createUser('rm3-rate-limit-user');
     for (let index = 0; index < 10; index++) {
