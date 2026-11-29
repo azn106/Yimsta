@@ -51,7 +51,7 @@ export async function dispatchDownloadWorkerJob(
 }
 
 export async function processSeparationWorkerJob(params: {
-  job: { id?: string; name?: string; data: Record<string, unknown>; attemptsMade?: number };
+  job: { id?: string; name: string; data: Record<string, unknown>; attemptsMade?: number };
   audioEngine: AudioEngineClient;
   withGpuLock: <T>(fn: (signal: AbortSignal) => Promise<T>, options?: { signal?: AbortSignal }) => Promise<T>;
   pipelineRepo?: Pick<
@@ -107,7 +107,7 @@ export async function processSeparationWorkerJob(params: {
     }
   };
 
-  if (params.job.name && params.job.name !== 'separate-instrumental') {
+  if (params.job.name !== 'separate-instrumental') {
     throw new Error(`Unsupported separation queue job type: ${params.job.name}`);
   }
   const inputPath = typeof data.inputPath === 'string' ? data.inputPath : '';
