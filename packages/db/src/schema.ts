@@ -554,6 +554,11 @@ export const replacementJobs = pgTable(
   (table) => [
     index('idx_replacement_jobs_status').on(table.status),
     index('idx_replacement_jobs_song_id').on(table.songId),
+    uniqueIndex('replacement_jobs_one_active_per_song_uidx')
+      .on(table.songId)
+      .where(
+        sql`${table.status} IN ('queued', 'downloading', 'processing', 'separating', 'finalising', 'cancelling')`,
+      ),
     check(
       'chk_replacement_jobs_status',
       sql`${table.status} IN ('queued', 'downloading', 'processing', 'separating', 'finalising', 'cancelling', 'ready', 'completed', 'failed', 'cancelled')`,
