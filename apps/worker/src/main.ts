@@ -71,6 +71,9 @@ export async function processSeparationWorkerJob(params: {
     if (params.signal?.aborted) return 'cancelled';
     if (!params.pipelineRepo) return 'active';
     if (trackJobId) {
+      if (typeof params.pipelineRepo.findDownloadTrackJob !== 'function') {
+        throw new Error('Pipeline repository cannot verify the parent download track state');
+      }
       const found = await params.pipelineRepo.findDownloadTrackJob(trackJobId);
       if (
         !found ||
