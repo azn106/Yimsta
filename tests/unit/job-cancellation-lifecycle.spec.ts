@@ -700,6 +700,7 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
     const jobPromise = processSeparationWorkerJob({
       job: {
         id: 'sep-job-1',
+        name: 'separate-instrumental',
         data: {
           trackJobId: track.id,
           inputPath: '/tmp/in.mp3',
