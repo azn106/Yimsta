@@ -851,7 +851,6 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
       audioEngine: engine,
       withGpuLock: withGpuLock as any,
       pipelineRepo: pipelineRepo as any,
-      signal: shutdownController.signal,
     })).resolves.toBeNull();
 
     expect(engineFetch).not.toHaveBeenCalled();
@@ -884,6 +883,7 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
       audioEngine: engine,
       withGpuLock: withGpuLock as any,
       pipelineRepo: pipelineRepo as any,
+      signal: shutdownController.signal,
     })).resolves.toBeNull();
 
     expect(engineFetch).not.toHaveBeenCalled();
