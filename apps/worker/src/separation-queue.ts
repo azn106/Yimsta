@@ -22,7 +22,8 @@ export class BullMqSeparationQueue implements SeparationQueuePort {
       throw new Error('A stable requestId is required for separation queue jobs');
     }
     const jobId = `sep-${requestId.replace(/[^A-Za-z0-9_-]/g, '-')}`;
-    const { signal: _signal, ...payload } = params;
+    const payload = { ...params };
+    delete payload.signal;
 
     let job = await this.queue.getJob(jobId);
     if (job) {
