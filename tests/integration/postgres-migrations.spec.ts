@@ -238,7 +238,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
     });
   });
 
-  it('applies the complete schema (0000-0011) to an empty isolated schema and is safely repeatable', async () => {
+  it('applies the complete schema (0000-0012) to an empty isolated schema and is safely repeatable', async () => {
     await withIsolatedSchema(async (scoped) => {
       await runMigrations(scoped.pool);
 
@@ -318,10 +318,14 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
               ('room_states', 'seek_epoch'),
               ('user_sessions', 'token_jti'),
               ('download_jobs', 'admission_key'),
-              ('download_job_admissions', 'admission_key')
+              ('download_job_admissions', 'admission_key'),
+              ('lyric_assets', 'format'),
+              ('lyric_assets', 'language'),
+              ('lyric_assets', 'revision'),
+              ('lyric_assets', 'is_active')
             )`,
       );
-      expect(requiredColumns.rows).toHaveLength(16);
+      expect(requiredColumns.rows).toHaveLength(20);
 
       const pgConstraints = await scoped.query<{ conname: string; contype: string; def: string }>(
         `SELECT c.conname, c.contype::text AS contype, pg_get_constraintdef(c.oid) AS def
@@ -349,6 +353,10 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         'album_artists_position_check',
         'song_genres_position_check',
         'album_genres_position_check',
+        'lyric_assets_format_check',
+        'lyric_assets_language_nonempty_check',
+        'lyric_assets_file_path_nonempty_check',
+        'lyric_assets_revision_positive_check',
         'chk_playlist_songs_position',
         'playlist_shares_permission_check',
         'chk_sessions_status',
@@ -418,6 +426,9 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         'album_genres_album_genre_uidx',
         'album_genres_album_position_uidx',
         'album_genres_genre_idx',
+        'lyric_assets_song_format_language_revision_uidx',
+        'lyric_assets_one_active_variant_uidx',
+        'lyric_assets_song_active_idx',
         'idx_download_jobs_status',
         'idx_replacement_jobs_status',
         'idx_replacement_jobs_song_id',
