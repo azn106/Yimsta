@@ -141,9 +141,15 @@ describe('RM6 exact playback fencing and synchronisation authority', () => {
       positionSeconds: 48,
       sentAtMs: Date.now(),
     });
+    // This second pulse is cached but deliberately below the five-second DB persistence cadence.
+    await f.service.recordPlaybackSyncPulse({
+      ...before.playback,
+      positionSeconds: 60,
+      sentAtMs: Date.now(),
+    });
 
     const cached = await f.service.getSessionState(f.sessionId);
-    expect(cached.playback.positionSeconds).toBe(48);
+    expect(cached.playback.positionSeconds).toBe(60);
 
     const transferred = await f.service.transferHost({
       sessionId: f.sessionId,
@@ -172,7 +178,7 @@ describe('RM6 exact playback fencing and synchronisation authority', () => {
 
     const latest = await f.service.getSessionState(f.sessionId);
     expect(latest.session.hostUserId).toBe(f.nextHost.id);
-    expect(latest.playback.positionSeconds).not.toBe(48);
+    expect(latest.playback.positionSeconds).toBe(48);
   });
 
   it('display reconciliation rejects future authority instead of accepting it as newer', () => {
