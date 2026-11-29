@@ -678,6 +678,9 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
     const engine = new AudioEngineClient('http://audio.local:8000', 5000, async (input, init) => {
       const url = String(input);
       const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (url.endsWith('/health')) {
+        return new Response(JSON.stringify({ ok: true, cuda_available: true }), { status: 200 });
+      }
       if (url.endsWith('/separate')) {
         sepReqId = body.request_id;
         return new Promise<Response>((r) => {
@@ -741,6 +744,9 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
     const samplePath = resolveSampleMp3();
     const engine = new AudioEngineClient('http://audio.local:8000', 5000, async (input, init) => {
       const url = String(input);
+      if (url.endsWith('/health')) {
+        return new Response(JSON.stringify({ ok: true, cuda_available: true }), { status: 200 });
+      }
       if (url.endsWith('/separate')) {
         const body = JSON.parse(String(init?.body || '{}'));
         await fs.copyFile(samplePath, body.output_instrumental_path);
