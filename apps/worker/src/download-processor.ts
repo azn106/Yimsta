@@ -539,7 +539,6 @@ async function atomicInstallFile(stagedPath: string, destinationPath: string): P
  * NEVER directly mutates room queue or session tables.
  */
 export class TrackPipelineProcessor {
-  private readonly songLocks = new Map<number, string>();
   private readonly activeAbortControllers = new Set<AbortController>();
 
   constructor(
@@ -591,19 +590,6 @@ export class TrackPipelineProcessor {
       external.removeEventListener('abort', onExternalAbort);
       this.activeAbortControllers.delete(controller);
     };
-  }
-
-  private tryAcquireSongLock(songId: number): string | null {
-    if (this.songLocks.has(songId)) return null;
-    const token = crypto.randomUUID();
-    this.songLocks.set(songId, token);
-    return token;
-  }
-
-  private releaseSongLock(songId: number, token: string): void {
-    if (this.songLocks.get(songId) === token) {
-      this.songLocks.delete(songId);
-    }
   }
 
   private async findTrackWithJob(trackJobId: string): Promise<{
@@ -1623,17 +1609,10 @@ export class TrackPipelineProcessor {
       return;
     }
 
-    const lockToken = this.tryAcquireSongLock(song.id);
-    if (!lockToken) {
-      const conflictMsg = `Concurrent replacement lock active for song ${song.id}`;
-      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
-        status: 'failed',
-        progress: 0,
-        message: conflictMsg,
-        error: conflictMsg,
-      });
-      return;
-    }
+    // A PostgreSQL session advisory lock fences this song across every worker
+    // process. A duplicate BullMQ delivery is a no-op, not a failed replacement.
+    const lockAcquired = await this.deps.pipelineRepo.acquireReplacementSongLock(song.id);
+    if (!lockAcquired) return;
 
     const stagingDir = path.join(
       this.deps.downloadsDir,
@@ -2129,7 +2108,7 @@ export class TrackPipelineProcessor {
       if (!rollbackFailed) {
         await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
       }
-      this.releaseSongLock(song.id, lockToken);
+      await this.deps.pipelineRepo.releaseReplacementSongLock(song.id);
     }
   }
 
@@ -2165,17 +2144,10 @@ export class TrackPipelineProcessor {
       return;
     }
 
-    const lockToken = this.tryAcquireSongLock(song.id);
-    if (!lockToken) {
-      const conflictMsg = `Concurrent replacement lock active for song ${song.id}`;
-      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
-        status: 'failed',
-        progress: 0,
-        message: conflictMsg,
-        error: conflictMsg,
-      });
-      return;
-    }
+    // A PostgreSQL session advisory lock fences this song across every worker
+    // process. A duplicate BullMQ delivery is a no-op, not a failed replacement.
+    const lockAcquired = await this.deps.pipelineRepo.acquireReplacementSongLock(song.id);
+    if (!lockAcquired) return;
 
     const stagingDir = path.join(
       this.deps.downloadsDir,
@@ -2518,7 +2490,7 @@ export class TrackPipelineProcessor {
       if (!rollbackFailed) {
         await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
       }
-      this.releaseSongLock(song.id, lockToken);
+      await this.deps.pipelineRepo.releaseReplacementSongLock(song.id);
     }
   }
 
