@@ -17,6 +17,7 @@ describe('safe artwork fetch SSRF guards', () => {
     '172.16.0.1',
     '192.168.1.1',
     '192.0.2.1',
+    '192.88.99.1',
     '198.18.0.1',
     '198.51.100.1',
     '203.0.113.1',
@@ -27,6 +28,7 @@ describe('safe artwork fetch SSRF guards', () => {
     'fc00::1',
     'fe80::1',
     '2001:db8::1',
+    '2001:2::1',
     'ff02::1',
     '2002::1',
   ])('rejects non-public address %s', (address) => {
