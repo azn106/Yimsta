@@ -128,6 +128,17 @@ describe('RM6 exact playback fencing and synchronisation authority', () => {
       }),
     ).rejects.toMatchObject({ statusCode: 409, code: 'STALE_PLAYBACK_EPOCH' });
 
+    await expect(
+      f.service.recordPlaybackSyncPulse({
+        ...beforeSeek.playback,
+        fenceToken: secondSeek.session.fenceToken,
+        playbackEpoch: secondSeek.playback.playbackEpoch,
+        seekEpoch: beforeSeek.playback.seekEpoch,
+        positionSeconds: 4,
+        sentAtMs: Date.now(),
+      }),
+    ).rejects.toMatchObject({ statusCode: 409, code: 'STALE_SEEK_EPOCH' });
+
     const latest = await f.service.getSessionState(f.sessionId);
     expect(latest.playback.positionSeconds).toBe(72);
     expect(latest.playback.seekEpoch).toBe(secondSeek.playback.seekEpoch);
