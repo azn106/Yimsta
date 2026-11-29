@@ -775,6 +775,52 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
     expect(await fs.readFile(outputPath)).toHaveLength((await fs.readFile(samplePath)).length);
   });
 
+  it('11) production processor delegates instrumental separation to the queue port', async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'yimsta-separation-producer-route-'));
+    tempDirs.push(tmpRoot);
+    const engineFetch = vi.fn(async () => new Response('{}', { status: 404 }));
+    const engine = new AudioEngineClient('http://audio.local:8000', 5000, engineFetch as typeof fetch);
+    const h = await makeHarness('separation-queue-route', engine);
+    const outputPath = path.join(tmpRoot, 'queued-instrumental.mp3');
+    const separate = vi.fn(async () => {
+      await fs.copyFile(h.sample, outputPath);
+      return outputPath;
+    });
+    (h.processor as any).deps.separationQueue = { separate };
+
+    const result = await (h.processor as any).runInstrumentalSeparation({
+      trackJobId: 'track-queue-route',
+      inputPath: h.sample,
+      outputInstrumentalPath: outputPath,
+      requestId: 'track-queue-route-attempt-1',
+      title: 'Snooze',
+      artist: 'SZA',
+    });
+
+    expect(result).toBe(outputPath);
+    expect(separate).toHaveBeenCalledWith(expect.objectContaining({
+      trackJobId: 'track-queue-route',
+      requestId: 'track-queue-route-attempt-1',
+    }));
+    expect(engineFetch).not.toHaveBeenCalled();
+  });
+
+  it('12) separation worker rejects jobs without a durable parent identity', async () => {
+    const engine = new AudioEngineClient('http://audio.local:8000', 5000, vi.fn() as typeof fetch);
+    await expect(processSeparationWorkerJob({
+      job: {
+        id: 'sep-orphan',
+        name: 'separate-instrumental',
+        data: {
+          inputPath: '/tmp/input.mp3',
+          outputInstrumentalPath: '/tmp/output.mp3',
+        },
+      },
+      audioEngine: engine,
+      withGpuLock: async (fn, options) => fn(options?.signal ?? new AbortController().signal),
+    })).rejects.toThrow(/parent download or replacement job id/);
+  });
+
   it('11) YtDlpTrackExecutor terminates spawned child and descendant process group on abort', async () => {
     if (process.platform === 'win32') return;
 
