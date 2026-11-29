@@ -205,6 +205,9 @@ export class RoomsController {
 
     const { job, tracks } = await this.ctx.pipelineService.createDownloadJob({
       userId: actor.kind === 'user' ? actor.claims.sub : null,
+      admissionKey: actor.kind === 'user'
+        ? `user:${actor.claims.sub}`
+        : `guest:${sessionId}:${actor.claims.controllerId}`,
       defaultLibraryId,
       deferQueueDispatch: true,
       request: {
