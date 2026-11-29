@@ -31,10 +31,40 @@ function createFakePool(applied = new Map<string, string>()) {
   return { pool: pool as unknown as Pool, client, statements, applied };
 }
 
+describe('lyrics asset schema', () => {
+  it('models language-aware lyric formats, revisions, and one active asset per variant', () => {
+    const cfg = getTableConfig(schema.lyricAssets);
+    expect(cfg.name).toBe('lyric_assets');
+    expect(cfg.columns.map((column) => column.name)).toEqual([
+      'id',
+      'song_id',
+      'format',
+      'language',
+      'file_path',
+      'source',
+      'source_url',
+      'checksum',
+      'revision',
+      'is_active',
+      'created_at',
+      'updated_at',
+    ]);
+    expect(cfg.indexes.map((entry) => entry.config.name)).toContain(
+      'lyric_assets_song_format_language_revision_uidx',
+    );
+    expect(cfg.indexes.map((entry) => entry.config.name)).toContain(
+      'lyric_assets_one_active_variant_uidx',
+    );
+    expect(cfg.foreignKeys.some((entry) => entry.reference().columns[0]?.name === 'song_id')).toBe(
+      true,
+    );
+  });
+});
+
 describe('runMigrations', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('applies all numbered migrations 0000-0011 in order and records checksums', async () => {
+  it('applies all numbered migrations 0000-0012 in order and records checksums', async () => {
     const fake = createFakePool();
     await runMigrations(fake.pool);
 
@@ -51,6 +81,7 @@ describe('runMigrations', () => {
       '0009_download_admission_limits.sql',
       '0010_guest_controller_download_admission.sql',
       '0011_music_catalog_foundation.sql',
+      '0012_lyrics_asset_history.sql',
     ]);
 
     const migrationSql = fake.statements.filter(
@@ -66,9 +97,10 @@ describe('runMigrations', () => {
         sql.startsWith('-- 0008_replacement_job_concurrency.sql') ||
         sql.startsWith('-- 0009_download_admission_limits.sql') ||
         sql.startsWith('-- 0010_guest_controller_download_admission.sql') ||
-        sql.startsWith('-- 0011_music_catalog_foundation.sql'),
+        sql.startsWith('-- 0011_music_catalog_foundation.sql') ||
+        sql.startsWith('-- 0012_lyrics_asset_history.sql'),
     );
-    expect(migrationSql).toHaveLength(12);
+    expect(migrationSql).toHaveLength(13);
 
     expect(fake.client.release).toHaveBeenCalledOnce();
     expect(fake.client.query).toHaveBeenCalledWith('SELECT pg_advisory_lock($1, $2)', [190352, 1]);
@@ -96,7 +128,8 @@ describe('runMigrations', () => {
           sql.startsWith('-- 0008_replacement_job_concurrency.sql') ||
           sql.startsWith('-- 0009_download_admission_limits.sql') ||
           sql.startsWith('-- 0010_guest_controller_download_admission.sql') ||
-          sql.startsWith('-- 0011_music_catalog_foundation.sql'),
+          sql.startsWith('-- 0011_music_catalog_foundation.sql') ||
+          sql.startsWith('-- 0012_lyrics_asset_history.sql'),
       ),
     ).toBe(false);
   });
@@ -197,6 +230,7 @@ describe('runMigrations', () => {
       schema.songGenres,
       schema.albumGenres,
       schema.lyrics,
+      schema.lyricAssets,
       schema.playlists,
       schema.playlistSongs,
       schema.playlistShares,
@@ -216,7 +250,7 @@ describe('runMigrations', () => {
       schema.consumerCheckpoints,
       schema.deadLetterEvents,
     ];
-    expect(tables).toHaveLength(31);
+    expect(tables).toHaveLength(32);
 
     const drizzleCheckNames = new Set<string>();
     const drizzleIndexNames = new Set<string>();
@@ -247,6 +281,10 @@ describe('runMigrations', () => {
       'album_artists_position_check',
       'song_genres_position_check',
       'album_genres_position_check',
+      'lyric_assets_format_check',
+      'lyric_assets_language_nonempty_check',
+      'lyric_assets_file_path_nonempty_check',
+      'lyric_assets_revision_positive_check',
       'chk_playlist_songs_position',
       'playlist_shares_permission_check',
       'chk_sessions_status',
@@ -316,6 +354,9 @@ describe('runMigrations', () => {
       'album_genres_album_genre_uidx',
       'album_genres_album_position_uidx',
       'album_genres_genre_idx',
+      'lyric_assets_song_format_language_revision_uidx',
+      'lyric_assets_one_active_variant_uidx',
+      'lyric_assets_song_active_idx',
       'idx_download_jobs_status',
       'idx_replacement_jobs_status',
       'idx_replacement_jobs_song_id',

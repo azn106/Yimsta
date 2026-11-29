@@ -260,6 +260,42 @@ export const lyrics = pgTable('lyrics', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const lyricAssets = pgTable(
+  'lyric_assets',
+  {
+    id: serial('id').primaryKey(),
+    songId: integer('song_id')
+      .notNull()
+      .references(() => songs.id, { onDelete: 'cascade' }),
+    format: text('format').notNull(),
+    language: text('language').notNull().default('und'),
+    filePath: text('file_path').notNull(),
+    source: text('source'),
+    sourceUrl: text('source_url'),
+    checksum: text('checksum'),
+    revision: integer('revision').notNull().default(1),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check('lyric_assets_format_check', sql`${table.format} IN ('lrc', 'elrc', 'txt')`),
+    check('lyric_assets_language_nonempty_check', sql`BTRIM(${table.language}) <> ''`),
+    check('lyric_assets_file_path_nonempty_check', sql`BTRIM(${table.filePath}) <> ''`),
+    check('lyric_assets_revision_positive_check', sql`${table.revision} > 0`),
+    uniqueIndex('lyric_assets_song_format_language_revision_uidx').on(
+      table.songId,
+      table.format,
+      table.language,
+      table.revision,
+    ),
+    uniqueIndex('lyric_assets_one_active_variant_uidx')
+      .on(table.songId, table.format, table.language)
+      .where(sql`${table.isActive} = TRUE`),
+    index('lyric_assets_song_active_idx').on(table.songId, table.isActive, table.format),
+  ],
+);
+
 export const playlists = pgTable(
   'playlists',
   {

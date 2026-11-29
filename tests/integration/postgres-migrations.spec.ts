@@ -238,7 +238,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
     });
   });
 
-  it('applies the complete schema (0000-0011) to an empty isolated schema and is safely repeatable', async () => {
+  it('applies the complete schema (0000-0012) to an empty isolated schema and is safely repeatable', async () => {
     await withIsolatedSchema(async (scoped) => {
       await runMigrations(scoped.pool);
 
@@ -262,6 +262,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         'favorites',
         'genres',
         'libraries',
+        'lyric_assets',
         'lyrics',
         'media_activation_journals',
         'media_assets',
@@ -288,7 +289,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const migrationCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(migrationCount.rows[0]?.count).toBe('12');
+      expect(migrationCount.rows[0]?.count).toBe('13');
 
       const replacementIndex = await scoped.query<{ indexname: string }>(
         `SELECT indexname FROM pg_indexes
@@ -317,10 +318,14 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
               ('room_states', 'seek_epoch'),
               ('user_sessions', 'token_jti'),
               ('download_jobs', 'admission_key'),
-              ('download_job_admissions', 'admission_key')
+              ('download_job_admissions', 'admission_key'),
+              ('lyric_assets', 'format'),
+              ('lyric_assets', 'language'),
+              ('lyric_assets', 'revision'),
+              ('lyric_assets', 'is_active')
             )`,
       );
-      expect(requiredColumns.rows).toHaveLength(16);
+      expect(requiredColumns.rows).toHaveLength(20);
 
       const pgConstraints = await scoped.query<{ conname: string; contype: string; def: string }>(
         `SELECT c.conname, c.contype::text AS contype, pg_get_constraintdef(c.oid) AS def
@@ -348,6 +353,10 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         'album_artists_position_check',
         'song_genres_position_check',
         'album_genres_position_check',
+        'lyric_assets_format_check',
+        'lyric_assets_language_nonempty_check',
+        'lyric_assets_file_path_nonempty_check',
+        'lyric_assets_revision_positive_check',
         'chk_playlist_songs_position',
         'playlist_shares_permission_check',
         'chk_sessions_status',
@@ -417,6 +426,9 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         'album_genres_album_genre_uidx',
         'album_genres_album_position_uidx',
         'album_genres_genre_idx',
+        'lyric_assets_song_format_language_revision_uidx',
+        'lyric_assets_one_active_variant_uidx',
+        'lyric_assets_song_active_idx',
         'idx_download_jobs_status',
         'idx_replacement_jobs_status',
         'idx_replacement_jobs_song_id',
@@ -536,7 +548,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const repeatedCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(repeatedCount.rows[0]?.count).toBe('12');
+      expect(repeatedCount.rows[0]?.count).toBe('13');
     });
   });
 
@@ -564,7 +576,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const migrationCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(migrationCount.rows[0]?.count).toBe('12');
+      expect(migrationCount.rows[0]?.count).toBe('13');
     });
   });
 
@@ -933,7 +945,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
     });
   });
 
-  it('upgrades a database with original 0000-0005 applied via runMigrations(), skips 0005 without checksum error, reconciles legacy rows, and enforces 0006-0011 idempotently', async () => {
+  it('upgrades a database with original 0000-0005 applied via runMigrations(), skips 0005 without checksum error, reconciles legacy rows, and enforces 0006-0012 idempotently', async () => {
     await withIsolatedSchema(async (scoped) => {
       await scoped.query(`
         CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -968,6 +980,11 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       }
 
       const { userId, libraryId, songId } = await seedMinimalCatalog(scoped, 'upgrade-0006');
+      await scoped.query(
+        `INSERT INTO lyrics (song_id, lrc_path, elrc_path, source)
+         VALUES ($1, '/library/Artist/Song.lrc', '/library/Artist/Song.elrc.lrc', 'lrclib')`,
+        [songId],
+      );
       await seedRoomSession(scoped, userId, 'room-up6', 'UP66');
 
       const qiRes = await scoped.query<{ id: number }>(
@@ -1007,11 +1024,92 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         '0009_download_admission_limits.sql',
         '0010_guest_controller_download_admission.sql',
         '0011_music_catalog_foundation.sql',
+        '0012_lyrics_asset_history.sql',
       ]);
       const checksumByVersion = new Map(appliedRows.rows.map((r) => [r.version, r.checksum]));
       for (const file of priorFiles) {
         expect(checksumByVersion.get(file)).toBe(recordedChecksums.get(file));
       }
+
+      const migratedLyrics = await scoped.query<{
+        format: string;
+        language: string;
+        file_path: string;
+        source: string | null;
+        revision: number;
+        is_active: boolean;
+      }>(
+        `SELECT format, language, file_path, source, revision, is_active
+           FROM lyric_assets WHERE song_id = $1 ORDER BY format`,
+        [songId],
+      );
+      expect(migratedLyrics.rows).toEqual([
+        {
+          format: 'elrc',
+          language: 'und',
+          file_path: '/library/Artist/Song.elrc.lrc',
+          source: 'lrclib',
+          revision: 1,
+          is_active: true,
+        },
+        {
+          format: 'lrc',
+          language: 'und',
+          file_path: '/library/Artist/Song.lrc',
+          source: 'lrclib',
+          revision: 1,
+          is_active: true,
+        },
+      ]);
+
+      // A historical revision remains available while a single newer revision is active.
+      await scoped.query(
+        `UPDATE lyric_assets SET is_active = FALSE
+          WHERE song_id = $1 AND format = 'lrc' AND language = 'und' AND revision = 1`,
+        [songId],
+      );
+      await scoped.query(
+        `INSERT INTO lyric_assets (song_id, format, language, file_path, source, revision, is_active)
+         VALUES ($1, 'lrc', 'und', '/library/Artist/Song.v2.lrc', 'manual', 2, TRUE)`,
+        [songId],
+      );
+      await scoped.query(
+        `INSERT INTO lyric_assets (song_id, format, language, file_path, source, revision, is_active)
+         VALUES ($1, 'lrc', 'en', '/library/Artist/Song.en.lrc', 'manual', 1, TRUE)`,
+        [songId],
+      );
+      await expect(
+        scoped.query(
+          `INSERT INTO lyric_assets (song_id, format, language, file_path, revision, is_active)
+           VALUES ($1, 'lrc', 'und', '/library/Artist/Song.duplicate.lrc', 3, TRUE)`,
+          [songId],
+        ),
+      ).rejects.toMatchObject({ code: '23505', constraint: 'lyric_assets_one_active_variant_uidx' });
+
+      // A revision number is unique within a song/format/language, even when inactive.
+      await expect(
+        scoped.query(
+          `INSERT INTO lyric_assets (song_id, format, language, file_path, revision, is_active)
+           VALUES ($1, 'lrc', 'en', '/library/Artist/Song.en.v1-duplicate.lrc', 1, FALSE)`,
+          [songId],
+        ),
+      ).rejects.toMatchObject({ code: '23505', constraint: 'lyric_assets_song_format_language_revision_uidx' });
+
+      await expect(
+        scoped.query(
+          `INSERT INTO lyric_assets (song_id, format, language, file_path)
+           VALUES ($1, 'ass', 'en', '/library/Artist/Song.ass')`,
+          [songId],
+        ),
+      ).rejects.toMatchObject({ code: '23514', constraint: 'lyric_assets_format_check' });
+
+      await expect(
+        scoped.query(
+          `INSERT INTO lyric_assets (song_id, format, language, file_path)
+           VALUES ($1, 'txt', '  ', '/library/Artist/Song.txt')`,
+          [songId],
+        ),
+      ).rejects.toMatchObject({ code: '23514', constraint: 'lyric_assets_language_nonempty_check' });
 
       // Legacy row must be preserved and backfilled with session_id from queue_items
       const jobsAfterUpgrade = await scoped.query<{
