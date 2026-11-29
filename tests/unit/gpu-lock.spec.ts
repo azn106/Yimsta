@@ -85,6 +85,56 @@ describe('withGlobalGpuLock', () => {
     expect(work).toHaveBeenCalledTimes(1);
   });
 
+  it('serializes two competing workers and lets the waiting worker recover', async () => {
+    let owner: string | null = null;
+    let concurrent = 0;
+    let maxConcurrent = 0;
+    let firstEntered = false;
+    let finishFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      finishFirst = resolve;
+    });
+    const redis = {
+      set: vi.fn(async (_key: string, token: string) => {
+        if (owner) return null;
+        owner = token;
+        return 'OK';
+      }),
+      eval: vi.fn(async (script: string, _keyCount: number, _key: string, token: string) => {
+        if (script.includes('pexpire')) return owner === token ? 1 : 0;
+        if (script.includes('del')) {
+          if (owner === token) owner = null;
+          return 1;
+        }
+        return 0;
+      }),
+    } as unknown as Pick<Redis, 'set' | 'eval'>;
+
+    const first = withGlobalGpuLock(redis, 3000, async () => {
+      concurrent++;
+      maxConcurrent = Math.max(maxConcurrent, concurrent);
+      firstEntered = true;
+      await firstGate;
+      concurrent--;
+      return 'first';
+    });
+    await vi.waitFor(() => expect(firstEntered).toBe(true));
+
+    const second = withGlobalGpuLock(redis, 3000, async () => {
+      concurrent++;
+      maxConcurrent = Math.max(maxConcurrent, concurrent);
+      concurrent--;
+      return 'second';
+    }, { maxWaitMs: 1000, initialRetryMs: 20, maxRetryMs: 20 });
+
+    await vi.waitFor(() => expect(redis.set).toHaveBeenCalledTimes(2));
+    finishFirst();
+
+    await expect(first).resolves.toBe('first');
+    await expect(second).resolves.toBe('second');
+    expect(maxConcurrent).toBe(1);
+  });
+
   it('times out after the bounded contention window without running work', async () => {
     const redis = {
       set: vi.fn().mockResolvedValue(null),
