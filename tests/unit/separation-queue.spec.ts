@@ -76,6 +76,24 @@ describe('BullMqSeparationQueue', () => {
     expect(queue.add).not.toHaveBeenCalled();
   });
 
+  it('joins a concurrent producer retry when another producer already moved the child job', async () => {
+    const getState = vi.fn().mockResolvedValueOnce('failed').mockResolvedValueOnce('active');
+    const job = {
+      getState,
+      retry: vi.fn().mockRejectedValue(new Error('Job is no longer failed')),
+      waitUntilFinished: vi.fn().mockResolvedValue(params.outputInstrumentalPath),
+    };
+    const queue = {
+      getJob: vi.fn().mockResolvedValue(job),
+      add: vi.fn(),
+    };
+    const producer = new BullMqSeparationQueue(queue as any, {} as any);
+
+    await expect(producer.separate(params)).resolves.toBe(params.outputInstrumentalPath);
+    expect(job.retry).toHaveBeenCalledWith('failed');
+    expect(queue.add).not.toHaveBeenCalled();
+  });
+
   it('fails closed when a request id is missing or the worker returns no output path', async () => {
     const queue = { getJob: vi.fn(), add: vi.fn() };
     const producer = new BullMqSeparationQueue(queue as any, {} as any);
