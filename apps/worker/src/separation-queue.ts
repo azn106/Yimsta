@@ -33,7 +33,8 @@ export class BullMqSeparationQueue implements SeparationQueuePort {
         } catch (retryError) {
           // Another producer may have won the failed-job retry race.
           const state = await job.getState();
-          if (!['waiting', 'active', 'delayed', 'prioritized'].includes(state)) {
+          const retryableStates: string[] = ['waiting', 'active', 'delayed', 'prioritized'];
+          if (!retryableStates.includes(state)) {
             throw retryError;
           }
         }
