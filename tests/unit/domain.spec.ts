@@ -331,6 +331,78 @@ describe('Architecture V1.0 Unit Invariants', () => {
     await fs.rm(tmp, { recursive: true, force: true });
   });
 
+  it('imports revisioned LRC/eLRC/TXT sidecars idempotently and retires missing local assets', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'yimsta-lyric-assets-'));
+    const artistDir = path.join(tmp, 'library', 'Artist');
+    await fs.mkdir(artistDir, { recursive: true });
+    await fs.writeFile(path.join(artistDir, 'Artist - Example Song.mp3'), Buffer.from('not-a-real-mp3'));
+    await fs.writeFile(path.join(artistDir, 'Artist - Example Song (Instrumental).mp3'), Buffer.from('not-a-real-mp3-inst'));
+    const lrcPath = path.join(artistDir, 'Artist - Example Song.lrc');
+    const elrcPath = path.join(artistDir, 'Artist - Example Song.elrc.lrc');
+    const txtPath = path.join(artistDir, 'Artist - Example Song.txt');
+    const lrcV1 = '[00:01.00]First line\n[00:02.00]Second line\n[00:03.00]Third line\n';
+    const elrc = '[00:01.00]First line\n[00:02.00]Second line\n[00:03.00]Third line\n';
+    await fs.writeFile(lrcPath, lrcV1);
+    await fs.writeFile(elrcPath, elrc);
+    await fs.writeFile(txtPath, 'Plain text lyrics\n');
+
+    const store = new InMemoryYimstaStore();
+    const repo = new InMemoryCatalogRepository(store);
+    const library = await repo.createLibrary('Test', path.join(tmp, 'library'));
+    const catalog = new CatalogService(repo, path.join(tmp, 'artwork'));
+
+    await catalog.scanLibrary(library.id);
+    const songs = await repo.findSongsByLibrary(library.id);
+    expect(songs).toHaveLength(1);
+    let assets = await repo.listLyricAssets(songs[0].id);
+    expect(assets.map((asset) => asset.format).sort()).toEqual(['elrc', 'lrc', 'txt']);
+    expect(assets.every((asset) => asset.revision === 1 && asset.isActive)).toBe(true);
+
+    // Repeated scans do not create duplicate revisions for unchanged content.
+    await catalog.scanLibrary(library.id);
+    assets = await repo.listLyricAssets(songs[0].id);
+    expect(assets).toHaveLength(3);
+
+    // An empty sidecar is invalid and must retire its previously active asset.
+    await fs.writeFile(txtPath, '');
+    await catalog.scanLibrary(library.id);
+    assets = await repo.listLyricAssets(songs[0].id);
+    expect(assets.filter((asset) => asset.format === 'txt').every((asset) => !asset.isActive)).toBe(true);
+
+    // Restoring valid content creates a new revision rather than reactivating history.
+    await fs.writeFile(txtPath, 'Plain text lyrics restored\n');
+    await catalog.scanLibrary(library.id);
+    assets = await repo.listLyricAssets(songs[0].id);
+    expect(assets.filter((asset) => asset.format === 'txt')).toHaveLength(2);
+    expect(assets.find((asset) => asset.format === 'txt' && asset.revision === 2)?.isActive).toBe(true);
+
+    // Changed content creates a new active revision and preserves the old one.
+    await fs.writeFile(lrcPath, '[00:01.00]Changed one\n[00:02.00]Changed two\n[00:03.00]Changed three\n');
+    await fs.rm(txtPath);
+    await catalog.scanLibrary(library.id);
+    assets = await repo.listLyricAssets(songs[0].id);
+    const lrcRevisions = assets.filter((asset) => asset.format === 'lrc');
+    expect(lrcRevisions).toHaveLength(2);
+    expect(lrcRevisions.find((asset) => asset.revision === 1)?.isActive).toBe(false);
+    expect(lrcRevisions.find((asset) => asset.revision === 2)?.isActive).toBe(true);
+    expect(assets.filter((asset) => asset.format === 'txt').every((asset) => !asset.isActive)).toBe(true);
+    expect(assets.find((asset) => asset.format === 'elrc')?.isActive).toBe(true);
+    let legacyLyrics = await repo.getLyricsBySongId(songs[0].id);
+    expect(legacyLyrics?.lrcPath).toBe(lrcPath);
+    expect(legacyLyrics?.elrcPath).toBe(elrcPath);
+
+    // Removing the LRC clears the legacy playback path as well as retiring its asset.
+    await fs.rm(lrcPath);
+    await catalog.scanLibrary(library.id);
+    assets = await repo.listLyricAssets(songs[0].id);
+    expect(assets.filter((asset) => asset.format === 'lrc').every((asset) => !asset.isActive)).toBe(true);
+    legacyLyrics = await repo.getLyricsBySongId(songs[0].id);
+    expect(legacyLyrics?.lrcPath).toBe('');
+    expect(legacyLyrics?.elrcPath).toBe(elrcPath);
+
+    await fs.rm(tmp, { recursive: true, force: true });
+  });
+
   it('enforces monotonic fencing across Redis/fallback and throttles playback:sync DB writes', async () => {
     const store = new InMemoryYimstaStore();
     const userRepo = new InMemoryUserRepository(store);
