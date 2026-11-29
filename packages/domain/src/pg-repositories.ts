@@ -11,6 +11,7 @@ import type {
   DownloadJobRecord,
   DownloadTrackJobRecord,
   LibraryRecord,
+  LyricAssetRecord,
   LyricRecord,
   MediaActivationJournalRecord,
   MediaAssetRecord,
@@ -1690,20 +1691,22 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
 
   async upsertLyricsPaths(params: {
     songId: number;
-    lrcPath?: string;
+    lrcPath?: string | null;
     elrcPath?: string | null;
     source?: string | null;
   }): Promise<LyricRecord> {
+    const hasLrcPath = Object.prototype.hasOwnProperty.call(params, 'lrcPath');
+    const hasElrcPath = Object.prototype.hasOwnProperty.call(params, 'elrcPath');
     const res = await this.db.query(
       `INSERT INTO lyrics (song_id, lrc_path, elrc_path, source)
        VALUES ($1, $2, $3, $4)
        ON CONFLICT (song_id) DO UPDATE SET
-         lrc_path = COALESCE(NULLIF(EXCLUDED.lrc_path, ''), lyrics.lrc_path),
-         elrc_path = COALESCE(EXCLUDED.elrc_path, lyrics.elrc_path),
+         lrc_path = CASE WHEN $5 THEN EXCLUDED.lrc_path ELSE lyrics.lrc_path END,
+         elrc_path = CASE WHEN $6 THEN EXCLUDED.elrc_path ELSE lyrics.elrc_path END,
          source = COALESCE(EXCLUDED.source, lyrics.source),
          updated_at = NOW()
        RETURNING *`,
-      [params.songId, params.lrcPath ?? '', params.elrcPath ?? null, params.source ?? null],
+      [params.songId, params.lrcPath ?? '', params.elrcPath ?? null, params.source ?? null, hasLrcPath, hasElrcPath],
     );
     const r = res.rows[0];
     return {
@@ -1714,6 +1717,81 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
       source: r.source,
       updatedAt: new Date(r.updated_at),
     };
+  }
+
+  async listLyricAssets(songId: number): Promise<LyricAssetRecord[]> {
+    const res = await this.db.query(
+      'SELECT * FROM lyric_assets WHERE song_id = $1 ORDER BY format, language, revision',
+      [songId],
+    );
+    return res.rows.map((r) => ({
+      id: r.id, songId: r.song_id, format: r.format, language: r.language,
+      filePath: r.file_path, source: r.source, sourceUrl: r.source_url,
+      checksum: r.checksum, revision: r.revision, isActive: r.is_active,
+      createdAt: new Date(r.created_at), updatedAt: new Date(r.updated_at),
+    }));
+  }
+
+  async reconcileLocalLyricAsset(params: {
+    songId: number; format: 'lrc' | 'elrc' | 'txt'; language?: string;
+    filePath: string; checksum: string; source?: string | null;
+  }): Promise<LyricAssetRecord> {
+    return this.db.withTransaction(async (_tx, client) => {
+      await client.query('SELECT id FROM songs WHERE id = $1 FOR UPDATE', [params.songId]);
+      const language = params.language?.trim() || 'und';
+      const active = await client.query(
+        'SELECT * FROM lyric_assets WHERE song_id = $1 AND format = $2 AND language = $3 AND is_active = TRUE FOR UPDATE',
+        [params.songId, params.format, language],
+      );
+      const current = active.rows[0];
+      if (current && current.checksum === params.checksum) {
+        if (current.file_path !== params.filePath || current.source !== (params.source ?? 'local')) {
+          const updated = await client.query(
+            'UPDATE lyric_assets SET file_path = $2, source = $3, updated_at = NOW() WHERE id = $1 RETURNING *',
+            [current.id, params.filePath, params.source ?? 'local'],
+          );
+          const r = updated.rows[0];
+          return { id: r.id, songId: r.song_id, format: r.format, language: r.language,
+            filePath: r.file_path, source: r.source, sourceUrl: r.source_url,
+            checksum: r.checksum, revision: r.revision, isActive: r.is_active,
+            createdAt: new Date(r.created_at), updatedAt: new Date(r.updated_at) };
+        }
+        return { id: current.id, songId: current.song_id, format: current.format,
+          language: current.language, filePath: current.file_path, source: current.source,
+          sourceUrl: current.source_url, checksum: current.checksum, revision: current.revision,
+          isActive: current.is_active, createdAt: new Date(current.created_at),
+          updatedAt: new Date(current.updated_at) };
+      }
+      if (current) {
+        await client.query('UPDATE lyric_assets SET is_active = FALSE, updated_at = NOW() WHERE id = $1', [current.id]);
+      }
+      const next = await client.query(
+        `INSERT INTO lyric_assets (song_id, format, language, file_path, source, checksum, revision, is_active)
+         SELECT $1, $2, $3, $4, $5, $6,
+           COALESCE(MAX(revision), 0) + 1, TRUE
+         FROM lyric_assets WHERE song_id = $1 AND format = $2 AND language = $3
+         RETURNING *`,
+        [params.songId, params.format, language, params.filePath, params.source ?? 'local', params.checksum],
+      );
+      const r = next.rows[0];
+      return { id: r.id, songId: r.song_id, format: r.format, language: r.language,
+        filePath: r.file_path, source: r.source, sourceUrl: r.source_url,
+        checksum: r.checksum, revision: r.revision, isActive: r.is_active,
+        createdAt: new Date(r.created_at), updatedAt: new Date(r.updated_at) };
+    });
+  }
+
+  async deactivateMissingLocalLyricAssets(songId: number, presentPaths: string[]): Promise<number> {
+    return this.db.withTransaction(async (_tx, client) => {
+      await client.query('SELECT id FROM songs WHERE id = $1 FOR UPDATE', [songId]);
+      const res = await client.query(
+        `UPDATE lyric_assets SET is_active = FALSE, updated_at = NOW()
+         WHERE song_id = $1 AND source = 'local' AND is_active = TRUE
+           AND NOT (file_path = ANY($2::text[]))`,
+        [songId, presentPaths],
+      );
+      return res.rowCount ?? 0;
+    });
   }
 
   async listPlaylistsForUser(

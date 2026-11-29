@@ -97,6 +97,21 @@ export interface LyricRecord {
   updatedAt: Date;
 }
 
+export interface LyricAssetRecord {
+  id: number;
+  songId: number;
+  format: 'lrc' | 'elrc' | 'txt';
+  language: string;
+  filePath: string;
+  source: string | null;
+  sourceUrl: string | null;
+  checksum: string | null;
+  revision: number;
+  isActive: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 export interface PlaylistRecord {
   id: number;
   userId: number;
@@ -309,6 +324,7 @@ interface SnapshotData {
   songs: SongRecord[];
   songArtists: Array<{ songId: number; artistId: number; position: number }>;
   lyrics: LyricRecord[];
+  lyricAssets: LyricAssetRecord[];
   playlists: PlaylistRecord[];
   playlistSongs: Array<{ playlistId: number; songId: number; position: number }>;
   playlistShares: Array<{ playlistId: number; userId: number }>;
@@ -335,6 +351,7 @@ interface SnapshotData {
     album: number;
     song: number;
     lyric: number;
+    lyricAsset: number;
     playlist: number;
     controller: number;
     queueItem: number;
@@ -370,6 +387,7 @@ export class InMemoryYimstaStore implements OutboxStorePort {
       songs: [],
       songArtists: [],
       lyrics: [],
+      lyricAssets: [],
       playlists: [],
       playlistSongs: [],
       playlistShares: [],
@@ -396,6 +414,7 @@ export class InMemoryYimstaStore implements OutboxStorePort {
         album: 1,
         song: 1,
         lyric: 1,
+        lyricAsset: 1,
         playlist: 1,
         controller: 1,
         queueItem: 1,

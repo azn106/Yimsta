@@ -49,6 +49,8 @@ describe('external media deletion reconciliation', () => {
         return song;
       },
       updateLibraryScanTimestamp: async () => {},
+      listLyricAssets: async () => [],
+      deactivateMissingLocalLyricAssets: async () => 0,
       listSongs: async () => songs,
       getSongArtists: async () => [{ id: 1, name: 'Test Artist', artworkPath: null }],
       getAlbumById: async () => null,
