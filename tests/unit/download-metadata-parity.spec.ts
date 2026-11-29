@@ -232,15 +232,8 @@ describe('Phase 3: Download & Instrumental Metadata, Artwork & Lyrics Parity', (
       defaultLibraryId: lib.id,
       logger: createLogger({ service: 'phase3-parity-test', level: 'error' }),
       previewMode: false,
-      fetchFn: async (input) => {
-        if (String(input).includes('cover.example.com')) {
-          return new Response(new Uint8Array(jpegBuf), {
-            status: 200,
-            headers: { 'content-type': 'image/jpeg' },
-          });
-        }
-        return new Response('Not found', { status: 404 });
-      },
+      fetchFn: async () => new Response('Not found', { status: 404 }),
+      fetchArtworkFn: async () => ({ buffer: jpegBuf, mime: 'image/jpeg' }),
     });
 
     const created = await pipelineService.createDownloadJob({
