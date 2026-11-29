@@ -822,6 +822,42 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
     })).rejects.toThrow(/parent download or replacement job id/);
   });
 
+  it('13) stale separation work stops without changing an already failed parent job', async () => {
+    const findDownloadTrackJob = vi.fn(async () => ({
+      track: { status: 'failed' },
+      job: { status: 'failed' },
+    }));
+    const finalizeCancelledDownloadTrack = vi.fn(async () => null);
+    const pipelineRepo = {
+      findDownloadTrackJob,
+      finalizeCancelledDownloadTrack,
+    };
+    const engineFetch = vi.fn(async () => new Response('{}', { status: 404 }));
+    const engine = new AudioEngineClient('http://audio.local:8000', 5000, engineFetch as typeof fetch);
+    const withGpuLock = vi.fn(async (fn: (signal: AbortSignal) => Promise<unknown>) =>
+      fn(new AbortController().signal),
+    );
+
+    await expect(processSeparationWorkerJob({
+      job: {
+        id: 'sep-stale-parent',
+        name: 'separate-instrumental',
+        data: {
+          trackJobId: 'track-already-failed',
+          inputPath: '/tmp/input.mp3',
+          outputInstrumentalPath: '/tmp/output.mp3',
+        },
+      },
+      audioEngine: engine,
+      withGpuLock,
+      pipelineRepo: pipelineRepo as any,
+    })).resolves.toBeNull();
+
+    expect(engineFetch).not.toHaveBeenCalled();
+    expect(withGpuLock).not.toHaveBeenCalled();
+    expect(finalizeCancelledDownloadTrack).not.toHaveBeenCalled();
+  });
+
   it('13) YtDlpTrackExecutor terminates spawned child and descendant process group on abort', async () => {
     if (process.platform === 'win32') return;
 
