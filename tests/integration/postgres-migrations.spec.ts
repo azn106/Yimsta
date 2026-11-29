@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPgDbHandle, runMigrations } from '../../packages/db/src/pg-client.js';
 import { ActiveReplacementConflictError } from '../../packages/domain/src/pipeline-service.js';
@@ -91,8 +91,8 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
           applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
       `);
-      const migrationFiles = (await (await import('node:fs/promises')).readdir(migrationsDir))
-        .filter((entry) => /^\\d{4}_.+\\.sql$/.test(entry) && entry < '0011_music_catalog_foundation.sql')
+      const migrationFiles = (await readdir(migrationsDir))
+        .filter((entry) => /^\d{4}_.+\.sql$/.test(entry) && entry < '0011_music_catalog_foundation.sql')
         .sort();
       for (const version of migrationFiles) {
         const sqlText = await readFile(path.join(migrationsDir, version), 'utf8');
@@ -163,6 +163,17 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         scoped.query(
           'INSERT INTO artists (name, musicbrainz_id) VALUES ($1, $2)',
           ['Duplicate MBID Artist', 'artist-mbid-catalog-foundation'],
+        ),
+      ).rejects.toThrow();
+
+      await scoped.query(
+        'UPDATE albums SET musicbrainz_release_id = $2 WHERE id = $1',
+        [albumId, 'release-mbid-catalog-foundation'],
+      );
+      await expect(
+        scoped.query(
+          'INSERT INTO albums (artist_id, title, musicbrainz_release_id) VALUES ($1, $2, $3)',
+          [seeded.artistId, 'Different Release Edition', 'release-mbid-catalog-foundation'],
         ),
       ).rejects.toThrow();
     });
