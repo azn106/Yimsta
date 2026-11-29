@@ -1613,6 +1613,27 @@ export class TrackPipelineProcessor {
     // process. A duplicate BullMQ delivery is a no-op, not a failed replacement.
     const lockSignal = await this.deps.pipelineRepo.acquireReplacementSongLock(song.id);
     if (!lockSignal) return;
+    let latestJob: ReplacementJobRecord | null;
+    try {
+      latestJob = await this.deps.pipelineRepo.findReplacementJob(job.id);
+    } catch (error) {
+      await this.deps.pipelineRepo.releaseReplacementSongLock(song.id);
+      throw error;
+    }
+    if (!latestJob || ['ready', 'completed', 'failed', 'cancelled'].includes(latestJob.status)) {
+      await this.deps.pipelineRepo.releaseReplacementSongLock(song.id);
+      return;
+    }
+    if (latestJob.status === 'cancelling') {
+      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+        status: 'cancelled',
+        progress: 0,
+        message: 'Replacement cancelled',
+        error: null,
+      });
+      await this.deps.pipelineRepo.releaseReplacementSongLock(song.id);
+      return;
+    }
 
     const stagingDir = path.join(
       this.deps.downloadsDir,
@@ -2151,6 +2172,27 @@ export class TrackPipelineProcessor {
     // process. A duplicate BullMQ delivery is a no-op, not a failed replacement.
     const lockSignal = await this.deps.pipelineRepo.acquireReplacementSongLock(song.id);
     if (!lockSignal) return;
+    let latestJob: ReplacementJobRecord | null;
+    try {
+      latestJob = await this.deps.pipelineRepo.findReplacementJob(job.id);
+    } catch (error) {
+      await this.deps.pipelineRepo.releaseReplacementSongLock(song.id);
+      throw error;
+    }
+    if (!latestJob || ['ready', 'completed', 'failed', 'cancelled'].includes(latestJob.status)) {
+      await this.deps.pipelineRepo.releaseReplacementSongLock(song.id);
+      return;
+    }
+    if (latestJob.status === 'cancelling') {
+      await this.deps.pipelineRepo.updateReplacementJob(job.id, {
+        status: 'cancelled',
+        progress: 0,
+        message: 'Instrumental regeneration cancelled',
+        error: null,
+      });
+      await this.deps.pipelineRepo.releaseReplacementSongLock(song.id);
+      return;
+    }
 
     const stagingDir = path.join(
       this.deps.downloadsDir,
