@@ -1611,8 +1611,8 @@ export class TrackPipelineProcessor {
 
     // A PostgreSQL session advisory lock fences this song across every worker
     // process. A duplicate BullMQ delivery is a no-op, not a failed replacement.
-    const lockAcquired = await this.deps.pipelineRepo.acquireReplacementSongLock(song.id);
-    if (!lockAcquired) return;
+    const lockSignal = await this.deps.pipelineRepo.acquireReplacementSongLock(song.id);
+    if (!lockSignal) return;
 
     const stagingDir = path.join(
       this.deps.downloadsDir,
@@ -1625,6 +1625,8 @@ export class TrackPipelineProcessor {
 
     const abortController = new AbortController();
     const unlinkAbort = this.linkExternalAbort(abortController, opts?.signal);
+    // Losing the PostgreSQL session lock aborts this worker before media activation.
+    const unlinkLockAbort = this.linkExternalAbort(abortController, lockSignal);
     const attemptNum = opts?.attemptNumber ?? 1;
     let separationSeq = 0;
     const cancelWatch = setInterval(() => {
@@ -2104,6 +2106,7 @@ export class TrackPipelineProcessor {
     } finally {
       clearInterval(cancelWatch);
       unlinkAbort();
+      unlinkLockAbort();
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
       if (!rollbackFailed) {
         await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
@@ -2146,8 +2149,8 @@ export class TrackPipelineProcessor {
 
     // A PostgreSQL session advisory lock fences this song across every worker
     // process. A duplicate BullMQ delivery is a no-op, not a failed replacement.
-    const lockAcquired = await this.deps.pipelineRepo.acquireReplacementSongLock(song.id);
-    if (!lockAcquired) return;
+    const lockSignal = await this.deps.pipelineRepo.acquireReplacementSongLock(song.id);
+    if (!lockSignal) return;
 
     const stagingDir = path.join(
       this.deps.downloadsDir,
@@ -2160,6 +2163,8 @@ export class TrackPipelineProcessor {
 
     const abortController = new AbortController();
     const unlinkAbort = this.linkExternalAbort(abortController, opts?.signal);
+    // Losing the PostgreSQL session lock aborts this worker before media activation.
+    const unlinkLockAbort = this.linkExternalAbort(abortController, lockSignal);
     const attemptNum = opts?.attemptNumber ?? 1;
     let separationSeq = 0;
     const cancelWatch = setInterval(() => {
@@ -2486,6 +2491,7 @@ export class TrackPipelineProcessor {
     } finally {
       clearInterval(cancelWatch);
       unlinkAbort();
+      unlinkLockAbort();
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
       if (!rollbackFailed) {
         await fs.rm(backupDir, { recursive: true, force: true }).catch(() => {});
