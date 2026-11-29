@@ -323,7 +323,7 @@ describePostgres('RM2 PostgreSQL Room Queue Authorisation Regression Suite', () 
 
     const outboxRecovered = await handle.dispatchOutboxOnce();
     expect(outboxRecovered.published).toBeGreaterThanOrEqual(1);
-    expect(enqueueTrackSpy).toHaveBeenLastCalledWith(committedPgTrackId);
+    expect(enqueueTrackSpy).toHaveBeenLastCalledWith(committedPgTrackId, 1);
 
     // Reclaimed/superseded & revoked guest JWTs are rejected in PG
     const pgReclaim = await request(httpServer)
