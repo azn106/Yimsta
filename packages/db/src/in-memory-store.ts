@@ -48,6 +48,10 @@ export interface ArtistRecord {
   id: number;
   name: string;
   artworkPath: string | null;
+  artworkSource?: string | null;
+  artworkSourceUrl?: string | null;
+  artworkVerified?: boolean;
+  musicbrainzId?: string | null;
 }
 
 export interface AlbumRecord {

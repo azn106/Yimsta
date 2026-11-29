@@ -1414,13 +1414,69 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
         id: existing.rows[0].id,
         name: existing.rows[0].name,
         artworkPath: existing.rows[0].artwork_path,
+        artworkSource: existing.rows[0].artwork_source ?? null,
+        artworkSourceUrl: existing.rows[0].artwork_source_url ?? null,
+        artworkVerified: Boolean(existing.rows[0].artwork_verified),
+        musicbrainzId: existing.rows[0].musicbrainz_id ?? null,
       };
     }
     const ins = await this.db.query(
       'INSERT INTO artists (name) VALUES ($1) ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING *',
       [trimmed],
     );
-    return { id: ins.rows[0].id, name: ins.rows[0].name, artworkPath: ins.rows[0].artwork_path };
+    const row = ins.rows[0];
+    return {
+      id: row.id,
+      name: row.name,
+      artworkPath: row.artwork_path,
+      artworkSource: row.artwork_source ?? null,
+      artworkSourceUrl: row.artwork_source_url ?? null,
+      artworkVerified: Boolean(row.artwork_verified),
+      musicbrainzId: row.musicbrainz_id ?? null,
+    };
+  }
+
+  async updateArtistMetadata(
+    id: number,
+    patch: Partial<Pick<ArtistRecord, 'artworkPath' | 'artworkSource' | 'artworkSourceUrl' | 'artworkVerified' | 'musicbrainzId'>>,
+  ): Promise<ArtistRecord | null> {
+    const columns: Record<string, string> = {
+      artworkPath: 'artwork_path',
+      artworkSource: 'artwork_source',
+      artworkSourceUrl: 'artwork_source_url',
+      artworkVerified: 'artwork_verified',
+      musicbrainzId: 'musicbrainz_id',
+    };
+    const entries = Object.entries(patch).filter(([key]) => Object.hasOwn(columns, key));
+    if (entries.length === 0) {
+      const result = await this.db.query('SELECT * FROM artists WHERE id = $1 LIMIT 1', [id]);
+      const row = result.rows[0];
+      return row ? {
+        id: row.id,
+        name: row.name,
+        artworkPath: row.artwork_path,
+        artworkSource: row.artwork_source ?? null,
+        artworkSourceUrl: row.artwork_source_url ?? null,
+        artworkVerified: Boolean(row.artwork_verified),
+        musicbrainzId: row.musicbrainz_id ?? null,
+      } : null;
+    }
+    const assignments = entries.map(([key], index) => `${columns[key]} = ${index + 2}`);
+    const values = entries.map(([, value]) => value);
+    const result = await this.db.query(
+      `UPDATE artists SET ${assignments.join(', ')} WHERE id = $1 RETURNING *`,
+      [id, ...values],
+    );
+    const row = result.rows[0];
+    return row ? {
+      id: row.id,
+      name: row.name,
+      artworkPath: row.artwork_path,
+      artworkSource: row.artwork_source ?? null,
+      artworkSourceUrl: row.artwork_source_url ?? null,
+      artworkVerified: Boolean(row.artwork_verified),
+      musicbrainzId: row.musicbrainz_id ?? null,
+    } : null;
   }
 
   async getOrCreateAlbum(params: {
@@ -1459,6 +1515,10 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
       id: r.id,
       name: r.name,
       artworkPath: r.artwork_path,
+      artworkSource: r.artwork_source ?? null,
+      artworkSourceUrl: r.artwork_source_url ?? null,
+      artworkVerified: Boolean(r.artwork_verified),
+      musicbrainzId: r.musicbrainz_id ?? null,
       songCount: r.song_count,
     }));
   }
@@ -1661,7 +1721,15 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
       `SELECT a.* FROM artists a INNER JOIN song_artists sa ON sa.artist_id = a.id WHERE sa.song_id = $1 ORDER BY sa.position ASC`,
       [songId],
     );
-    return res.rows.map((r) => ({ id: r.id, name: r.name, artworkPath: r.artwork_path }));
+    return res.rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      artworkPath: r.artwork_path,
+      artworkSource: r.artwork_source ?? null,
+      artworkSourceUrl: r.artwork_source_url ?? null,
+      artworkVerified: Boolean(r.artwork_verified),
+      musicbrainzId: r.musicbrainz_id ?? null,
+    }));
   }
 
   async getAlbumById(albumId: number): Promise<AlbumRecord | null> {

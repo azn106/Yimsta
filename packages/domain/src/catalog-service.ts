@@ -90,6 +90,10 @@ export interface CatalogRepositoryPort {
   updateLibraryScanTimestamp(id: number, at: Date): Promise<void>;
 
   getOrCreateArtist(name: string): Promise<ArtistRecord>;
+  updateArtistMetadata(
+    id: number,
+    patch: Partial<Pick<ArtistRecord, 'artworkPath' | 'artworkSource' | 'artworkSourceUrl' | 'artworkVerified' | 'musicbrainzId'>>,
+  ): Promise<ArtistRecord | null>;
   getOrCreateAlbum(params: {
     artistId: number;
     title: string;
