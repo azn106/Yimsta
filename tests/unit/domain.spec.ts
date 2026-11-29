@@ -370,7 +370,7 @@ describe('Architecture V1.0 Unit Invariants', () => {
     expect(assets.filter((asset) => asset.format === 'txt').every((asset) => !asset.isActive)).toBe(true);
 
     // Restoring valid content creates a new revision rather than reactivating history.
-    await fs.writeFile(txtPath, 'Plain text lyrics restored\\n');
+    await fs.writeFile(txtPath, 'Plain text lyrics restored\n');
     await catalog.scanLibrary(library.id);
     assets = await repo.listLyricAssets(songs[0].id);
     expect(assets.filter((asset) => asset.format === 'txt')).toHaveLength(2);
@@ -385,7 +385,7 @@ describe('Architecture V1.0 Unit Invariants', () => {
     expect(lrcRevisions).toHaveLength(2);
     expect(lrcRevisions.find((asset) => asset.revision === 1)?.isActive).toBe(false);
     expect(lrcRevisions.find((asset) => asset.revision === 2)?.isActive).toBe(true);
-    expect(assets.find((asset) => asset.format === 'txt')?.isActive).toBe(false);
+    expect(assets.filter((asset) => asset.format === 'txt').every((asset) => !asset.isActive)).toBe(true);
     expect(assets.find((asset) => asset.format === 'elrc')?.isActive).toBe(true);
     let legacyLyrics = await repo.getLyricsBySongId(songs[0].id);
     expect(legacyLyrics?.lrcPath).toBe(lrcPath);
