@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { BullMqSeparationQueue } from '../../apps/worker/src/separation-queue.js';
 
 const params = {
+  trackJobId: 'track-parent-1',
   inputPath: '/media/staging/source.mp3',
   outputInstrumentalPath: '/media/staging/source (Instrumental).mp3',
   requestId: 'dl-track-1-att-1-1',
