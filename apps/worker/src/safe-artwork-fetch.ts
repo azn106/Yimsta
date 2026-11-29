@@ -43,7 +43,7 @@ function isPublicIpv6(address: string): boolean {
   if (!/^[23][0-9a-f]{3}:/.test(normalized)) return false;
   const first = Number.parseInt(normalized.slice(0, 4), 16);
   const second = Number.parseInt(normalized.split(':')[1] || '0', 16);
-  if (first === 0x2001 && (second <= 0x01ff || normalized.startsWith('2001:db8:'))) return false;
+  if (first === 0x2001 && (second <= 0x01ff || second === 0x0db8)) return false;
   if (normalized.startsWith('2002:') || normalized.startsWith('3fff:')) return false;
   return true;
 }
