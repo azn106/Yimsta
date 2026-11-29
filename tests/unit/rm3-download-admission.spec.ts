@@ -167,6 +167,51 @@ describe('RM3 download admission and room-aware scheduling', () => {
     })).resolves.toMatchObject({ job: { userId: null } });
   });
 
+  it('applies the queued-track cap to one guest controller across its active jobs', async () => {
+    const store = new InMemoryYimstaStore();
+    const service = serviceFor(new InMemoryPipelineRepository(store));
+    const key = 'guest:room-c:controller-track-cap';
+
+    await service.createDownloadJob({
+      userId: null,
+      admissionKey: key,
+      defaultLibraryId: 1,
+      request: { tracks: tracks(20, 'room-c') },
+    });
+    await expect(service.createDownloadJob({
+      userId: null,
+      admissionKey: key,
+      defaultLibraryId: 1,
+      request: { tracks: tracks(6, 'room-c') },
+    })).rejects.toMatchObject({ code: 'DOWNLOAD_ACTIVE_TRACK_LIMIT' });
+  });
+
+  it('retains a guest controller rate limit after its jobs are cancelled', async () => {
+    const repo = new InMemoryPipelineRepository(new InMemoryYimstaStore());
+    const service = serviceFor(repo);
+    const key = 'guest:room-d:controller-rate';
+
+    for (let index = 0; index < 10; index++) {
+      const created = await service.createDownloadJob({
+        userId: null,
+        admissionKey: key,
+        defaultLibraryId: 1,
+        request: { tracks: tracks(1, 'room-d') },
+      });
+      await repo.cancelDownloadJob(created.job.id);
+    }
+
+    await expect(service.createDownloadJob({
+      userId: null,
+      admissionKey: key,
+      defaultLibraryId: 1,
+      request: { tracks: tracks(1, 'room-d') },
+    })).rejects.toMatchObject({
+      statusCode: 429,
+      code: 'DOWNLOAD_JOB_RATE_LIMIT',
+    });
+  });
+
   it('serializes concurrent guest-controller admissions across repository instances', async () => {
     const store = new InMemoryYimstaStore();
     const first = serviceFor(new InMemoryPipelineRepository(store), {
