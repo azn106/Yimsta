@@ -317,6 +317,7 @@ export class CatalogService {
     }
 
     const audioFiles: string[] = [];
+    const sidecarFiles: string[] = [];
     const walk = async (dir: string): Promise<void> => {
       const entries = await fs.readdir(dir, { withFileTypes: true });
       for (const entry of entries) {
@@ -327,6 +328,10 @@ export class CatalogService {
           const ext = path.extname(entry.name).toLowerCase();
           if (SUPPORTED_AUDIO_EXTENSIONS.has(ext)) {
             audioFiles.push(full);
+          } else if (ext === '.lrc' || ext === '.txt') {
+            // Capture filesystem state directly so concurrent scans cannot use
+            // a stale database asset list to retire a newly reconciled sidecar.
+            sidecarFiles.push(full);
           }
         }
       }
@@ -355,11 +360,7 @@ export class CatalogService {
         await this.repo.updateSongPathsAndVersion(song.id, patch);
         reconciledSongs++;
       }
-      const assets = await this.repo.listLyricAssets(song.id);
-      const presentPaths = assets
-        .filter((asset) => asset.source === 'local' && asset.isActive && fsSync.existsSync(asset.filePath))
-        .map((asset) => asset.filePath);
-      await this.repo.deactivateMissingLocalLyricAssets(song.id, presentPaths);
+      await this.repo.deactivateMissingLocalLyricAssets(song.id, sidecarFiles);
 
       // Keep the legacy playback table aligned with the active revisioned assets.
       // Empty paths clear deleted local sidecars instead of leaving stale references.
