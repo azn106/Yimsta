@@ -3,7 +3,7 @@
 -- are shared by every API instance and cannot be bypassed by concurrent requests.
 
 CREATE TABLE IF NOT EXISTS download_job_admissions (
-  id BIGSERIAL PRIMARY KEY,
+  id SERIAL PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   admitted_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
