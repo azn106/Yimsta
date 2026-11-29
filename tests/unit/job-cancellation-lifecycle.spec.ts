@@ -705,9 +705,9 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
         attemptsMade: 0,
       },
       audioEngine: engine,
-      withGpuLock: async (fn) => {
+      withGpuLock: async (fn, options) => {
         try {
-          return await fn();
+          return await fn(options?.signal ?? new AbortController().signal);
         } finally {
           releaseGpu = true;
         }
