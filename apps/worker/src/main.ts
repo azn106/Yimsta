@@ -22,6 +22,7 @@ import { AudioEngineClient, CancellationNotConfirmedError } from './audio-engine
 import { TrackPipelineProcessor, YtDlpTrackExecutor } from './download-processor.js';
 import { withGlobalGpuLock } from './gpu-lock.js';
 import { LibraryWatcher } from './library-watcher.js';
+import { BullMqSeparationQueue } from './separation-queue.js';
 
 export async function dispatchDownloadWorkerJob(
   processor: Pick<
@@ -327,32 +328,7 @@ async function bootstrap(): Promise<void> {
       await redis.publish(channel, eventId);
     },
     withGpuLock: (fn, options) => withGlobalGpuLock(redis, config.audioEngineTimeoutMs, fn, options),
-    separationQueue: {
-      async separate(params) {
-        const requestId = params.requestId?.trim() || crypto.randomUUID();
-        const jobId = `sep-${requestId.replace(/[^A-Za-z0-9_-]/g, '-')}`;
-        const { signal: _signal, ...payload } = params;
-        let separationJob = await separationQueue.getJob(jobId);
-        if (separationJob) {
-          if (await separationJob.getState() === 'failed') {
-            await separationJob.retry('failed');
-          }
-        } else {
-          separationJob = await separationQueue.add('separate-instrumental', payload, {
-            jobId,
-            attempts: 3,
-            backoff: { type: 'exponential', delay: 5000 },
-            removeOnComplete: 1000,
-            removeOnFail: 1000,
-          });
-        }
-        const result: unknown = await separationJob.waitUntilFinished(separationQueueEvents);
-        if (typeof result !== 'string' || !result.trim()) {
-          throw new Error('Separation worker completed without an instrumental output path');
-        }
-        return result;
-      },
-    },
+    separationQueue: new BullMqSeparationQueue(separationQueue, separationQueueEvents),
   });
 
   const startupJobRecon = await trackProcessor.reconcileInterruptedJobsOnStartup();
