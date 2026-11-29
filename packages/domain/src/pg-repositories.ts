@@ -1915,7 +1915,14 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
 
 export class PgPipelineRepository implements PipelineRepositoryPort {
   private readonly outboxStore: PgOutboxStore;
-  private readonly replacementSongLocks = new Map<number, Awaited<ReturnType<DbHandle['pool']['connect']>>>();
+  private readonly replacementSongLocks = new Map<
+    number,
+    {
+      client: Awaited<ReturnType<DbHandle['pool']['connect']>>;
+      abortController: AbortController;
+      onConnectionFailure: () => void;
+    }
+  >();
   private readonly replacementSongLocksPending = new Set<number>();
 
   constructor(private readonly db: DbHandle) {
@@ -2317,7 +2324,7 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
     });
   }
 
-  async acquireReplacementSongLock(songId: number): Promise<boolean> {
+  async acquireReplacementSongLock(songId: number): Promise<AbortSignal | null> {
     if (this.replacementSongLocks.has(songId) || this.replacementSongLocksPending.has(songId)) {
       return false;
     }
@@ -2334,8 +2341,12 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
         client.release();
         return false;
       }
-      this.replacementSongLocks.set(songId, client);
-      return true;
+      const abortController = new AbortController();
+      const onConnectionFailure = () => abortController.abort();
+      client.on('error', onConnectionFailure);
+      client.on('end', onConnectionFailure);
+      this.replacementSongLocks.set(songId, { client, abortController, onConnectionFailure });
+      return abortController.signal;
     } catch (error) {
       client?.release();
       throw error;
@@ -2345,14 +2356,16 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
   }
 
   async releaseReplacementSongLock(songId: number): Promise<void> {
-    const client = this.replacementSongLocks.get(songId);
-    if (!client) return;
+    const lock = this.replacementSongLocks.get(songId);
+    if (!lock) return;
     this.replacementSongLocks.delete(songId);
+    lock.client.removeListener('error', lock.onConnectionFailure);
+    lock.client.removeListener('end', lock.onConnectionFailure);
     try {
       const [classId, objectId] = deriveAdvisoryLockPair(`yimsta:replacement-worker:${songId}`);
-      await client.query('SELECT pg_advisory_unlock($1, $2)', [classId, objectId]);
+      await lock.client.query('SELECT pg_advisory_unlock($1, $2)', [classId, objectId]);
     } finally {
-      client.release();
+      lock.client.release();
     }
   }
 
