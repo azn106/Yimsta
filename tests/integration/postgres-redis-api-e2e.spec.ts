@@ -205,7 +205,7 @@ describeLiveStack('Live PostgreSQL + Redis API and Socket.IO end-to-end verifica
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ songId: sampleSongId, singerName: 'Live E2E Singer' })
       .expect(201);
-    const queueItemId: string = queued.body.state.queue[0].id;
+    const queueItemId: number = queued.body.state.queue[0].id;
     expect(queueItemId).toBeTruthy();
 
     const persistedSession = await scopedDbHandle!.query<{ id: string }>(
