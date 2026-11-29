@@ -192,6 +192,10 @@ describe('runMigrations', () => {
       schema.albums,
       schema.songs,
       schema.songArtists,
+      schema.genres,
+      schema.albumArtists,
+      schema.songGenres,
+      schema.albumGenres,
       schema.lyrics,
       schema.playlists,
       schema.playlistSongs,
@@ -212,7 +216,7 @@ describe('runMigrations', () => {
       schema.consumerCheckpoints,
       schema.deadLetterEvents,
     ];
-    expect(tables).toHaveLength(27);
+    expect(tables).toHaveLength(31);
 
     const drizzleCheckNames = new Set<string>();
     const drizzleIndexNames = new Set<string>();
@@ -238,6 +242,11 @@ describe('runMigrations', () => {
       'chk_songs_disc_number',
       'chk_songs_active_asset_version',
       'chk_song_artists_position',
+      'genres_name_nonempty_check',
+      'genres_normalized_name_nonempty_check',
+      'album_artists_position_check',
+      'song_genres_position_check',
+      'album_genres_position_check',
       'chk_playlist_songs_position',
       'playlist_shares_permission_check',
       'chk_sessions_status',
@@ -294,6 +303,19 @@ describe('runMigrations', () => {
       'idx_songs_artist_id',
       'idx_songs_album_id',
       'idx_song_artists_artist_id',
+      'artists_musicbrainz_uidx',
+      'albums_musicbrainz_release_uidx',
+      'songs_musicbrainz_recording_idx',
+      'genres_normalized_name_uidx',
+      'album_artists_album_artist_uidx',
+      'album_artists_album_position_uidx',
+      'album_artists_artist_idx',
+      'song_genres_song_genre_uidx',
+      'song_genres_song_position_uidx',
+      'song_genres_genre_idx',
+      'album_genres_album_genre_uidx',
+      'album_genres_album_position_uidx',
+      'album_genres_genre_idx',
       'idx_download_jobs_status',
       'idx_replacement_jobs_status',
       'idx_replacement_jobs_song_id',
