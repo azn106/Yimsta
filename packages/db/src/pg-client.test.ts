@@ -96,7 +96,7 @@ describe('runMigrations', () => {
           sql.startsWith('-- 0008_replacement_job_concurrency.sql') ||
           sql.startsWith('-- 0009_download_admission_limits.sql') ||
           sql.startsWith('-- 0010_guest_controller_download_admission.sql') ||
-        sql.startsWith('-- 0011_music_catalog_foundation.sql'),
+          sql.startsWith('-- 0011_music_catalog_foundation.sql'),
       ),
     ).toBe(false);
   });
