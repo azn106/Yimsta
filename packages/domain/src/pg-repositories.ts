@@ -2339,7 +2339,7 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
       );
       if (!result.rows[0]?.locked) {
         client.release();
-        return false;
+        return null;
       }
       const abortController = new AbortController();
       const onConnectionFailure = () => abortController.abort();
