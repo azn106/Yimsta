@@ -271,4 +271,96 @@ describePgAndRedis('Phase 1 Live PostgreSQL + Redis Combined Authority Integrati
       await redis.quit().catch(() => {});
     }
   });
+
+  it('rejects future fence/epoch values and delayed pre-seek pulses with live PostgreSQL + Redis', async () => {
+    const redis = new Redis(redisUrl!, { maxRetriesPerRequest: null });
+    try {
+      await withIsolatedSchema(async (scoped) => {
+        const userRepo = new PgUserRepository(scoped);
+        const catalogRepo = new PgCatalogRepository(scoped);
+        const sessionRepo = new PgSessionRepository(scoped);
+        const coordinator = new ResilientRoomCoordinator({ redis, dbHandle: scoped });
+        const auth = new AuthService(userRepo, {
+          jwtSecret: 'pg-redis-rm6-user-secret-32-chars',
+          guestJwtSecret: 'pg-redis-rm6-guest-secret-32-chars',
+        });
+        const host = await userRepo.createUser({
+          username: 'rm6ComboHost',
+          passwordHash: 'hash',
+          role: 'admin',
+        });
+        const library = await catalogRepo.createLibrary('RM6 PG', '/tmp/rm6-pg');
+        const artist = await catalogRepo.getOrCreateArtist('RM6 PG Artist');
+        const song = await catalogRepo.upsertSongFromScan({
+          libraryId: library.id,
+          primaryArtistId: artist.id,
+          artistIds: [artist.id],
+          albumId: null,
+          title: 'RM6 PG Track',
+          normalizedTitle: 'rm6 pg track',
+          audioPath: '/tmp/rm6-pg/track.mp3',
+          isInstrumental: false,
+          duration: 180,
+          fileSize: 1024,
+          format: 'mp3',
+        });
+        const svc = new SessionCoordinatorService(sessionRepo, coordinator, auth);
+        const room = await svc.createSession({ hostUserId: host.id, name: 'RM6 PG Redis' });
+        const playing = await svc.enqueueSong({
+          sessionId: room.session.id,
+          input: { songId: song.id },
+          userId: host.id,
+        });
+
+        await expect(
+          svc.recordPlaybackSyncPulse({
+            ...playing.playback,
+            fenceToken: playing.session.fenceToken + 1,
+            sentAtMs: Date.now(),
+          }),
+        ).rejects.toMatchObject({ statusCode: 409, code: 'FUTURE_FENCE_TOKEN' });
+
+        await expect(
+          svc.recordPlaybackSyncPulse({
+            ...playing.playback,
+            playbackEpoch: (playing.playback.playbackEpoch ?? 0) + 1,
+            sentAtMs: Date.now(),
+          }),
+        ).rejects.toMatchObject({ statusCode: 409, code: 'FUTURE_PLAYBACK_EPOCH' });
+
+        const seeked = await svc.applyPlaybackCommand({
+          sessionId: room.session.id,
+          command: {
+            command: 'SEEK',
+            positionSeconds: 64,
+            fenceToken: playing.session.fenceToken,
+          },
+          actorRole: 'stage',
+        });
+
+        await expect(
+          svc.recordPlaybackSyncPulse({
+            ...playing.playback,
+            fenceToken: seeked.session.fenceToken,
+            positionSeconds: 3,
+            sentAtMs: Date.now(),
+          }),
+        ).rejects.toMatchObject({ statusCode: 409, code: 'STALE_PLAYBACK_EPOCH' });
+
+        await expect(
+          svc.recordPlaybackSyncPulse({
+            ...seeked.playback,
+            seekEpoch: (seeked.playback.seekEpoch ?? 0) + 1,
+            sentAtMs: Date.now(),
+          }),
+        ).rejects.toMatchObject({ statusCode: 409, code: 'FUTURE_SEEK_EPOCH' });
+
+        const persisted = await svc.getSessionState(room.session.id);
+        expect(persisted.playback.positionSeconds).toBe(64);
+        expect(persisted.playback.seekEpoch).toBe(seeked.playback.seekEpoch);
+      });
+    } finally {
+      await redis.quit().catch(() => {});
+    }
+  });
 });
