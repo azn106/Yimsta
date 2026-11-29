@@ -1929,7 +1929,6 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
       onConnectionFailure: () => void;
     }
   >();
-  private readonly replacementSongLocksPending = new Set<number>();
 
   constructor(private readonly db: DbHandle) {
     this.outboxStore = new PgOutboxStore(db);
@@ -2330,34 +2329,28 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
     });
   }
 
-  async acquireReplacementSongLock(songId: number): Promise<AbortSignal | null> {
-    if (this.replacementSongLocks.has(songId) || this.replacementSongLocksPending.has(songId)) {
-      return null;
-    }
-    this.replacementSongLocksPending.add(songId);
-    let client: Awaited<ReturnType<DbHandle['pool']['connect']>> | null = null;
+  async acquireReplacementSongLock(songId: number): Promise<AbortSignal> {
+    let client: ReplacementLockClient | null = null;
+    let onConnectionFailure: (() => void) | null = null;
+    const abortController = new AbortController();
     try {
       client = await this.db.pool.connect();
-      const [classId, objectId] = deriveAdvisoryLockPair(`yimsta:replacement-worker:${songId}`);
-      const result = await client.query<{ locked: boolean }>(
-        'SELECT pg_try_advisory_lock($1, $2) AS locked',
-        [classId, objectId],
-      );
-      if (!result.rows[0]?.locked) {
-        client.release();
-        return null;
-      }
-      const abortController = new AbortController();
-      const onConnectionFailure = () => abortController.abort();
+      onConnectionFailure = () => abortController.abort();
       client.on('error', onConnectionFailure);
       client.on('end', onConnectionFailure);
+      const [classId, objectId] = deriveAdvisoryLockPair(`yimsta:replacement-worker:${songId}`);
+      // Wait on PostgreSQL rather than acknowledging a queued replacement while
+      // the previous job is still releasing its lock during final cleanup.
+      await client.query('SELECT pg_advisory_lock($1, $2)', [classId, objectId]);
       this.replacementSongLocks.set(songId, { client, abortController, onConnectionFailure });
       return abortController.signal;
     } catch (error) {
+      if (client && onConnectionFailure) {
+        client.removeListener('error', onConnectionFailure);
+        client.removeListener('end', onConnectionFailure);
+      }
       client?.release();
       throw error;
-    } finally {
-      this.replacementSongLocksPending.delete(songId);
     }
   }
 
