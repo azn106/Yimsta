@@ -42,6 +42,17 @@ export interface RuntimePipelineSettings {
   };
 }
 
+export class ActiveReplacementConflictError extends PipelineValidationError {
+  constructor(songId: number, activeJobId: string) {
+    super(
+      409,
+      'REPLACEMENT_CONFLICT',
+      `A replacement or reprocessing job (${activeJobId}) is already active for song ${songId}`,
+    );
+    this.name = 'ActiveReplacementConflictError';
+  }
+}
+
 export interface PipelineRepositoryPort {
   createDownloadJobWithTracksAndOutbox(params: {
     job: DownloadJobRecord;
@@ -68,6 +79,8 @@ export interface PipelineRepositoryPort {
   }): Promise<DownloadTrackJobRecord | null>;
   listQueuedDownloadTracks(): Promise<DownloadTrackJobRecord[]>;
   createReplacementJob(job: ReplacementJobRecord): Promise<ReplacementJobRecord>;
+  acquireReplacementSongLock(songId: number): Promise<boolean>;
+  releaseReplacementSongLock(songId: number): Promise<void>;
   listReplacementJobs(songId?: number): Promise<ReplacementJobRecord[]>;
   findReplacementJob(jobId: string): Promise<ReplacementJobRecord | null>;
   findActiveReplacementBySong(songId: number): Promise<ReplacementJobRecord | null>;
