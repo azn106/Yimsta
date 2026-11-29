@@ -73,6 +73,7 @@ export const CreateDownloadJobSchema = z.object({
         queueItemId: z.number().int().positive().optional(),
       }),
     )
+    .max(100)
     .optional(),
 });
 export type CreateDownloadJobRequest = z.infer<typeof CreateDownloadJobSchema>;
