@@ -47,6 +47,7 @@ describe('runMigrations', () => {
       '0005_final_integrity_corrections.sql',
       '0006_download_track_jobs_session_integrity.sql',
       '0007_job_cancellation_lifecycle.sql',
+      '0008_replacement_job_concurrency.sql',
     ]);
 
     const migrationSql = fake.statements.filter(
@@ -287,6 +288,7 @@ describe('runMigrations', () => {
       'idx_media_assets_replacement_job',
       'queue_items_one_playing_per_session_uidx',
       'media_assets_one_active_per_variant_uidx',
+      'replacement_jobs_one_active_per_song_uidx',
     ]) {
       expect(drizzleIndexNames.has(idx), `Missing Drizzle index ${idx}`).toBe(true);
     }
