@@ -509,7 +509,7 @@ export async function createYimstaContext(
             await downloadQueue!.add(
               jobName,
               { replacementJobId },
-              { jobId: replacementJobId },
+              { jobId: replacementJobId, priority: 1 },
             );
           },
         }
