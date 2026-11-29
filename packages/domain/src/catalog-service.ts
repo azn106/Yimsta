@@ -18,6 +18,7 @@ import type {
   AlbumRecord,
   ArtistRecord,
   LibraryRecord,
+  LyricAssetRecord,
   LyricRecord,
   PlaylistRecord,
   SongRecord,
@@ -141,6 +142,16 @@ export interface CatalogRepositoryPort {
     elrcPath?: string | null;
     source?: string | null;
   }): Promise<LyricRecord>;
+  listLyricAssets(songId: number): Promise<LyricAssetRecord[]>;
+  reconcileLocalLyricAsset(params: {
+    songId: number;
+    format: 'lrc' | 'elrc' | 'txt';
+    language?: string;
+    filePath: string;
+    checksum: string;
+    source?: string | null;
+  }): Promise<LyricAssetRecord>;
+  deactivateMissingLocalLyricAssets(songId: number, presentPaths: string[]): Promise<number>;
 
   listPlaylistsForUser(userId: number): Promise<Array<PlaylistRecord & { songCount: number; shared: boolean }>>;
   getPlaylistWithSongs(playlistId: number, userId: number): Promise<{ playlist: PlaylistRecord; songIds: number[]; sharedUserIds: number[] } | null>;
