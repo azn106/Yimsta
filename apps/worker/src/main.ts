@@ -147,6 +147,17 @@ export async function processSeparationWorkerJob(params: {
     : null;
 
   try {
+    const engineHealth = await params.audioEngine.health();
+    if (abortController.signal.aborted || (await checkCancelled())) {
+      await finalizeCancelledInRepo();
+      return null;
+    }
+    if (!engineHealth.ok || !engineHealth.cudaAvailable) {
+      throw new Error(
+        'Audio engine GPU separation unavailable; CPU fallback is disabled by policy',
+      );
+    }
+
     const sep = await params.withGpuLock((lockSignal) =>
       params.audioEngine.separateInstrumental({
         inputPath,
