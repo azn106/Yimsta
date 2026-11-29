@@ -81,6 +81,93 @@ async function seedRoomSession(
 describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it('backfills legacy album artists and song/album genres without changing media paths', async () => {
+    await withIsolatedSchema(async (scoped) => {
+      const migrationsDir = path.resolve(import.meta.dirname, '../../packages/db/migrations');
+      await scoped.query(`
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+          version TEXT PRIMARY KEY,
+          checksum TEXT NOT NULL,
+          applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+      const migrationFiles = (await (await import('node:fs/promises')).readdir(migrationsDir))
+        .filter((entry) => /^\\d{4}_.+\\.sql$/.test(entry) && entry < '0011_music_catalog_foundation.sql')
+        .sort();
+      for (const version of migrationFiles) {
+        const sqlText = await readFile(path.join(migrationsDir, version), 'utf8');
+        await scoped.query(sqlText);
+        await scoped.query(
+          'INSERT INTO schema_migrations (version, checksum) VALUES ($1, $2)',
+          [version, createHash('sha256').update(sqlText).digest('hex')],
+        );
+      }
+
+      const seeded = await seedMinimalCatalog(scoped, 'catalog-foundation');
+      const album = await scoped.query<{ id: number }>(
+        'INSERT INTO albums (artist_id, title, year) VALUES ($1, $2, $3) RETURNING id',
+        [seeded.artistId, 'Legacy Album', 2020],
+      );
+      const albumId = album.rows[0]!.id;
+      const originalPath = '/library/Artist/Legacy Song.mp3';
+      const instrumentalPath = '/library/Artist/Legacy Song_inst.mp3';
+      await scoped.query(
+        `UPDATE songs
+            SET album_id = $1, genre = '  Pop   Rock  ',
+                main_audio_path = $2, instrumental_audio_path = $3
+          WHERE id = $4`,
+        [albumId, originalPath, instrumentalPath, seeded.songId],
+      );
+      await scoped.query(
+        'UPDATE artists SET musicbrainz_id = $2 WHERE id = $1',
+        [seeded.artistId, 'artist-mbid-catalog-foundation'],
+      );
+
+      await runMigrations(scoped.pool);
+
+      const albumArtist = await scoped.query(
+        'SELECT artist_id, position FROM album_artists WHERE album_id = $1',
+        [albumId],
+      );
+      expect(albumArtist.rows).toEqual([{ artist_id: seeded.artistId, position: 0 }]);
+
+      const songGenre = await scoped.query<{ name: string; normalized_name: string }>(
+        `SELECT g.name, g.normalized_name
+           FROM song_genres sg JOIN genres g ON g.id = sg.genre_id
+          WHERE sg.song_id = $1`,
+        [seeded.songId],
+      );
+      expect(songGenre.rows).toEqual([{ name: 'Pop   Rock', normalized_name: 'pop rock' }]);
+
+      const albumGenre = await scoped.query(
+        'SELECT genre_id FROM album_genres WHERE album_id = $1',
+        [albumId],
+      );
+      expect(albumGenre.rowCount).toBe(1);
+
+      const legacySong = await scoped.query<{
+        genre: string;
+        main_audio_path: string;
+        instrumental_audio_path: string;
+      }>(
+        'SELECT genre, main_audio_path, instrumental_audio_path FROM songs WHERE id = $1',
+        [seeded.songId],
+      );
+      expect(legacySong.rows[0]).toEqual({
+        genre: '  Pop   Rock  ',
+        main_audio_path: originalPath,
+        instrumental_audio_path: instrumentalPath,
+      });
+
+      await expect(
+        scoped.query(
+          'INSERT INTO artists (name, musicbrainz_id) VALUES ($1, $2)',
+          ['Duplicate MBID Artist', 'artist-mbid-catalog-foundation'],
+        ),
+      ).rejects.toThrow();
+    });
+  });
+
   it('serializes same-song replacement admission and worker execution across repository instances', async () => {
     await withIsolatedSchema(async (scoped) => {
       await runMigrations(scoped.pool);
@@ -139,7 +226,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
     });
   });
 
-  it('applies the complete schema (0000-0010) to an empty isolated schema and is safely repeatable', async () => {
+  it('applies the complete schema (0000-0011) to an empty isolated schema and is safely repeatable', async () => {
     await withIsolatedSchema(async (scoped) => {
       await runMigrations(scoped.pool);
 
@@ -151,6 +238,8 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
           ORDER BY table_name`,
       );
       expect(tables.rows.map((row) => row.table_name)).toEqual([
+        'album_artists',
+        'album_genres',
         'albums',
         'artists',
         'consumer_checkpoints',
@@ -159,6 +248,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         'download_jobs',
         'download_track_jobs',
         'favorites',
+        'genres',
         'libraries',
         'lyrics',
         'media_activation_journals',
@@ -176,6 +266,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         'sessions',
         'settings',
         'song_artists',
+        'song_genres',
         'song_verified_sources',
         'songs',
         'user_sessions',
@@ -185,7 +276,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const migrationCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(migrationCount.rows[0]?.count).toBe('11');
+      expect(migrationCount.rows[0]?.count).toBe('12');
 
       const replacementIndex = await scoped.query<{ indexname: string }>(
         `SELECT indexname FROM pg_indexes
@@ -203,7 +294,10 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
               ('libraries', 'public_id'),
               ('artists', 'public_id'),
               ('albums', 'public_id'),
+              ('albums', 'musicbrainz_release_id'),
+              ('albums', 'musicbrainz_release_group_id'),
               ('songs', 'public_id'),
+              ('songs', 'musicbrainz_recording_id'),
               ('playlists', 'public_id'),
               ('queue_items', 'public_id'),
               ('room_states', 'playback_epoch'),
@@ -214,7 +308,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
               ('download_job_admissions', 'admission_key')
             )`,
       );
-      expect(requiredColumns.rows).toHaveLength(13);
+      expect(requiredColumns.rows).toHaveLength(16);
 
       const pgConstraints = await scoped.query<{ conname: string; contype: string; def: string }>(
         `SELECT c.conname, c.contype::text AS contype, pg_get_constraintdef(c.oid) AS def
