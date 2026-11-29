@@ -363,6 +363,19 @@ describe('Architecture V1.0 Unit Invariants', () => {
     assets = await repo.listLyricAssets(songs[0].id);
     expect(assets).toHaveLength(3);
 
+    // An empty sidecar is invalid and must retire its previously active asset.
+    await fs.writeFile(txtPath, '');
+    await catalog.scanLibrary(library.id);
+    assets = await repo.listLyricAssets(songs[0].id);
+    expect(assets.filter((asset) => asset.format === 'txt').every((asset) => !asset.isActive)).toBe(true);
+
+    // Restoring valid content creates a new revision rather than reactivating history.
+    await fs.writeFile(txtPath, 'Plain text lyrics restored\\n');
+    await catalog.scanLibrary(library.id);
+    assets = await repo.listLyricAssets(songs[0].id);
+    expect(assets.filter((asset) => asset.format === 'txt')).toHaveLength(2);
+    expect(assets.find((asset) => asset.format === 'txt' && asset.revision === 2)?.isActive).toBe(true);
+
     // Changed content creates a new active revision and preserves the old one.
     await fs.writeFile(lrcPath, '[00:01.00]Changed one\n[00:02.00]Changed two\n[00:03.00]Changed three\n');
     await fs.rm(txtPath);
