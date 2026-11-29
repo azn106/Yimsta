@@ -79,7 +79,7 @@ export interface PipelineRepositoryPort {
   }): Promise<DownloadTrackJobRecord | null>;
   listQueuedDownloadTracks(): Promise<DownloadTrackJobRecord[]>;
   createReplacementJob(job: ReplacementJobRecord): Promise<ReplacementJobRecord>;
-  acquireReplacementSongLock(songId: number): Promise<boolean>;
+  acquireReplacementSongLock(songId: number): Promise<AbortSignal | null>;
   releaseReplacementSongLock(songId: number): Promise<void>;
   listReplacementJobs(songId?: number): Promise<ReplacementJobRecord[]>;
   findReplacementJob(jobId: string): Promise<ReplacementJobRecord | null>;
