@@ -123,16 +123,19 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       ).resolves.toMatchObject({ songId: second.songId, status: 'queued' });
 
       // PostgreSQL session advisory locks fence separate repository/worker instances.
-      const lockResults = await Promise.all([
-        repoA.acquireReplacementSongLock(first.songId),
-        repoB.acquireReplacementSongLock(first.songId),
-      ]);
-      expect(lockResults.filter(Boolean)).toHaveLength(1);
-      const lockOwner = lockResults[0] ? repoA : repoB;
-      const otherRepo = lockResults[0] ? repoB : repoA;
-      await lockOwner.releaseReplacementSongLock(first.songId);
-      await expect(otherRepo.acquireReplacementSongLock(first.songId)).resolves.toBeTruthy();
-      await otherRepo.releaseReplacementSongLock(first.songId);
+      const firstLockSignal = await repoA.acquireReplacementSongLock(first.songId);
+      expect(firstLockSignal.aborted).toBe(false);
+      let secondLockAcquired = false;
+      const secondLockPromise = repoB.acquireReplacementSongLock(first.songId).then((signal) => {
+        secondLockAcquired = true;
+        return signal;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(secondLockAcquired).toBe(false);
+      await repoA.releaseReplacementSongLock(first.songId);
+      const secondLockSignal = await secondLockPromise;
+      expect(secondLockSignal.aborted).toBe(false);
+      await repoB.releaseReplacementSongLock(first.songId);
     });
   });
 
