@@ -42,6 +42,12 @@ import {
   type RuntimePipelineSettings,
 } from './pipeline-service.js';
 
+async function connectReplacementLockClient(db: DbHandle) {
+  return db.pool.connect();
+}
+
+type ReplacementLockClient = Awaited<ReturnType<typeof connectReplacementLockClient>>;
+
 export class PgUserRepository implements UserRepositoryPort {
   constructor(private readonly db: DbHandle) {}
 
@@ -1918,7 +1924,7 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
   private readonly replacementSongLocks = new Map<
     number,
     {
-      client: Awaited<ReturnType<DbHandle['pool']['connect']>>;
+      client: ReplacementLockClient;
       abortController: AbortController;
       onConnectionFailure: () => void;
     }
