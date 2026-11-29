@@ -319,6 +319,7 @@ export const downloadJobs = pgTable(
   {
     id: text('id').primaryKey(),
     userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+    admissionKey: text('admission_key'),
     libraryId: integer('library_id').references(() => libraries.id, { onDelete: 'set null' }),
     sourceUrlOrQuery: text('source_url_or_query').notNull(),
     playlistName: text('playlist_name'),
@@ -358,13 +359,12 @@ export const downloadJobAdmissions = pgTable(
   'download_job_admissions',
   {
     id: serial('id').primaryKey(),
-    userId: integer('user_id')
-      .notNull()
-      .references(() => users.id, { onDelete: 'cascade' }),
+    userId: integer('user_id').references(() => users.id, { onDelete: 'cascade' }),
+    admissionKey: text('admission_key').notNull(),
     admittedAt: timestamp('admitted_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    index('download_job_admissions_user_time_idx').on(table.userId, table.admittedAt),
+    index('download_job_admissions_user_time_idx').on(table.admissionKey, table.admittedAt),
   ],
 );
 
