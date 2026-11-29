@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { Queue, QueueEvents, Worker } from 'bullmq';
+import { Queue, QueueEvents, Worker } from '../../apps/worker/node_modules/bullmq';
 import { Redis } from 'ioredis';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BullMqSeparationQueue } from '../../apps/worker/src/separation-queue.js';
