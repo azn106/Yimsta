@@ -1975,7 +1975,7 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
            WHERE j.admission_key = $1
              AND j.status IN ('queued', 'downloading', 'processing', 'cancelling')
              AND t.status IN ('queued', 'downloading', 'processing', 'cancelling')`,
-          [userId],
+          [admissionKey],
         );
         const activeTrackCount = Number(activeTracks.rows[0]?.count ?? 0);
         if (activeTrackCount + params.tracks.length > limits.maxActiveTracksPerUser) {
