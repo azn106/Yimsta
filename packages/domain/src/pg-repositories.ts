@@ -1978,7 +1978,8 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
 
         await client.query(
           `DELETE FROM download_job_admissions
-           WHERE admitted_at < NOW() - INTERVAL '1 minute'`,
+           WHERE user_id = $1 AND admitted_at < NOW() - INTERVAL '1 minute'`,
+          [userId],
         );
         const recentAdmissions = await client.query<{ count: number }>(
           `SELECT COUNT(*)::int AS count
