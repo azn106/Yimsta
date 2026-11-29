@@ -87,7 +87,7 @@ describeLiveStack('Live PostgreSQL + Redis API and Socket.IO end-to-end verifica
     );
     await fs.writeFile(
       path.join(libraryDir, 'SZA - Kill Bill.lrc'),
-      '[00:01.00] I might kill my ex\\n[00:05.00] Not the best idea\\n',
+      '[00:01.00] I might kill my ex\n[00:05.00] Not the best idea\n',
     );
 
     adminDbHandle = createPgDbHandle(databaseUrl!);
@@ -136,6 +136,7 @@ describeLiveStack('Live PostgreSQL + Redis API and Socket.IO end-to-end verifica
     expect(second.ctx.redis).not.toBeNull();
     expect(await second.ctx.redis!.ping()).toBe('PONG');
     await second.app.listen(0);
+    const secondServer = second.app.getHttpServer();
     secondUrl = `http://127.0.0.1:${(secondServer.address() as AddressInfo).port}`;
   }, 30_000);
 
