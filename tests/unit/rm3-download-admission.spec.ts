@@ -5,6 +5,7 @@ import {
   DownloadAdmissionLimitError,
   InMemoryPipelineRepository,
   PipelineService,
+  type JobQueueEnqueuePort,
 } from '@yimsta/domain';
 
 function tracks(count: number, sessionId?: string) {
@@ -18,7 +19,7 @@ function tracks(count: number, sessionId?: string) {
 function serviceFor(
   repo: InMemoryPipelineRepository,
   limits = DEFAULT_DOWNLOAD_ADMISSION_LIMITS,
-  queuePort?: { enqueueDownloadTrack: (id: string, priority?: number) => Promise<void> },
+  queuePort?: JobQueueEnqueuePort,
 ) {
   return new PipelineService(repo, undefined, queuePort, limits);
 }
@@ -145,6 +146,7 @@ describe('RM3 download admission and room-aware scheduling', () => {
       async enqueueDownloadTrack(id, priority = 1) {
         queued.push({ id, priority });
       },
+      async enqueueReplacement() {},
     });
 
     const rooms = ['room-a', 'room-b', 'room-c', 'room-d', 'room-e'];
