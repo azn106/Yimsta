@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPgDbHandle, runMigrations } from '../../packages/db/src/pg-client.js';
 import { ActiveReplacementConflictError } from '../../packages/domain/src/pipeline-service.js';
-import { PgPipelineRepository } from '../../packages/domain/src/pg-repositories.js';
+import { PgCatalogRepository, PgPipelineRepository } from '../../packages/domain/src/pg-repositories.js';
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 
@@ -177,6 +177,41 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
           [seeded.artistId, 'Different Release Edition', 'release-mbid-catalog-foundation'],
         ),
       ).rejects.toThrow();
+    });
+  });
+
+  it('reconciles lyric sidecar revisions transactionally and preserves history', async () => {
+    await withIsolatedSchema(async (scoped) => {
+      await runMigrations(scoped.pool);
+      const seeded = await seedMinimalCatalog(scoped, 'lyric-assets');
+      const repo = new PgCatalogRepository(scoped);
+      const first = await repo.reconcileLocalLyricAsset({
+        songId: seeded.songId, format: 'lrc', language: 'und',
+        filePath: '/library/Artist/Song.lrc', checksum: 'a'.repeat(64), source: 'local',
+      });
+      const repeated = await repo.reconcileLocalLyricAsset({
+        songId: seeded.songId, format: 'lrc', language: 'und',
+        filePath: '/library/Artist/Song.lrc', checksum: 'a'.repeat(64), source: 'local',
+      });
+      expect(repeated.id).toBe(first.id);
+      expect(repeated.revision).toBe(1);
+
+      const changed = await repo.reconcileLocalLyricAsset({
+        songId: seeded.songId, format: 'lrc', language: 'und',
+        filePath: '/library/Artist/Song.lrc', checksum: 'b'.repeat(64), source: 'local',
+      });
+      expect(changed.revision).toBe(2);
+      expect(changed.isActive).toBe(true);
+
+      const history = await repo.listLyricAssets(seeded.songId);
+      expect(history.map((asset) => ({ revision: asset.revision, isActive: asset.isActive }))).toEqual([
+        { revision: 1, isActive: false },
+        { revision: 2, isActive: true },
+      ]);
+
+      expect(await repo.deactivateMissingLocalLyricAssets(seeded.songId, [])).toBe(1);
+      const afterRemoval = await repo.listLyricAssets(seeded.songId);
+      expect(afterRemoval.every((asset) => !asset.isActive)).toBe(true);
     });
   });
 
