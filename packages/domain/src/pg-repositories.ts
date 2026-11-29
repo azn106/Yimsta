@@ -1691,20 +1691,22 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
 
   async upsertLyricsPaths(params: {
     songId: number;
-    lrcPath?: string;
+    lrcPath?: string | null;
     elrcPath?: string | null;
     source?: string | null;
   }): Promise<LyricRecord> {
+    const hasLrcPath = Object.prototype.hasOwnProperty.call(params, 'lrcPath');
+    const hasElrcPath = Object.prototype.hasOwnProperty.call(params, 'elrcPath');
     const res = await this.db.query(
       `INSERT INTO lyrics (song_id, lrc_path, elrc_path, source)
        VALUES ($1, $2, $3, $4)
        ON CONFLICT (song_id) DO UPDATE SET
-         lrc_path = COALESCE(NULLIF(EXCLUDED.lrc_path, ''), lyrics.lrc_path),
-         elrc_path = COALESCE(EXCLUDED.elrc_path, lyrics.elrc_path),
+         lrc_path = CASE WHEN $5 THEN EXCLUDED.lrc_path ELSE lyrics.lrc_path END,
+         elrc_path = CASE WHEN $6 THEN EXCLUDED.elrc_path ELSE lyrics.elrc_path END,
          source = COALESCE(EXCLUDED.source, lyrics.source),
          updated_at = NOW()
        RETURNING *`,
-      [params.songId, params.lrcPath ?? '', params.elrcPath ?? null, params.source ?? null],
+      [params.songId, params.lrcPath ?? '', params.elrcPath ?? null, params.source ?? null, hasLrcPath, hasElrcPath],
     );
     const r = res.rows[0];
     return {
