@@ -10,6 +10,3 @@ CREATE TABLE IF NOT EXISTS download_job_admissions (
 
 CREATE INDEX IF NOT EXISTS download_job_admissions_user_time_idx
   ON download_job_admissions(user_id, admitted_at);
-
-CREATE INDEX IF NOT EXISTS download_job_admissions_expiry_idx
-  ON download_job_admissions(admitted_at);
