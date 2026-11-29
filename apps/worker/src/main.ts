@@ -51,7 +51,7 @@ export async function dispatchDownloadWorkerJob(
 export async function processSeparationWorkerJob(params: {
   job: { id?: string; name?: string; data: Record<string, unknown>; attemptsMade?: number };
   audioEngine: AudioEngineClient;
-  withGpuLock: <T>(fn: () => Promise<T>) => Promise<T>;
+  withGpuLock: <T>(fn: (signal: AbortSignal) => Promise<T>, options?: { signal?: AbortSignal }) => Promise<T>;
   pipelineRepo?: Pick<
     PipelineRepositoryPort,
     'findDownloadTrackJob' | 'findReplacementJob' | 'finalizeCancelledDownloadTrack' | 'updateReplacementJob'
@@ -136,7 +136,7 @@ export async function processSeparationWorkerJob(params: {
     : null;
 
   try {
-    const sep = await params.withGpuLock(() =>
+    const sep = await params.withGpuLock((lockSignal) =>
       params.audioEngine.separateInstrumental({
         inputPath: String(data.inputPath),
         outputInstrumentalPath: String(data.outputInstrumentalPath),
@@ -153,8 +153,9 @@ export async function processSeparationWorkerJob(params: {
         isrc: typeof data.isrc === 'string' ? data.isrc : undefined,
         artworkPath: typeof data.artworkPath === 'string' ? data.artworkPath : undefined,
         bitrate: typeof data.bitrate === 'string' ? data.bitrate : undefined,
-        signal: abortController.signal,
+        signal: AbortSignal.any([abortController.signal, lockSignal]),
       }),
+      { signal: abortController.signal },
     );
 
     if (sep.cancelled || sep.code === 'OPERATION_CANCELLED' || abortController.signal.aborted) {
@@ -309,7 +310,7 @@ async function bootstrap(): Promise<void> {
     notifyOutbox: async (channel, eventId) => {
       await redis.publish(channel, eventId);
     },
-    withGpuLock: (fn) => withGlobalGpuLock(redis, config.audioEngineTimeoutMs, fn),
+    withGpuLock: (fn, options) => withGlobalGpuLock(redis, config.audioEngineTimeoutMs, fn, options),
   });
 
   const startupJobRecon = await trackProcessor.reconcileInterruptedJobsOnStartup();
@@ -361,7 +362,7 @@ async function bootstrap(): Promise<void> {
           attemptsMade: job.attemptsMade,
         },
         audioEngine,
-        withGpuLock: (fn) => withGlobalGpuLock(redis, config.audioEngineTimeoutMs, fn),
+        withGpuLock: (fn, options) => withGlobalGpuLock(redis, config.audioEngineTimeoutMs, fn, options),
         pipelineRepo,
         signal: workerShutdownController.signal,
       });

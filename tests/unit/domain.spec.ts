@@ -492,8 +492,8 @@ describe('Architecture V1.0 Unit Invariants', () => {
     };
     await withGlobalGpuLock(fakeRedis as any, 5000, async () => {
       await expect(
-        withGlobalGpuLock(fakeRedis as any, 5000, async () => 'blocked'),
-      ).rejects.toThrow(/lock is held/i);
+        withGlobalGpuLock(fakeRedis as any, 5000, async () => 'blocked', { maxWaitMs: 0 }),
+      ).rejects.toThrow(/timed out waiting/i);
     });
     expect(lockMap.size).toBe(0);
 

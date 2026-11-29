@@ -78,7 +78,7 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
     }
   });
 
-  async function makeHarness(name: string, audioEngine: AudioEngineClient, withGpuLock?: <T>(fn: () => Promise<T>) => Promise<T>) {
+  async function makeHarness(name: string, audioEngine: AudioEngineClient, withGpuLock?: <T>(fn: (signal: AbortSignal) => Promise<T>, options?: { signal?: AbortSignal }) => Promise<T>) {
     const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), `yimsta-cancel-suite-${name}-`));
     tempDirs.push(tmpRoot);
     const libDir = path.join(tmpRoot, 'library');
@@ -259,10 +259,10 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
       return new Response('{}', { status: 404 });
     });
 
-    const h = await makeHarness('unconfirmed-cancel', failingCancelEngine, async (fn) => {
+    const h = await makeHarness('unconfirmed-cancel', failingCancelEngine, async (fn, options) => {
       gpuLocked = true;
       try {
-        return await fn();
+        return await fn(options?.signal ?? new AbortController().signal);
       } finally {
         gpuLocked = false;
       }
@@ -705,9 +705,9 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
         attemptsMade: 0,
       },
       audioEngine: engine,
-      withGpuLock: async (fn) => {
+      withGpuLock: async (fn, options) => {
         try {
-          return await fn();
+          return await fn(options?.signal ?? new AbortController().signal);
         } finally {
           releaseGpu = true;
         }
