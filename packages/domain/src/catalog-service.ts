@@ -329,9 +329,17 @@ export class CatalogService {
           if (SUPPORTED_AUDIO_EXTENSIONS.has(ext)) {
             audioFiles.push(full);
           } else if (ext === '.lrc' || ext === '.txt') {
-            // Capture filesystem state directly so concurrent scans cannot use
-            // a stale database asset list to retire a newly reconciled sidecar.
-            sidecarFiles.push(full);
+            // Only valid sidecars count as present. Empty, malformed, or unreadable
+            // files must retire an older active asset rather than leave stale lyrics.
+            try {
+              const sidecar = await fs.readFile(full, 'utf8');
+              const isPlainText = ext === '.txt';
+              if (isPlainText ? sidecar.trim().length > 0 : isLrcContentValid(sidecar)) {
+                sidecarFiles.push(full);
+              }
+            } catch {
+              // Unreadable sidecars are treated as unavailable during reconciliation.
+            }
           }
         }
       }
