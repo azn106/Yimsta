@@ -78,6 +78,31 @@ export function createPinnedArtworkLookup(address: { address: string; family: nu
   }) as never;
 }
 
+function detectArtworkMime(body: Buffer): string | null {
+  if (body.length >= 3 && body[0] === 0xff && body[1] === 0xd8 && body[2] === 0xff) return 'image/jpeg';
+  if (body.length >= 8 &&
+      body.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (body.length >= 12 && body.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      body.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+  return null;
+}
+
+function awaitWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new Error('Artwork request timed out or was aborted'));
+  return new Promise((resolve, reject) => {
+    const cleanup = () => signal.removeEventListener('abort', abort);
+    const abort = () => {
+      cleanup();
+      reject(new Error('Artwork request timed out or was aborted'));
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    promise.then(
+      (value) => { cleanup(); resolve(value); },
+      (error: unknown) => { cleanup(); reject(error); },
+    );
+  });
+}
+
 function requestOnce(url: URL, signal: AbortSignal, address: { address: string; family: number }): Promise<{
   status: number;
   headers: http.IncomingHttpHeaders;
@@ -157,9 +182,9 @@ export async function fetchArtworkSafely(
     for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
       if (current.protocol !== 'http:' && current.protocol !== 'https:') return null;
       if (current.username || current.password || current.port && current.port !== '80' && current.port !== '443') return null;
-      const address = await resolveAddress(current.hostname);
+      const address = await awaitWithAbort(resolveAddress(current.hostname), controller.signal);
       if (!isPublicArtworkAddress(address.address)) return null;
-      const response = await request(current, controller.signal, address);
+      const response = await awaitWithAbort(request(current, controller.signal, address), controller.signal);
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers.location;
         if (!location || redirects === MAX_REDIRECTS) return null;
@@ -169,12 +194,11 @@ export async function fetchArtworkSafely(
       if (response.status < 200 || response.status >= 300 || response.body.length === 0 || response.body.length > MAX_ARTWORK_BYTES) return null;
       const mime = String(response.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
       const body = response.body;
-      const isImageMagic =
-        (body.length >= 3 && body[0] === 0xff && body[1] === 0xd8 && body[2] === 0xff) ||
-        (body.length >= 4 && body[0] === 0x89 && body[1] === 0x50 && body[2] === 0x4e && body[3] === 0x47) ||
-        (body.length >= 12 && body.subarray(0, 4).toString('ascii') === 'RIFF' && body.subarray(8, 12).toString('ascii') === 'WEBP');
-      if (!mime.startsWith('image/') && !isImageMagic) return null;
-      return { buffer: body, mime: mime || undefined };
+      const detectedMime = detectArtworkMime(body);
+      if (!detectedMime) return null;
+      if (mime && mime !== detectedMime && mime !== 'application/octet-stream' &&
+          !(detectedMime === 'image/jpeg' && mime === 'image/jpg')) return null;
+      return { buffer: body, mime: detectedMime };
     }
     return null;
   } catch {
