@@ -355,6 +355,17 @@ describePgAndRedis('Phase 1 Live PostgreSQL + Redis Combined Authority Integrati
           }),
         ).rejects.toMatchObject({ statusCode: 409, code: 'FUTURE_SEEK_EPOCH' });
 
+        await expect(
+          svc.recordPlaybackSyncPulse({
+            ...playing.playback,
+            fenceToken: seeked.session.fenceToken,
+            playbackEpoch: seeked.playback.playbackEpoch,
+            seekEpoch: playing.playback.seekEpoch,
+            positionSeconds: 3,
+            sentAtMs: Date.now(),
+          }),
+        ).rejects.toMatchObject({ statusCode: 409, code: 'STALE_SEEK_EPOCH' });
+
         const persisted = await svc.getSessionState(room.session.id);
         expect(persisted.playback.positionSeconds).toBe(64);
         expect(persisted.playback.seekEpoch).toBe(seeked.playback.seekEpoch);
