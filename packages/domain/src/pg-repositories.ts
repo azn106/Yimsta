@@ -1,4 +1,3 @@
-import type { PoolClient } from 'pg';
 import {
   DownloaderSettingsSchema,
   type LyricProviderId,
@@ -1916,7 +1915,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
 
 export class PgPipelineRepository implements PipelineRepositoryPort {
   private readonly outboxStore: PgOutboxStore;
-  private readonly replacementSongLocks = new Map<number, PoolClient>();
+  private readonly replacementSongLocks = new Map<number, Awaited<ReturnType<DbHandle['pool']['connect']>>>();
   private readonly replacementSongLocksPending = new Set<number>();
 
   constructor(private readonly db: DbHandle) {
@@ -2323,7 +2322,7 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
       return false;
     }
     this.replacementSongLocksPending.add(songId);
-    let client: PoolClient | null = null;
+    let client: Awaited<ReturnType<DbHandle['pool']['connect']>> | null = null;
     try {
       client = await this.db.pool.connect();
       const [classId, objectId] = deriveAdvisoryLockPair(`yimsta:replacement-worker:${songId}`);
