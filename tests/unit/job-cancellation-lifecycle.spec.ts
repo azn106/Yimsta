@@ -762,6 +762,7 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
         id: 'sep-result-1',
         name: 'separate-instrumental',
         data: {
+          trackJobId: 'track-separation-result-1',
           inputPath: samplePath,
           outputInstrumentalPath: outputPath,
           requestId: 'sep-result-request-1',
