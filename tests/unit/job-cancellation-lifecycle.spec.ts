@@ -851,6 +851,7 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
       audioEngine: engine,
       withGpuLock: withGpuLock as any,
       pipelineRepo: pipelineRepo as any,
+      signal: shutdownController.signal,
     })).resolves.toBeNull();
 
     expect(engineFetch).not.toHaveBeenCalled();
@@ -867,6 +868,8 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
     const withGpuLock = vi.fn(async (fn: (signal: AbortSignal) => Promise<unknown>) =>
       fn(new AbortController().signal),
     );
+    const shutdownController = new AbortController();
+    shutdownController.abort();
 
     await expect(processSeparationWorkerJob({
       job: {
