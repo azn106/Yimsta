@@ -31,13 +31,14 @@ export function isPublicArtworkAddress(address: string): boolean {
   const normalized = address.toLowerCase().split('%')[0];
   // Only globally routable unicast IPv6 (2000::/3) is accepted. This
   // deliberately rejects mapped, transition, local, multicast and reserved ranges.
-  if (!/^2[0-9a-f]{3}:/.test(normalized)) return false;
+  if (!/^[23][0-9a-f]{3}:/.test(normalized)) return false;
   if (normalized.startsWith('2001:db8:') || normalized.startsWith('2001:10:') ||
       normalized.startsWith('2002:') || normalized.startsWith('3fff:')) return false;
   return true;
 }
 
-async function resolvePublicAddress(hostname: string): Promise<{ address: string; family: number }> {
+async function resolvePublicAddress(rawHostname: string): Promise<{ address: string; family: number }> {
+  const hostname = rawHostname.replace(/^\\[|\\]$/g, '');
   if (net.isIP(hostname)) {
     if (!isPublicArtworkAddress(hostname)) throw new Error('Artwork host resolves to a blocked address');
     return { address: hostname, family: net.isIP(hostname) };
@@ -64,6 +65,7 @@ function requestOnce(url: URL, signal: AbortSignal): Promise<{
     }
 
     const transport = url.protocol === 'https:' ? https : http;
+    const hostname = url.hostname.replace(/^\\[|\\]$/g, '');
     const pinnedLookup = ((_hostname: string, _options: unknown, callback: (error: NodeJS.ErrnoException | null, address: string, family: number) => void) => {
       callback(null, address.address, address.family);
     }) as never;
@@ -71,7 +73,7 @@ function requestOnce(url: URL, signal: AbortSignal): Promise<{
       method: 'GET',
       headers: { accept: 'image/*' },
       lookup: pinnedLookup,
-      servername: url.hostname,
+      servername: hostname,
     }, (res) => {
       const chunks: Buffer[] = [];
       let total = 0;
