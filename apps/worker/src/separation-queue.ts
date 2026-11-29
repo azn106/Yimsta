@@ -28,7 +28,15 @@ export class BullMqSeparationQueue implements SeparationQueuePort {
     let job = await this.queue.getJob(jobId);
     if (job) {
       if (await job.getState() === 'failed') {
-        await job.retry('failed');
+        try {
+          await job.retry('failed');
+        } catch (retryError) {
+          // Another producer may have won the failed-job retry race.
+          const state = await job.getState();
+          if (!['waiting', 'active', 'delayed', 'prioritized'].includes(state)) {
+            throw retryError;
+          }
+        }
       }
     } else {
       job = await this.queue.add('separate-instrumental', payload, {
