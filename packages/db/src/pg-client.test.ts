@@ -230,6 +230,7 @@ describe('runMigrations', () => {
       schema.songGenres,
       schema.albumGenres,
       schema.lyrics,
+      schema.lyricAssets,
       schema.playlists,
       schema.playlistSongs,
       schema.playlistShares,
@@ -249,7 +250,7 @@ describe('runMigrations', () => {
       schema.consumerCheckpoints,
       schema.deadLetterEvents,
     ];
-    expect(tables).toHaveLength(31);
+    expect(tables).toHaveLength(32);
 
     const drizzleCheckNames = new Set<string>();
     const drizzleIndexNames = new Set<string>();
@@ -280,6 +281,10 @@ describe('runMigrations', () => {
       'album_artists_position_check',
       'song_genres_position_check',
       'album_genres_position_check',
+      'lyric_assets_format_check',
+      'lyric_assets_language_nonempty_check',
+      'lyric_assets_file_path_nonempty_check',
+      'lyric_assets_revision_positive_check',
       'chk_playlist_songs_position',
       'playlist_shares_permission_check',
       'chk_sessions_status',
@@ -349,6 +354,9 @@ describe('runMigrations', () => {
       'album_genres_album_genre_uidx',
       'album_genres_album_position_uidx',
       'album_genres_genre_idx',
+      'lyric_assets_song_format_language_revision_uidx',
+      'lyric_assets_one_active_variant_uidx',
+      'lyric_assets_song_active_idx',
       'idx_download_jobs_status',
       'idx_replacement_jobs_status',
       'idx_replacement_jobs_song_id',
