@@ -79,7 +79,7 @@ async function seedRoomSession(
 describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('applies the complete schema (0000-0007) to an empty isolated schema and is safely repeatable', async () => {
+  it('applies the complete schema (0000-0008) to an empty isolated schema and is safely repeatable', async () => {
     await withIsolatedSchema(async (scoped) => {
       await runMigrations(scoped.pool);
 
@@ -124,7 +124,14 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const migrationCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(migrationCount.rows[0]?.count).toBe('8');
+      expect(migrationCount.rows[0]?.count).toBe('9');
+
+      const replacementIndex = await scoped.query<{ indexname: string }>(
+        `SELECT indexname FROM pg_indexes
+          WHERE schemaname = current_schema()
+            AND indexname = 'replacement_jobs_one_active_per_song_uidx'`,
+      );
+      expect(replacementIndex.rowCount).toBe(1);
 
       const requiredColumns = await scoped.query<{ table_name: string; column_name: string }>(
         `SELECT table_name, column_name
