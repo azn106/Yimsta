@@ -374,6 +374,18 @@ describe('Architecture V1.0 Unit Invariants', () => {
     expect(lrcRevisions.find((asset) => asset.revision === 2)?.isActive).toBe(true);
     expect(assets.find((asset) => asset.format === 'txt')?.isActive).toBe(false);
     expect(assets.find((asset) => asset.format === 'elrc')?.isActive).toBe(true);
+    let legacyLyrics = await repo.getLyricsBySongId(songs[0].id);
+    expect(legacyLyrics?.lrcPath).toBe(lrcPath);
+    expect(legacyLyrics?.elrcPath).toBe(elrcPath);
+
+    // Removing the LRC clears the legacy playback path as well as retiring its asset.
+    await fs.rm(lrcPath);
+    await catalog.scanLibrary(library.id);
+    assets = await repo.listLyricAssets(songs[0].id);
+    expect(assets.filter((asset) => asset.format === 'lrc').every((asset) => !asset.isActive)).toBe(true);
+    legacyLyrics = await repo.getLyricsBySongId(songs[0].id);
+    expect(legacyLyrics?.lrcPath).toBe('');
+    expect(legacyLyrics?.elrcPath).toBe(elrcPath);
 
     await fs.rm(tmp, { recursive: true, force: true });
   });
