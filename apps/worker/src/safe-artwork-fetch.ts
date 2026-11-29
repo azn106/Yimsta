@@ -39,17 +39,21 @@ export function isPublicArtworkAddress(address: string): boolean {
   return true;
 }
 
-async function resolvePublicAddress(rawHostname: string): Promise<{ address: string; family: number }> {
-  const hostname = rawHostname.replace(/^\[|\]$/g, '');
-  if (net.isIP(hostname)) {
-    if (!isPublicArtworkAddress(hostname)) throw new Error('Artwork host resolves to a blocked address');
-    return { address: hostname, family: net.isIP(hostname) };
-  }
-  const records = await dns.lookup(hostname, { all: true, verbatim: true });
+export function selectPublicArtworkAddress(
+  records: Array<{ address: string; family: number }>,
+): { address: string; family: number } {
   if (records.length === 0 || records.some((record) => !isPublicArtworkAddress(record.address))) {
     throw new Error('Artwork host resolves to a blocked address');
   }
   return records[0];
+}
+
+async function resolvePublicAddress(rawHostname: string): Promise<{ address: string; family: number }> {
+  const hostname = rawHostname.replace(/^\[|\]$/g, '');
+  if (net.isIP(hostname)) {
+    return selectPublicArtworkAddress([{ address: hostname, family: net.isIP(hostname) }]);
+  }
+  return selectPublicArtworkAddress(await dns.lookup(hostname, { all: true, verbatim: true }));
 }
 
 function requestOnce(url: URL, signal: AbortSignal): Promise<{
