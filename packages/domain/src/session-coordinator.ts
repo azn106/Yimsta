@@ -548,6 +548,18 @@ export class SessionCoordinatorService {
         );
       }
       const roomState = await this.repo.getRoomState(pulse.sessionId);
+      const cached = this.playbackSyncCache.get(pulse.sessionId);
+      if (
+        pulse.playbackEpoch === undefined &&
+        pulse.playing &&
+        (this.explicitlyPaused.has(pulse.sessionId) || (cached && !cached.lastPersistedPlaying))
+      ) {
+        throw new SessionDomainError(
+          409,
+          'STALE_PLAYBACK_STATE',
+          'Un-epoched playing pulse rejected while session is paused',
+        );
+      }
       const currentPlaybackEpoch = Math.max(
         this.playbackEpochs.get(pulse.sessionId) ?? 0,
         roomState?.playbackEpoch ?? 0,
@@ -579,7 +591,6 @@ export class SessionCoordinatorService {
         );
       }
 
-      const cached = this.playbackSyncCache.get(pulse.sessionId);
       const prev =
         cached &&
         cached.pulse.fenceToken === session.fenceToken &&
@@ -587,17 +598,6 @@ export class SessionCoordinatorService {
         (cached.pulse.seekEpoch ?? 0) === currentSeekEpoch
           ? cached
           : undefined;
-      if (
-        pulse.playbackEpoch === undefined &&
-        pulse.playing &&
-        (this.explicitlyPaused.has(pulse.sessionId) || (prev && !prev.lastPersistedPlaying))
-      ) {
-        throw new SessionDomainError(
-          409,
-          'STALE_PLAYBACK_STATE',
-          'Un-epoched playing pulse rejected while session is paused',
-        );
-      }
 
       const stateChanged =
         !prev ||
