@@ -682,9 +682,11 @@ export class SessionCoordinatorService {
       this.playbackEpochs.get(sessionId) ?? 0,
       state?.playbackEpoch ?? 0,
     );
+    const activeQueueItemId = currentItem?.id ?? state?.currentQueueItemId ?? null;
     const useCachedPos =
       cachedSync &&
       cachedSync.pulse.songId === activeSongId &&
+      cachedSync.pulse.queueItemId === activeQueueItemId &&
       cachedSync.pulse.fenceToken === session.fenceToken &&
       (cachedSync.pulse.seekEpoch ?? 0) === currentSeekEpoch &&
       (cachedSync.pulse.playbackEpoch ?? 0) === currentPlaybackEpoch;
