@@ -1986,13 +1986,13 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
 
         await client.query(
           `DELETE FROM download_job_admissions
-           WHERE user_id = $1 AND admitted_at < NOW() - INTERVAL '1 minute'`,
+           WHERE user_id = $1 AND admitted_at < clock_timestamp() - INTERVAL '1 minute'`,
           [userId],
         );
         const recentAdmissions = await client.query<{ count: number }>(
           `SELECT COUNT(*)::int AS count
            FROM download_job_admissions
-           WHERE user_id = $1 AND admitted_at > NOW() - INTERVAL '1 minute'`,
+           WHERE user_id = $1 AND admitted_at > clock_timestamp() - INTERVAL '1 minute'`,
           [userId],
         );
         if (Number(recentAdmissions.rows[0]?.count ?? 0) >= limits.jobCreationsPerMinute) {
@@ -2001,7 +2001,7 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
             `You may create at most ${limits.jobCreationsPerMinute} download jobs per minute`,
           );
         }
-        await client.query('INSERT INTO download_job_admissions (user_id) VALUES ($1)', [userId]);
+        await client.query('INSERT INTO download_job_admissions (user_id, admitted_at) VALUES ($1, clock_timestamp())', [userId]);
       }
 
       await client.query(
