@@ -291,7 +291,7 @@ export async function reEnqueueQueuedJobs(params: {
       await params.downloadQueue.add(
         jobName,
         { replacementJobId: rep.id },
-        { jobId: rep.id },
+        { jobId: rep.id, priority: 1 },
       );
       reEnqueuedReplacements++;
     } catch (err) {
