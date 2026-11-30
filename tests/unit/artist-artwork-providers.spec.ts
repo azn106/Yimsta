@@ -1,0 +1,85 @@
+import { describe, expect, it, vi } from 'vitest';
+import { ArtistArtworkProviders } from '../../apps/worker/src/artist-artwork-providers.js';
+
+const MBID = '01234567-89ab-cdef-0123-456789abcdef';
+
+function jsonResponse(value: unknown, status = 200): Response {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+describe('ArtistArtworkProviders', () => {
+  it('accepts only one exact high-confidence MusicBrainz artist match', async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({
+      artists: [
+        { id: MBID, name: 'Beyoncé', score: 100 },
+        { id: '11234567-89ab-cdef-0123-456789abcdef', name: 'Beyonce Tribute', score: 99 },
+      ],
+    }));
+    const providers = new ArtistArtworkProviders({ fetchImpl, minimumMusicBrainzIntervalMs: 1000 });
+    await expect(providers.resolveMusicBrainzArtist('Beyoncé')).resolves.toBe(MBID);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(String(fetchImpl.mock.calls[0]?.[0])).toContain('musicbrainz.org/ws/2/artist/');
+    expect(fetchImpl.mock.calls[0]?.[1]?.headers).toMatchObject({
+      'user-agent': 'Yimsta/1.0 (https://github.com/azn106/Yimsta)',
+    });
+  });
+
+  it('rejects ambiguous exact-name MusicBrainz matches', async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({
+      artists: [
+        { id: MBID, name: 'The Artist', score: 100 },
+        { id: '11234567-89ab-cdef-0123-456789abcdef', name: 'The Artist', score: 100 },
+      ],
+    }));
+    const providers = new ArtistArtworkProviders({ fetchImpl, minimumMusicBrainzIntervalMs: 1000 });
+    await expect(providers.resolveMusicBrainzArtist('The Artist')).resolves.toBeNull();
+  });
+
+  it('selects the most-liked Fanart.tv artistthumb portrait', async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({
+      artistthumb: [
+        { url: 'https://images.example/low.jpg', likes: '2' },
+        { url: 'https://images.example/high.jpg', likes: '19' },
+      ],
+    }));
+    const providers = new ArtistArtworkProviders({
+      fanartTvApiKey: 'test-project-key',
+      fetchImpl,
+    });
+    await expect(providers.findPortrait(MBID)).resolves.toEqual({
+      musicbrainzId: MBID,
+      imageUrl: 'https://images.example/high.jpg',
+      source: 'fanart.tv',
+    });
+    expect(String(fetchImpl.mock.calls[0]?.[0])).toContain('api_key=test-project-key');
+  });
+
+  it('uses TheAudioDB only when Fanart.tv has no usable portrait', async () => {
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('fanart.tv')) return jsonResponse({ artistthumb: [] });
+      return jsonResponse({ artists: [{ strArtistThumb: 'https://images.example/fallback.jpg' }] });
+    });
+    const providers = new ArtistArtworkProviders({
+      fanartTvApiKey: 'test-project-key',
+      audioDbApiKey: 'test-audiodb-key',
+      fetchImpl,
+    });
+    await expect(providers.findPortrait(MBID)).resolves.toEqual({
+      musicbrainzId: MBID,
+      imageUrl: 'https://images.example/fallback.jpg',
+      source: 'theaudiodb',
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not send MusicBrainz requests for ambiguous or unknown artist labels', async () => {
+    const fetchImpl = vi.fn();
+    const providers = new ArtistArtworkProviders({ fetchImpl });
+    await expect(providers.resolveMusicBrainzArtist('Unknown Artist')).resolves.toBeNull();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
