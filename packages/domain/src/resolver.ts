@@ -423,7 +423,7 @@ export async function getSpotifyWebPlayerToken(
     throw new Error(`Spotify anonymous session bootstrap failed (HTTP ${response.status})`);
   }
   const html = await response.text();
-  const match = html.match(/<script id="__NEXT_DATA__" type="application\\/json">([^<]+)<\\/script>/);
+  const match = html.match(/<script id="__NEXT_DATA__" type="application\/json">([^<]+)<\/script>/);
   if (!match) throw new Error('Spotify embed did not expose its session payload');
   let payload: any;
   try {
