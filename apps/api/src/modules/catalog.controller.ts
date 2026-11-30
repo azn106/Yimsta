@@ -488,7 +488,7 @@ export class CatalogController {
     const user = await requireUser(this.ctx, req);
     const input = CreatePlaylistSchema.parse(body);
     return {
-      playlist: await this.ctx.catalogRepo.createPlaylist(user.sub, input.name, input.description),
+      playlist: await this.ctx.catalogRepo.createPlaylist(user.sub, input.name, input.description, { isPublic: input.isPublic }),
     };
   }
 

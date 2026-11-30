@@ -1255,7 +1255,7 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
       .map((p) => ({
         ...p,
         songCount: this.store.data.playlistSongs.filter((ps) => ps.playlistId === p.id).length,
-        shared: p.userId !== userId,
+        shared: p.userId !== userId && p.isPublic === true,
       }));
   }
 

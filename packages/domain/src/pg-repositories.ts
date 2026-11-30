@@ -1987,6 +1987,10 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
           userId: p.user_id,
           name: p.name,
           description: p.description,
+          isPublic: Boolean(p.is_public),
+          coverPath: p.cover_path ?? null,
+          sourceType: p.source_type ?? null,
+          sourceId: p.source_id ?? null,
           createdAt: new Date(p.created_at),
           updatedAt: new Date(p.updated_at),
         }
