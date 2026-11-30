@@ -82,6 +82,7 @@ describe('runMigrations', () => {
       '0010_guest_controller_download_admission.sql',
       '0011_music_catalog_foundation.sql',
       '0012_lyrics_asset_history.sql',
+      '0013_artist_artwork_metadata.sql',
     ]);
 
     const migrationSql = fake.statements.filter(
@@ -98,9 +99,10 @@ describe('runMigrations', () => {
         sql.startsWith('-- 0009_download_admission_limits.sql') ||
         sql.startsWith('-- 0010_guest_controller_download_admission.sql') ||
         sql.startsWith('-- 0011_music_catalog_foundation.sql') ||
-        sql.startsWith('-- 0012_lyrics_asset_history.sql'),
+        sql.startsWith('-- 0012_lyrics_asset_history.sql') ||
+        sql.startsWith('-- 0013_artist_artwork_metadata.sql'),
     );
-    expect(migrationSql).toHaveLength(13);
+    expect(migrationSql).toHaveLength(14);
 
     expect(fake.client.release).toHaveBeenCalledOnce();
     expect(fake.client.query).toHaveBeenCalledWith('SELECT pg_advisory_lock($1, $2)', [190352, 1]);
