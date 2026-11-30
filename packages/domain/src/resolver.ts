@@ -1260,9 +1260,9 @@ export function scoreCandidate(
     primaryArtistMatched = true;
   } else {
     const artistTokens = cleanTargetArtist.split(' ').filter((w) => w.length > 2);
-    const matchedTokens = artistTokens.filter(
-      (t) => cleanCandArtist.includes(t) || cleanCandTitle.includes(t),
-    );
+    // Artist identity must come from the channel/uploader metadata, never
+    // from the video title (which can simply repeat the requested artist).
+    const matchedTokens = artistTokens.filter((t) => cleanCandArtist.includes(t));
     if (artistTokens.length > 0 && matchedTokens.length / artistTokens.length >= 0.5) {
       score += 35;
       primaryArtistMatched = true;
