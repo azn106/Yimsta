@@ -342,6 +342,7 @@ async function bootstrap(): Promise<void> {
   );
 
   const enqueueStaleArtistArtwork = async () => {
+    if (!config.fanartTvApiKey && !config.audioDbApiKey) return;
     const artists = await catalogRepo.listArtists();
     const now = new Date();
     for (const artist of artists) {
