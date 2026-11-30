@@ -80,7 +80,7 @@ export class ArtistArtworkProviders {
         key,
         token,
         'PX',
-        this.minimumMusicBrainzIntervalMs,
+        this.minimumMusicBrainzIntervalMs + 250,
         'NX',
       );
       if (acquired === 'OK') return;
