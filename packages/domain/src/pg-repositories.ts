@@ -1894,7 +1894,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
       `SELECT p.*, (p.user_id <> $1) AS shared, COUNT(ps.id)::int AS song_count
        FROM playlists p
        LEFT JOIN playlist_songs ps ON ps.playlist_id = p.id
-       WHERE p.user_id = $1 OR EXISTS (SELECT 1 FROM playlist_shares sh WHERE sh.playlist_id = p.id AND sh.user_id = $1)
+       WHERE p.user_id = $1 OR p.is_public = TRUE
        GROUP BY p.id ORDER BY p.updated_at DESC`,
       [userId],
     );
@@ -1917,7 +1917,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
   async getPlaylistWithSongs(playlistId: number, userId: number) {
     const res = await this.db.query(
       `SELECT p.* FROM playlists p
-       WHERE p.id = $1 AND (p.user_id = $2 OR EXISTS (SELECT 1 FROM playlist_shares sh WHERE sh.playlist_id = p.id AND sh.user_id = $2))
+       WHERE p.id = $1 AND (p.user_id = $2 OR p.is_public = TRUE)
        LIMIT 1`,
       [playlistId, userId],
     );
@@ -1925,10 +1925,6 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
     const p = res.rows[0];
     const songsRes = await this.db.query(
       'SELECT song_id FROM playlist_songs WHERE playlist_id = $1 ORDER BY position ASC',
-      [playlistId],
-    );
-    const sharesRes = await this.db.query(
-      'SELECT user_id FROM playlist_shares WHERE playlist_id = $1',
       [playlistId],
     );
     return {
@@ -1945,7 +1941,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
         updatedAt: new Date(p.updated_at),
       },
       songIds: songsRes.rows.map((r) => r.song_id),
-      sharedUserIds: sharesRes.rows.map((r) => r.user_id),
+      sharedUserIds: [],
     };
   }
 
@@ -1977,12 +1973,12 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
   async updatePlaylist(
     playlistId: number,
     userId: number,
-    patch: { name?: string; description?: string | null },
+    patch: { name?: string; description?: string | null; isPublic?: boolean },
   ): Promise<PlaylistRecord | null> {
     const res = await this.db.query(
-      `UPDATE playlists SET name = COALESCE($3, name), description = COALESCE($4, description), updated_at = NOW()
+      `UPDATE playlists SET name = COALESCE($3, name), description = COALESCE($4, description), is_public = COALESCE($5, is_public), updated_at = NOW()
        WHERE id = $1 AND user_id = $2 RETURNING *`,
-      [playlistId, userId, patch.name ?? null, patch.description ?? null],
+      [playlistId, userId, patch.name ?? null, patch.description ?? null, patch.isPublic ?? null],
     );
     const p = res.rows[0];
     return p

@@ -25,7 +25,6 @@ import {
   CreateLibrarySchema,
   SpotifyPlaylistImportSchema,
   CreatePlaylistSchema,
-  SharePlaylistSchema,
   SongFilterQuerySchema,
   UpdatePlaylistSchema,
 } from '@yimsta/contracts';
@@ -557,15 +556,8 @@ export class CatalogController {
   }
 
   @Post('playlists/:id/share')
-  async sharePlaylist(
-    @Req() req: Request,
-    @Param('id', ParseIntPipe) id: number,
-    @Body() body: unknown,
-  ) {
-    const user = await requireUser(this.ctx, req);
-    const input = SharePlaylistSchema.parse(body);
-    await this.ctx.catalogRepo.sharePlaylist(id, user.sub, input.userIds);
-    return { ok: true };
+  async sharePlaylist() {
+    throw new BadRequestException('Playlist sharing is not supported; playlists are private or public and only the owner can edit');
   }
 
   @Get('favorites')

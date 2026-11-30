@@ -9,6 +9,7 @@ export type CreateLibraryRequest = z.infer<typeof CreateLibrarySchema>;
 export const CreatePlaylistSchema = z.object({
   name: z.string().trim().min(1).max(100),
   description: z.string().trim().max(500).optional().nullable(),
+  isPublic: z.boolean().default(false),
 });
 export type CreatePlaylistRequest = z.infer<typeof CreatePlaylistSchema>;
 
@@ -20,6 +21,7 @@ export type SpotifyPlaylistImportRequest = z.infer<typeof SpotifyPlaylistImportS
 export const UpdatePlaylistSchema = z.object({
   name: z.string().trim().min(1).max(100).optional(),
   description: z.string().trim().max(500).optional().nullable(),
+  isPublic: z.boolean().optional(),
 });
 export type UpdatePlaylistRequest = z.infer<typeof UpdatePlaylistSchema>;
 

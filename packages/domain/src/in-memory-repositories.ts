@@ -1250,11 +1250,8 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
   }
 
   async listPlaylistsForUser(userId: number): Promise<Array<PlaylistRecord & { songCount: number; shared: boolean }>> {
-    const sharedIds = new Set(
-      this.store.data.playlistShares.filter((ps) => ps.userId === userId).map((ps) => ps.playlistId),
-    );
     return this.store.data.playlists
-      .filter((p) => p.userId === userId || sharedIds.has(p.id))
+      .filter((p) => p.userId === userId || p.isPublic === true)
       .map((p) => ({
         ...p,
         songCount: this.store.data.playlistSongs.filter((ps) => ps.playlistId === p.id).length,
@@ -1265,18 +1262,12 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
   async getPlaylistWithSongs(playlistId: number, userId: number) {
     const pl = this.store.data.playlists.find((p) => p.id === playlistId);
     if (!pl) return null;
-    const isShared = this.store.data.playlistShares.some(
-      (ps) => ps.playlistId === playlistId && ps.userId === userId,
-    );
-    if (pl.userId !== userId && !isShared) return null;
+    if (pl.userId !== userId && pl.isPublic !== true) return null;
     const songIds = this.store.data.playlistSongs
       .filter((ps) => ps.playlistId === playlistId)
       .sort((a, b) => a.position - b.position)
       .map((ps) => ps.songId);
-    const sharedUserIds = this.store.data.playlistShares
-      .filter((ps) => ps.playlistId === playlistId)
-      .map((ps) => ps.userId);
-    return { playlist: pl, songIds, sharedUserIds };
+    return { playlist: pl, songIds, sharedUserIds: [] };
   }
 
   async createPlaylist(userId: number, name: string, description?: string | null, options?: { isPublic?: boolean; coverPath?: string | null; sourceType?: string | null; sourceId?: string | null }): Promise<PlaylistRecord> {
@@ -1297,11 +1288,12 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
     return pl;
   }
 
-  async updatePlaylist(playlistId: number, userId: number, patch: { name?: string; description?: string | null }) {
+  async updatePlaylist(playlistId: number, userId: number, patch: { name?: string; description?: string | null; isPublic?: boolean }) {
     const pl = this.store.data.playlists.find((p) => p.id === playlistId && p.userId === userId);
     if (!pl) return null;
     if (patch.name !== undefined) pl.name = patch.name;
     if (patch.description !== undefined) pl.description = patch.description;
+    if (patch.isPublic !== undefined) pl.isPublic = patch.isPublic;
     pl.updatedAt = new Date();
     return pl;
   }
