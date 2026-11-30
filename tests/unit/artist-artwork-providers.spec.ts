@@ -50,7 +50,7 @@ describe('ArtistArtworkProviders', () => {
         { id: '11234567-89ab-cdef-0123-456789abcdef', name: 'The Artist', score: 100 },
       ],
     }));
-    const providers = new ArtistArtworkProviders({ fetchImpl, minimumMusicBrainzIntervalMs: 1000 });
+    const providers = new ArtistArtworkProviders({ fetchImpl, minimumMusicBrainzIntervalMs: 1000, musicBrainzRateLimitStore: createSharedRateLimitStore() });
     await expect(providers.resolveMusicBrainzArtist('The Artist')).resolves.toBeNull();
   });
 
@@ -98,4 +98,50 @@ describe('ArtistArtworkProviders', () => {
     await expect(providers.resolveMusicBrainzArtist('Unknown Artist')).resolves.toBeNull();
     expect(fetchImpl).not.toHaveBeenCalled();
   });
+
+  it('spaces two MusicBrainz lookups inside one artwork job', async () => {
+    const rateLimitStore = createSharedRateLimitStore();
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/artist/01234567-89ab-cdef-0123-456789abcdef?')) {
+        return jsonResponse({ id: '11234567-89ab-cdef-0123-456789abcdef', name: 'Different Artist' });
+      }
+      return jsonResponse({ artists: [{ id: MBID, name: 'The Artist', score: 100 }] });
+    });
+    const providers = new ArtistArtworkProviders({
+      fetchImpl,
+      minimumMusicBrainzIntervalMs: 1000,
+      musicBrainzRateLimitStore: rateLimitStore,
+    });
+
+    await expect(providers.resolveMusicBrainzArtist('The Artist', MBID)).resolves.toBe(MBID);
+    expect(rateLimitStore.acquisitions).toHaveLength(2);
+    expect(rateLimitStore.acquisitions[1]! - rateLimitStore.acquisitions[0]!).toBeGreaterThanOrEqual(990);
+  });
+
+  it('enforces the MusicBrainz interval across separate provider instances', async () => {
+    const sharedStore = createSharedRateLimitStore();
+    const starts: number[] = [];
+    const fetchImpl = vi.fn(async () => {
+      starts.push(Date.now());
+      return jsonResponse({ artists: [{ id: MBID, name: 'The Artist', score: 100 }] });
+    });
+    const firstWorker = new ArtistArtworkProviders({
+      fetchImpl,
+      minimumMusicBrainzIntervalMs: 1000,
+      musicBrainzRateLimitStore: sharedStore,
+    });
+    const secondWorker = new ArtistArtworkProviders({
+      fetchImpl,
+      minimumMusicBrainzIntervalMs: 1000,
+      musicBrainzRateLimitStore: sharedStore,
+    });
+
+    await Promise.all([
+      firstWorker.resolveMusicBrainzArtist('The Artist'),
+      secondWorker.resolveMusicBrainzArtist('The Artist'),
+    ]);
+    expect(starts).toHaveLength(2);
+    expect(Math.abs(starts[1]! - starts[0]!)).toBeGreaterThanOrEqual(990);
+  });
+
 });
