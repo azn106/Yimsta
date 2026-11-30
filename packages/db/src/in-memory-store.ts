@@ -51,6 +51,9 @@ export interface ArtistRecord {
   artworkSource?: string | null;
   artworkSourceUrl?: string | null;
   artworkVerified?: boolean;
+  artworkFetchedAt?: Date | null;
+  artworkRefreshAfter?: Date | null;
+  artworkLibraryId?: number | null;
   musicbrainzId?: string | null;
 }
 
