@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CatalogRepositoryPort } from '@yimsta/domain';
-import { processArtistArtworkJob, shouldRefreshArtistArtwork } from '../../apps/worker/src/artist-artwork-worker.js';
+import { processArtistArtworkJob, shouldEnqueueArtistArtwork, shouldRefreshArtistArtwork } from '../../apps/worker/src/artist-artwork-worker.js';
 import type { ArtistArtworkProviders } from '../../apps/worker/src/artist-artwork-providers.js';
 
 const MBID = '01234567-89ab-cdef-0123-456789abcdef';
@@ -125,6 +125,30 @@ describe('processArtistArtworkJob', () => {
     };
 
     expect(shouldRefreshArtistArtwork(artist, new Date('2026-12-01T00:00:00.000Z'))).toBe(false);
+  });
+
+
+  it('does not requeue a negative artwork lookup before its retry date', () => {
+    const artist = {
+      id: 10,
+      name: 'No Portrait Yet',
+      artworkPath: null,
+      artworkRefreshAfter: new Date('2026-12-07T00:00:00.000Z'),
+    };
+
+    expect(shouldEnqueueArtistArtwork(artist, false, new Date('2026-12-01T00:00:00.000Z'))).toBe(false);
+    expect(shouldEnqueueArtistArtwork(artist, false, new Date('2026-12-07T00:00:00.000Z'))).toBe(true);
+  });
+
+  it('immediately requeues when saved artwork metadata points to a missing file', () => {
+    const artist = {
+      id: 11,
+      name: 'Artwork File Missing',
+      artworkPath: 'Artist/artist.jpg',
+      artworkRefreshAfter: new Date('2026-12-30T00:00:00.000Z'),
+    };
+
+    expect(shouldEnqueueArtistArtwork(artist, false, new Date('2026-12-01T00:00:00.000Z'))).toBe(true);
   });
 
 });
