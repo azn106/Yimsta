@@ -35,7 +35,7 @@ function shell() {
 function closeDrawer(){document.querySelector('#sidebar')?.classList.remove('open');document.querySelector('#backdrop')?.classList.remove('show');}
 function songCard(s){
  const fav=state.favorites.has(s.id);
- const art=s.artworkUrl?API.replace(/\\/api$/,'')+s.artworkUrl:'';
+ const art=s.artworkUrl?API.replace(/\/api$/,'')+s.artworkUrl:'';
  return `<div class="song-row" data-song="${s.id}"><button class="song-preview" data-preview="${s.id}" title="Preview original audio"><img class="art" src="${esc(art)}" onerror="this.style.visibility='hidden'"></button><div class="song-main"><div class="song-title-line"><button class="song-title" data-preview="${s.id}">${esc(s.title)}</button><span class="badge ${s.hasLrc?'lrc':''}">${s.hasLrc?'LRC':'LRC —'}</span><span class="badge ${s.hasElrc?'elrc':''}">${s.hasElrc?'eLRC':'eLRC —'}</span></div><small>${esc(s.artist||'Unknown artist')}</small></div><div class="song-menu-wrap"><button class="menu-trigger" data-menu="${s.id}" aria-label="More options">⋮</button><div class="song-menu" id="menu-${s.id}" hidden><button data-action="favorite" data-id="${s.id}">${fav?'♥ Remove from Favourites':'♡ Add to Favourites'}</button><button data-action="playlist" data-id="${s.id}">▤ Add to Playlist</button><button data-action="lyrics-lrc" data-id="${s.id}">✎ Edit LRC</button><button data-action="lyrics-elrc" data-id="${s.id}">✎ Edit eLRC</button><button data-action="replace-audio" data-id="${s.id}">↻ Replace Audio</button><button data-action="replace-instrumental" data-id="${s.id}">♫ Regenerate Instrumental</button></div></div></div>`;
 }
 function bindSongActions(){
@@ -49,7 +49,7 @@ async function previewSong(id){
  try{
   const song=state.songs.find(s=>s.id===id);if(!song?.hasOriginal)throw new Error('Original audio is not available for preview.');
   const ticket=await api('/songs/'+id+'/stream-ticket',{method:'POST'});
-  const audio=new Audio(API.replace(/\\/api$/,'')+'/api/songs/'+id+'/audio?ticket='+encodeURIComponent(ticket.ticket)+'&variant=original');
+  const audio=new Audio(API.replace(/\/api$/,'')+'/api/songs/'+id+'/audio?ticket='+encodeURIComponent(ticket.ticket)+'&variant=original');
   state.activePreview={id,audio};audio.addEventListener('loadedmetadata',()=>{const start=Math.max(0,(audio.duration/2)-7.5);audio.currentTime=start;});audio.addEventListener('timeupdate',()=>{if(audio.currentTime>=(audio.duration/2)+7.5){audio.pause();state.activePreview=null;}});audio.addEventListener('ended',()=>{state.activePreview=null;});await audio.play();
  }catch(e){state.activePreview=null;alert(e.message);}
 }
