@@ -339,7 +339,7 @@ export class PipelineService {
       libraryId,
       sourceUrlOrQuery: params.request.urlOrQuery || incomingTracks[0].title,
       playlistId: params.request.playlistId ?? null,
-      playlistName: null,
+      playlistName: params.request.playlistName ?? null,
       status: 'queued',
       totalTracks: incomingTracks.length,
       completedTracks: 0,
