@@ -1417,6 +1417,9 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
         artworkSource: existing.rows[0].artwork_source ?? null,
         artworkSourceUrl: existing.rows[0].artwork_source_url ?? null,
         artworkVerified: Boolean(existing.rows[0].artwork_verified),
+        artworkFetchedAt: existing.rows[0].artwork_fetched_at ?? null,
+        artworkRefreshAfter: existing.rows[0].artwork_refresh_after ?? null,
+        artworkLibraryId: existing.rows[0].artwork_library_id ?? null,
         musicbrainzId: existing.rows[0].musicbrainz_id ?? null,
       };
     }
@@ -1432,19 +1435,25 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
       artworkSource: row.artwork_source ?? null,
       artworkSourceUrl: row.artwork_source_url ?? null,
       artworkVerified: Boolean(row.artwork_verified),
+      artworkFetchedAt: row.artwork_fetched_at ?? null,
+      artworkRefreshAfter: row.artwork_refresh_after ?? null,
+      artworkLibraryId: row.artwork_library_id ?? null,
       musicbrainzId: row.musicbrainz_id ?? null,
     };
   }
 
   async updateArtistMetadata(
     id: number,
-    patch: Partial<Pick<ArtistRecord, 'artworkPath' | 'artworkSource' | 'artworkSourceUrl' | 'artworkVerified' | 'musicbrainzId'>>,
+    patch: Partial<Pick<ArtistRecord, 'artworkPath' | 'artworkSource' | 'artworkSourceUrl' | 'artworkVerified' | 'artworkFetchedAt' | 'artworkRefreshAfter' | 'artworkLibraryId' | 'musicbrainzId'>>,
   ): Promise<ArtistRecord | null> {
     const columns: Record<string, string> = {
       artworkPath: 'artwork_path',
       artworkSource: 'artwork_source',
       artworkSourceUrl: 'artwork_source_url',
       artworkVerified: 'artwork_verified',
+      artworkFetchedAt: 'artwork_fetched_at',
+      artworkRefreshAfter: 'artwork_refresh_after',
+      artworkLibraryId: 'artwork_library_id',
       musicbrainzId: 'musicbrainz_id',
     };
     const entries = Object.entries(patch).filter(([key]) => Object.hasOwn(columns, key));
@@ -1458,6 +1467,9 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
         artworkSource: row.artwork_source ?? null,
         artworkSourceUrl: row.artwork_source_url ?? null,
         artworkVerified: Boolean(row.artwork_verified),
+        artworkFetchedAt: row.artwork_fetched_at ?? null,
+        artworkRefreshAfter: row.artwork_refresh_after ?? null,
+        artworkLibraryId: row.artwork_library_id ?? null,
         musicbrainzId: row.musicbrainz_id ?? null,
       } : null;
     }
@@ -1475,6 +1487,9 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
       artworkSource: row.artwork_source ?? null,
       artworkSourceUrl: row.artwork_source_url ?? null,
       artworkVerified: Boolean(row.artwork_verified),
+      artworkFetchedAt: row.artwork_fetched_at ?? null,
+      artworkRefreshAfter: row.artwork_refresh_after ?? null,
+      artworkLibraryId: row.artwork_library_id ?? null,
       musicbrainzId: row.musicbrainz_id ?? null,
     } : null;
   }
@@ -1518,6 +1533,9 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
       artworkSource: r.artwork_source ?? null,
       artworkSourceUrl: r.artwork_source_url ?? null,
       artworkVerified: Boolean(r.artwork_verified),
+      artworkFetchedAt: r.artwork_fetched_at ?? null,
+      artworkRefreshAfter: r.artwork_refresh_after ?? null,
+      artworkLibraryId: r.artwork_library_id ?? null,
       musicbrainzId: r.musicbrainz_id ?? null,
       songCount: r.song_count,
     }));
@@ -1728,6 +1746,9 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
       artworkSource: r.artwork_source ?? null,
       artworkSourceUrl: r.artwork_source_url ?? null,
       artworkVerified: Boolean(r.artwork_verified),
+      artworkFetchedAt: r.artwork_fetched_at ?? null,
+      artworkRefreshAfter: r.artwork_refresh_after ?? null,
+      artworkLibraryId: r.artwork_library_id ?? null,
       musicbrainzId: r.musicbrainz_id ?? null,
     }));
   }
