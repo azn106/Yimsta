@@ -220,7 +220,8 @@ export class CatalogService {
   }
 
   async resolveArtistArtworkFile(artist: ArtistRecord): Promise<string | null> {
-    if (!artist.artworkPath || !artist.artworkLibraryId) return null;
+    if (!artist.artworkPath) return null;
+    if (!artist.artworkLibraryId) return this.resolveArtworkFile(artist.artworkPath);
     const library = await this.repo.findLibraryById(artist.artworkLibraryId);
     if (!library || path.isAbsolute(artist.artworkPath)) return null;
     const resolved = path.resolve(library.path, artist.artworkPath);
