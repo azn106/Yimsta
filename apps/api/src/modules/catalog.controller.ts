@@ -28,7 +28,7 @@ import {
   SongFilterQuerySchema,
   UpdatePlaylistSchema,
 } from '@yimsta/contracts';
-import { DomainAuthError } from '@yimsta/domain';
+import { DomainAuthError, searchSpotifyPlaylists } from '@yimsta/domain';
 import { extractGuestToken, requireAdmin, requireUser, tryOptionalUser } from '../runtime/auth-guards.js';
 import { YIMSTA_CONTEXT, type YimstaContext } from '../runtime/yimsta-context.js';
 
@@ -384,6 +384,28 @@ export class CatalogController {
   async listAlbums(@Req() req: Request) {
     await requireUser(this.ctx, req);
     return { albums: await this.ctx.catalogRepo.listAlbums() };
+  }
+
+  @Get('spotify/playlists/search')
+  async searchPublicSpotifyPlaylists(
+    @Req() req: Request,
+    @Query('query') query = '',
+    @Query('limit') limit = '10',
+  ) {
+    await requireUser(this.ctx, req);
+    const term = query.trim();
+    if (term.length < 2 || term.length > 120) {
+      throw new BadRequestException('Spotify playlist search query must be 2–120 characters');
+    }
+    const parsedLimit = Number(limit);
+    if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 20) {
+      throw new BadRequestException('Spotify playlist search limit must be between 1 and 20');
+    }
+    const rate = this.ctx.rateLimiter.consume(`spotify-playlist-search:${req.ip ?? 'local'}`);
+    if (!rate.allowed) {
+      throw new BadRequestException('Spotify playlist search rate limit exceeded');
+    }
+    return { playlists: await searchSpotifyPlaylists(term, parsedLimit) };
   }
 
   @Get('playlists')
