@@ -1,6 +1,6 @@
 const API = (window.YIMSTA_API_BASE || '').replace(/\/$/, '') + '/api';
 const app = document.querySelector('#app');
-const state = { user: null, page: 'Dashboard', health: null, songs: [], jobs: [], users: [], search: '' };
+const state = { user: null, page: 'Dashboard', health: null, songs: [], jobs: [], users: [], search: '', favorites: new Set(), playlists: [], activePreview: null };
 const esc = (v='') => String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt = v => v == null ? '—' : new Intl.NumberFormat().format(v);
 async function api(path, options={}) {
@@ -33,6 +33,51 @@ function shell() {
   document.querySelector('#backdrop').addEventListener('click',closeDrawer);
 }
 function closeDrawer(){document.querySelector('#sidebar')?.classList.remove('open');document.querySelector('#backdrop')?.classList.remove('show');}
+function songCard(s){
+ const fav=state.favorites.has(s.id);
+ const art=s.artworkUrl?API.replace(/\\/api$/,'')+s.artworkUrl:'';
+ return `<div class="song-row" data-song="${s.id}"><button class="song-preview" data-preview="${s.id}" title="Preview original audio"><img class="art" src="${esc(art)}" onerror="this.style.visibility='hidden'"></button><div class="song-main"><div class="song-title-line"><button class="song-title" data-preview="${s.id}">${esc(s.title)}</button><span class="badge ${s.hasLrc?'lrc':''}">${s.hasLrc?'LRC':'LRC —'}</span><span class="badge ${s.hasElrc?'elrc':''}">${s.hasElrc?'eLRC':'eLRC —'}</span></div><small>${esc(s.artist||'Unknown artist')}</small></div><div class="song-menu-wrap"><button class="menu-trigger" data-menu="${s.id}" aria-label="More options">⋮</button><div class="song-menu" id="menu-${s.id}" hidden><button data-action="favorite" data-id="${s.id}">${fav?'♥ Remove from Favourites':'♡ Add to Favourites'}</button><button data-action="playlist" data-id="${s.id}">▤ Add to Playlist</button><button data-action="lyrics-lrc" data-id="${s.id}">✎ Edit LRC</button><button data-action="lyrics-elrc" data-id="${s.id}">✎ Edit eLRC</button><button data-action="replace-audio" data-id="${s.id}">↻ Replace Audio</button><button data-action="replace-instrumental" data-id="${s.id}">♫ Regenerate Instrumental</button></div></div></div>`;
+}
+function bindSongActions(){
+ document.querySelectorAll('[data-menu]').forEach(b=>b.onclick=()=>{document.querySelectorAll('.song-menu').forEach(m=>m.hidden=true);const m=document.querySelector('#menu-'+b.dataset.menu);m.hidden=!m.hidden;});
+ document.querySelectorAll('[data-preview]').forEach(b=>b.onclick=()=>previewSong(Number(b.dataset.preview)));
+ document.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>runSongAction(b.dataset.action,Number(b.dataset.id)));
+}
+async function previewSong(id){
+ if(state.activePreview?.id===id){state.activePreview.audio.pause();state.activePreview=null;return;}
+ if(state.activePreview){state.activePreview.audio.pause();state.activePreview=null;}
+ try{
+  const song=state.songs.find(s=>s.id===id);if(!song?.hasOriginal)throw new Error('Original audio is not available for preview.');
+  const ticket=await api('/songs/'+id+'/stream-ticket',{method:'POST'});
+  const audio=new Audio(API.replace(/\\/api$/,'')+'/api/songs/'+id+'/audio?ticket='+encodeURIComponent(ticket.ticket)+'&variant=original');
+  state.activePreview={id,audio};audio.addEventListener('loadedmetadata',()=>{const start=Math.max(0,(audio.duration/2)-7.5);audio.currentTime=start;});audio.addEventListener('timeupdate',()=>{if(audio.currentTime>=(audio.duration/2)+7.5){audio.pause();state.activePreview=null;}});audio.addEventListener('ended',()=>{state.activePreview=null;});await audio.play();
+ }catch(e){state.activePreview=null;alert(e.message);}
+}
+async function runSongAction(action,id){
+ const song=state.songs.find(s=>s.id===id);if(!song)return;
+ try{
+  if(action==='favorite'){if(state.favorites.has(id)){await api('/favorites/'+id,{method:'DELETE'});state.favorites.delete(id);}else{await api('/favorites/'+id,{method:'POST'});state.favorites.add(id);}await renderPage();return;}
+  if(action==='playlist'){
+   let playlists=state.playlists;if(!playlists.length){const name=prompt('Create a playlist first. Enter its name:');if(!name?.trim())return;const created=await api('/playlists',{method:'POST',body:JSON.stringify({name:name.trim()})});playlists=[created.playlist];}
+   const choices=playlists.map((p,i)=>i+': '+p.name).join('\\n');const selected=prompt('Choose playlist by number:\\n'+choices,'0');if(selected===null)return;const p=playlists[Number(selected)];if(!p)throw new Error('Invalid playlist selection.');await api('/playlists/'+p.id+'/songs',{method:'POST',body:JSON.stringify({songIds:[id]})});alert('Added to '+p.name);return;
+  }
+  if(action==='lyrics-lrc'||action==='lyrics-elrc'){
+   const format=action==='lyrics-lrc'?'lrc':'elrc';const lyric=await api('/songs/'+id+'/lyrics');const content=lyric[format]||'';const edited=await editTextDialog('Edit '+format.toUpperCase()+' · '+song.title,content);if(edited===null)return;await api('/songs/'+id+'/lyrics',{method:'PUT',body:JSON.stringify({format,content:edited})});await renderPage();return;
+  }
+  if(action==='replace-audio'){
+   const url=prompt('YouTube video URL for the replacement audio:');if(!url?.trim())return;const res=await api('/songs/'+id+'/replace-audio',{method:'POST',body:JSON.stringify({youtubeUrl:url.trim(),reSeparateInstrumental:true,refetchLyrics:false})});alert('Audio replacement job queued: '+(res.job?.id||'submitted'));return;
+  }
+  if(action==='replace-instrumental'){
+   if(!confirm('Queue a new instrumental separation for “'+song.title+'”?'))return;const res=await api('/songs/'+id+'/replace-instrumental',{method:'POST',body:JSON.stringify({refetchLyrics:false})});alert('Instrumental regeneration queued: '+(res.job?.id||'submitted'));return;
+  }
+ }catch(e){alert(e.message);}
+}
+function editTextDialog(title,initial){
+ return new Promise(resolve=>{
+  const wrap=document.createElement('div');wrap.className='dialog-backdrop';wrap.innerHTML=`<form class="dialog"><h2>${esc(title)}</h2><textarea class="lyrics-editor" spellcheck="false"></textarea><div class="dialog-actions"><button type="button" class="pill-button" data-close>Cancel</button><button class="primary" type="submit">Save lyrics</button></div></form>`;
+  wrap.querySelector('textarea').value=initial;document.body.append(wrap);wrap.querySelector('[data-close]').onclick=()=>{wrap.remove();resolve(null);};wrap.querySelector('form').onsubmit=e=>{e.preventDefault();const value=wrap.querySelector('textarea').value;wrap.remove();resolve(value);};
+ });
+}
 function pageDescription(){return ({Dashboard:'Live overview of your Yimsta services.',Library:'Browse and manage the music catalogue.',Downloads:'Monitor downloads and request supported cancellations.',Pipelines:'Processing pipeline management.',Users:'Manage Yimsta user accounts.'})[state.page]||'';}
 function stat(label,value,note){return `<article class="stat"><div class="stat-top">${label}</div><div class="stat-value">${esc(value)}</div><div class="stat-note">${note}</div></article>`;}
 function healthItem(name,ok,detail=''){return `<div class="health-item"><div><div class="health-name">${esc(name)}</div><small class="muted">${esc(detail)}</small></div><span class="status ${ok?'ok':''}">${ok?'Healthy':'Unavailable'}</span></div>`;}
@@ -43,9 +88,14 @@ async function renderPage(){
    const h=await api('/health'); state.health=h; const d=h.dependencies||{};
    target.innerHTML=`<div class="grid">${stat('API status',h.ok?'Online':'Degraded',h.service||'Yimsta API')}${stat('Runtime mode',h.mode||'—','Current backend mode')}${stat('Pending outbox',fmt(h.outbox?.pendingCount),'Events awaiting dispatch')}${stat('Dead letters',fmt(h.outbox?.deadLetterCount),'Events requiring attention')}</div><div class="section-head"><h2>Service health</h2><span class="muted">Updated ${esc(new Date(h.timestamp||Date.now()).toLocaleTimeString())}</span></div><div class="surface"><div class="health-list">${healthItem('Database',d.database?.ok,d.database?.error||'PostgreSQL connectivity')}${healthItem('Redis',d.redis?.ok,d.redis?.mode||'Coordination')}${healthItem('Media storage',d.storage?.ok,'Writable media directory')}${healthItem('Audio engine',d.audioEngine?.ok,d.audioEngine?.status||'Audio processing service')}</div></div><div class="section-head"><h2>Management</h2></div><div class="surface"><p class="muted">Use the left navigation to manage the catalogue, download jobs and user accounts. Status above is read live from <code>/api/health</code>; no sample metrics are shown.</p></div>`;
   } else if(state.page==='Library'){
-   const data=await api('/songs?limit=100&sort=title&order=asc'); state.songs=data.songs||data.items||[];
-   target.innerHTML=`<div class="toolbar"><input class="search" id="song-search" placeholder="Search songs…" value="${esc(state.search)}"><span class="muted">${fmt(state.songs.length)} songs loaded</span></div><div class="surface" style="margin-top:14px"><div class="list">${state.songs.length?state.songs.map(s=>`<div class="list-row"><img class="art" src="${esc(s.artworkUrl||'')}" onerror="this.style.visibility='hidden'"><div class="row-main"><strong>${esc(s.title)} <span class="badge ${s.hasLrc?'lrc':''}">LRC</span><span class="badge ${s.hasElrc?'elrc':''}">eLRC</span></strong><small>${esc(s.artist||'Unknown artist')}</small></div><span class="muted">${s.duration?Math.floor(s.duration/60)+':'+String(s.duration%60).padStart(2,'0'):''}</span></div>`).join(''):'<div class="empty">No songs returned by the catalogue API.</div>'}</div></div>`;
-   document.querySelector('#song-search').addEventListener('input',e=>{state.search=e.target.value;document.querySelectorAll('.list-row').forEach((row,i)=>row.hidden=!((state.songs[i]?.title+' '+state.songs[i]?.artist).toLowerCase().includes(state.search.toLowerCase())));});
+   const [data,favs,pls,libs]=await Promise.all([api('/songs?limit=500&sort=title&order=asc'),api('/favorites'),api('/playlists'),api('/libraries')]);
+   state.songs=data.items||[]; state.favorites=new Set(favs.songIds||[]); state.playlists=pls.playlists||[];
+   state.libraries=libs.libraries||[];
+   target.innerHTML=`<div class="toolbar"><input class="search" id="song-search" placeholder="Search songs or artists…" value="${esc(state.search)}"><select class="search" id="library-filter"><option value="">All libraries</option>${state.libraries.map(l=>`<option value="${l.id}">${esc(l.name)}</option>`).join('')}</select><select class="search" id="song-sort"><option value="title">Title</option><option value="artist">Artist</option><option value="album">Album</option><option value="recent">Recently added</option></select><button class="pill-button" id="new-playlist">＋ New playlist</button><span class="muted">${fmt(data.total)} songs</span></div><div class="surface" style="margin-top:14px;padding:8px 14px"><div class="list" id="song-list">${state.songs.map(s=>songCard(s)).join('')||'<div class="empty">No songs found in your library.</div>'}</div></div>`;
+   const refreshList=()=>{const q=document.querySelector('#song-search').value.toLowerCase();const lib=document.querySelector('#library-filter').value;const sort=document.querySelector('#song-sort').value;let rows=state.songs.filter(s=>(!lib||String(s.libraryId)===lib)&&((s.title+' '+s.artist+' '+(s.album||'')).toLowerCase().includes(q)));rows.sort((a,b)=>String(a[sort]??'').localeCompare(String(b[sort]??'')));document.querySelector('#song-list').innerHTML=rows.map(s=>songCard(s)).join('')||'<div class="empty">No matching songs.</div>';bindSongActions();};
+   ['song-search','library-filter','song-sort'].forEach(id=>document.querySelector('#'+id).addEventListener(id==='song-search'?'input':'change',refreshList));
+   document.querySelector('#new-playlist').addEventListener('click',async()=>{const name=prompt('Playlist name');if(!name?.trim())return;try{await api('/playlists',{method:'POST',body:JSON.stringify({name:name.trim()})});await renderPage();}catch(e){alert(e.message);}});
+   bindSongActions();
   } else if(state.page==='Downloads'){
    const data=await api('/downloader/jobs'); state.jobs=data.jobs||[];
    target.innerHTML=`<div class="surface"><div class="section-head" style="margin-top:0"><h2>Download jobs</h2><span class="muted">${fmt(state.jobs.length)} jobs</span></div><div class="list">${state.jobs.length?state.jobs.map(j=>`<div class="list-row"><div class="row-main"><strong>${esc(j.query||j.id)}</strong><small>${esc(j.status)} · ${fmt(j.progress)}% · ${esc(j.createdAt||'')}</small></div>${['queued','running','processing','cancelling'].includes(j.status)?`<button class="pill-button" data-cancel="${esc(j.id)}">Cancel</button>`:''}</div>`).join(''):'<div class="empty">No download jobs found.</div>'}</div></div>`;
