@@ -330,6 +330,7 @@ async function bootstrap(): Promise<void> {
     fanartTvApiKey: config.fanartTvApiKey,
     fanartTvClientKey: config.fanartTvClientKey,
     audioDbApiKey: config.audioDbApiKey,
+    musicBrainzRateLimitStore: redis,
   });
   const artistArtworkWorker = new Worker(
     'yimsta-artist-artwork',
