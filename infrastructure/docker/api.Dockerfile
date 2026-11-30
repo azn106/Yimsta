@@ -19,6 +19,7 @@ COPY packages/contracts packages/contracts
 COPY packages/db packages/db
 COPY packages/domain packages/domain
 COPY apps/api apps/api
+COPY apps/web/index.html apps/web/app.js apps/web/styles.css apps/web/
 
 RUN pnpm --filter @yimsta/config build \
  && pnpm --filter @yimsta/shared build \

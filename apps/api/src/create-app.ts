@@ -1,5 +1,8 @@
 import 'reflect-metadata';
+import fsSync from 'node:fs';
 import type { IncomingMessage } from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { IoAdapter } from '@nestjs/platform-socket.io';
@@ -131,6 +134,54 @@ async function verifyOutboxDeadLetterConsistency(
     verified: false,
     notes: `Unverified aggregate state for ${event.aggregateType}:${event.aggregateId}`,
   };
+}
+
+function resolveManagementUiDir(): string | null {
+  const currentDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(currentDir, '../../web'),
+    path.resolve(currentDir, '../../web/dist'),
+    path.resolve(process.cwd(), 'apps/web'),
+    path.resolve(process.cwd(), 'apps/web/dist'),
+  ];
+
+  // Prefer the active static Management UI directory (index.html + app.js) over any stale build folder.
+  for (const candidate of candidates) {
+    if (
+      fsSync.existsSync(path.join(candidate, 'index.html')) &&
+      fsSync.existsSync(path.join(candidate, 'app.js'))
+    ) {
+      return candidate;
+    }
+  }
+
+  for (const candidate of candidates) {
+    if (fsSync.existsSync(path.join(candidate, 'index.html'))) {
+      return candidate;
+    }
+  }
+
+  return null;
+}
+
+function isReservedBackendPath(reqPath: string): boolean {
+  return (
+    reqPath === '/api' ||
+    reqPath.startsWith('/api/') ||
+    reqPath === '/socket.io' ||
+    reqPath.startsWith('/socket.io/')
+  );
+}
+
+function isInternalWebArtifactPath(reqPath: string): boolean {
+  return (
+    reqPath === '/node_modules' ||
+    reqPath.startsWith('/node_modules/') ||
+    reqPath === '/src' ||
+    reqPath.startsWith('/src/') ||
+    reqPath === '/dist' ||
+    reqPath.startsWith('/dist/')
+  );
 }
 
 function getAllowedOrigins(configuredOrigins: string): Set<string> {
@@ -296,6 +347,46 @@ export async function createYimstaNestApp(
     }
     next();
   });
+  const managementUiDir = resolveManagementUiDir();
+  if (managementUiDir) {
+    const indexHtmlPath = path.join(managementUiDir, 'index.html');
+    const staticMiddleware = express.static(managementUiDir, {
+      index: 'index.html',
+      dotfiles: 'ignore',
+    });
+
+    expressInstance.use((req, res, next) => {
+      if (isReservedBackendPath(req.path)) {
+        next();
+        return;
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
+      if (isInternalWebArtifactPath(req.path)) {
+        next();
+        return;
+      }
+
+      staticMiddleware(req, res, (err?: unknown) => {
+        if (err) {
+          next(err);
+          return;
+        }
+        // Serve the Management UI shell for client-side SPA routes without a file extension.
+        // Missing static assets with extensions (e.g., /missing.js) fall through to NestJS 404.
+        if (!path.posix.extname(req.path)) {
+          res.sendFile(indexHtmlPath);
+          return;
+        }
+        next();
+      });
+    });
+  } else {
+    ctx.logger.warn('Management UI directory not found; "/" will not serve static frontend assets');
+  }
+
   app.useGlobalFilters(new YimstaExceptionFilter());
   app.useWebSocketAdapter(new YimstaSocketIoAdapter(app, ctx));
 

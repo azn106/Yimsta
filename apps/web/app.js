@@ -6,7 +6,11 @@ const fmt = v => v == null ? '—' : new Intl.NumberFormat().format(v);
 async function api(path, options={}) {
   const response = await fetch(API + path, { credentials:'include', ...options, headers:{ ...(options.body ? {'Content-Type':'application/json'} : {}), ...(options.headers||{}) } });
   const data = response.status === 204 ? null : await response.json().catch(()=>null);
-  if (!response.ok) throw new Error(data?.message || data?.error || 'Request failed (' + response.status + ')');
+  if (!response.ok) {
+    const err = new Error(data?.message || data?.error || 'Request failed (' + response.status + ')');
+    err.status = response.status;
+    throw err;
+  }
   return data;
 }
 function authView(setup=false, error='') {
@@ -19,8 +23,24 @@ function authView(setup=false, error='') {
   document.querySelector('#auth-form').addEventListener('submit', async e => {
     e.preventDefault(); const form = new FormData(e.currentTarget); const payload = Object.fromEntries(form.entries());
     const button=e.currentTarget.querySelector('button'); button.disabled=true; button.textContent='Please wait…';
-    try { await api(setup?'/setup':'/auth/login',{method:'POST',body:JSON.stringify(payload)}); await boot(); }
-    catch(err){authView(setup,err.message);}
+    try {
+      await api(setup?'/setup':'/auth/login',{method:'POST',body:JSON.stringify(payload)});
+      let me;
+      try {
+        me = await api('/auth/me');
+      } catch {
+        authView(false,(setup?'Administrator setup succeeded':'Sign-in succeeded')+', but the browser did not retain the session cookie. Check HTTPS, SameSite, and preview/proxy cookie settings for this origin.');
+        return;
+      }
+      if (!me?.user) {
+        authView(false,'Sign-in succeeded, but the authenticated profile could not be retrieved.');
+        return;
+      }
+      state.user = me.user;
+      state.page = 'Dashboard';
+      shell();
+      await renderPage();
+    } catch(err){authView(setup,err.message);}
   });
 }
 const navItems=[['Dashboard','◫'],['Library','♫'],['Downloads','⇩'],['Pipelines','⌁'],['Users','♙']];
@@ -111,7 +131,7 @@ async function renderPage(){
   } else if(state.page==='Pipelines'){
    target.innerHTML='<div class="surface empty"><div style="font-size:32px;color:var(--pink);margin-bottom:10px">⌁</div><strong style="color:white">Coming Soon</strong><p>Pipeline controls are not available in this management release.</p></div>';
   }
- } catch(e){target.innerHTML=`<div class="surface"><div class="error">${esc(e.message)}</div><p class="muted">This screen only displays live API data. Check the Yimsta API connection and your administrator session.</p><button class="pill-button" id="retry">Try again</button></div>`;document.querySelector('#retry')?.addEventListener('click',renderPage);}
+ } catch(e){if(e?.status===401){state.user=null;authView(false,'Your session has ended. Please sign in again.');return;}target.innerHTML=`<div class="surface"><div class="error">${esc(e.message)}</div><p class="muted">This screen only displays live API data. Check the Yimsta API connection and your administrator session.</p><button class="pill-button" id="retry">Try again</button></div>`;document.querySelector('#retry')?.addEventListener('click',renderPage);}
 }
 async function boot(){
  try{
