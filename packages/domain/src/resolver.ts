@@ -409,24 +409,38 @@ export async function getSpotifyWebPlayerToken(
   if (!forceRefresh && cachedWebPlayerToken && cachedWebPlayerToken.expiresAt > now + 30_000) {
     return cachedWebPlayerToken.accessToken;
   }
+
   const clientId = process.env.SPOTIFY_CLIENT_ID?.trim();
   const clientSecret = process.env.SPOTIFY_CLIENT_SECRET?.trim();
   if (!clientId || !clientSecret) {
     throw new Error('Spotify playlist lookup requires SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET');
   }
+
   const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
   const response = await fetchFn('https://accounts.spotify.com/api/token', {
     method: 'POST',
-    headers: { Authorization: `Basic ${basicAuth}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+    headers: {
+      Authorization: `Basic ${basicAuth}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
     body: 'grant_type=client_credentials',
     signal: AbortSignal.timeout(8000),
   });
-  if (!response.ok) throw new Error(`Spotify client-credentials authentication failed (HTTP ${response.status})`);
+  if (!response.ok) {
+    throw new Error(
+      `Spotify client-credentials authentication failed (HTTP ${response.status})`,
+    );
+  }
+
   const data = (await response.json()) as any;
   if (typeof data.access_token !== 'string' || !data.access_token) {
     throw new Error('Spotify token response did not contain an access token');
   }
-  cachedWebPlayerToken = { accessToken: data.access_token, expiresAt: now + (Number(data.expires_in) || 3600) * 1000 };
+
+  cachedWebPlayerToken = {
+    accessToken: data.access_token,
+    expiresAt: now + (Number(data.expires_in) || 3600) * 1000,
+  };
   return data.access_token;
 }
 
@@ -748,56 +762,124 @@ export async function resolveSpotifyPlaylist(
   fetchFn: typeof fetch = fetch,
 ): Promise<SpotifyResolvedEntity> {
   const token = await getSpotifyWebPlayerToken(false, fetchFn);
-  const headers = { Authorization: `Bearer ${token}`, 'User-Agent': USER_AGENT };
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    'User-Agent': USER_AGENT,
+  };
+
   const playlistResponse = await fetchFn(
     `https://api.spotify.com/v1/playlists/${encodeURIComponent(id)}?fields=name,images,tracks(total)`,
-    { headers, signal: AbortSignal.timeout(12000) },
+    { headers, signal: AbortSignal.timeout(12_000) },
   );
-  if (!playlistResponse.ok) throw new Error(`Spotify playlist metadata request failed (HTTP ${playlistResponse.status})`);
+  if (!playlistResponse.ok) {
+    throw new Error(
+      `Spotify playlist metadata request failed (HTTP ${playlistResponse.status})`,
+    );
+  }
+
   const playlist = (await playlistResponse.json()) as any;
   const imageSources = Array.isArray(playlist.images) ? playlist.images : [];
-  const validImages = imageSources.filter((image: any) =>
-    typeof image?.url === 'string' && isValidArtworkUrl(image.url),
+  const validImages = imageSources.filter(
+    (image: any) => typeof image?.url === 'string' && isValidArtworkUrl(image.url),
   );
-  validImages.sort((a: any,b: any)=>(Number(b.width)||0)-(Number(a.width)||0));
+  validImages.sort(
+    (a: any, b: any) => (Number(b.width) || 0) - (Number(a.width) || 0),
+  );
+
   const totalTracks = Math.max(0, Number(playlist.tracks?.total) || 0);
   const tracks: SpotifyResolvedTrack[] = [];
   const pageSize = 100;
-  for (let offset=0; offset<totalTracks; offset+=pageSize) {
+
+  for (let offset = 0; offset < totalTracks; offset += pageSize) {
     const pageResponse = await fetchFn(
       `https://api.spotify.com/v1/playlists/${encodeURIComponent(id)}/tracks?limit=${pageSize}&offset=${offset}&fields=items(track(id,name,artists(name),album(name,artists(name),release_date,total_tracks,images),duration_ms,track_number,disc_number,external_ids(isrc))),total,offset,limit`,
-      { headers, signal: AbortSignal.timeout(15000) },
+      { headers, signal: AbortSignal.timeout(15_000) },
     );
-    if (!pageResponse.ok) throw new Error(`Spotify playlist tracks request failed at offset ${offset} (HTTP ${pageResponse.status})`);
-    const page=(await pageResponse.json()) as any;
-    const items=Array.isArray(page.items)?page.items:[];
-    if(items.length===0) throw new Error(`Spotify playlist pagination ended prematurely at ${offset}/${totalTracks}`);
-    for(const entry of items) {
-      const track=entry?.track;
-      if(!track||typeof track.name!=='string') continue;
-      const artists=Array.isArray(track.artists)?track.artists.map((a:any)=>String(a?.name||'').trim()).filter(Boolean):[];
-      const albumArtists=Array.isArray(track.album?.artists)?track.album.artists.map((a:any)=>String(a?.name||'').trim()).filter(Boolean):[];
-      const covers=Array.isArray(track.album?.images)?track.album.images.filter((a:any)=>typeof a?.url==='string'&&isValidArtworkUrl(a.url)):[];
-      covers.sort((a:any,b:any)=>(Number(b.width)||0)-(Number(a.width)||0));
-      const releaseDate=typeof track.album?.release_date==='string'?track.album.release_date:undefined;
+    if (!pageResponse.ok) {
+      throw new Error(
+        `Spotify playlist tracks request failed at offset ${offset} (HTTP ${pageResponse.status})`,
+      );
+    }
+
+    const page = (await pageResponse.json()) as any;
+    const items = Array.isArray(page.items) ? page.items : [];
+    if (items.length === 0) {
+      throw new Error(
+        `Spotify playlist pagination ended prematurely at ${offset}/${totalTracks}`,
+      );
+    }
+
+    for (const entry of items) {
+      const track = entry?.track;
+      if (!track || typeof track.name !== 'string') continue;
+
+      const artists = Array.isArray(track.artists)
+        ? track.artists
+            .map((artist: any) => String(artist?.name || '').trim())
+            .filter(Boolean)
+        : [];
+      const albumArtists = Array.isArray(track.album?.artists)
+        ? track.album.artists
+            .map((artist: any) => String(artist?.name || '').trim())
+            .filter(Boolean)
+        : [];
+      const covers = Array.isArray(track.album?.images)
+        ? track.album.images.filter(
+            (image: any) =>
+              typeof image?.url === 'string' && isValidArtworkUrl(image.url),
+          )
+        : [];
+      covers.sort(
+        (a: any, b: any) => (Number(b.width) || 0) - (Number(a.width) || 0),
+      );
+
+      const releaseDate =
+        typeof track.album?.release_date === 'string'
+          ? track.album.release_date
+          : undefined;
+
       tracks.push({
-        title:track.name, artist:artists.join(', ')||'Unknown Artist', artists,
-        albumArtist:albumArtists[0]||artists[0], album:typeof track.album?.name==='string'?track.album.name:'Single',
-        duration:Number(track.duration_ms)>0?Math.round(Number(track.duration_ms)/1000):undefined,
-        artworkUrl:covers[0]?.url, trackNumber:Number(track.track_number)||undefined,
-        totalTracks:Number(track.album?.total_tracks)||undefined, discNumber:Number(track.disc_number)||undefined,
-        releaseDate, releaseYear:releaseDate?Number(releaseDate.slice(0,4))||undefined:undefined,
-        isrc:typeof track.external_ids?.isrc==='string'?track.external_ids.isrc:undefined,
-        spotifyId:typeof track.id==='string'?track.id:undefined, provenance:'spotify',
+        title: track.name,
+        artist: artists.join(', ') || 'Unknown Artist',
+        artists,
+        albumArtist: albumArtists[0] || artists[0],
+        album:
+          typeof track.album?.name === 'string' ? track.album.name : 'Single',
+        duration:
+          Number(track.duration_ms) > 0
+            ? Math.round(Number(track.duration_ms) / 1000)
+            : undefined,
+        artworkUrl: covers[0]?.url,
+        trackNumber: Number(track.track_number) || undefined,
+        totalTracks: Number(track.album?.total_tracks) || undefined,
+        discNumber: Number(track.disc_number) || undefined,
+        releaseDate,
+        releaseYear: releaseDate
+          ? Number(releaseDate.slice(0, 4)) || undefined
+          : undefined,
+        isrc:
+          typeof track.external_ids?.isrc === 'string'
+            ? track.external_ids.isrc
+            : undefined,
+        spotifyId: typeof track.id === 'string' ? track.id : undefined,
+        provenance: 'spotify',
       });
     }
-    if(items.length<pageSize&&offset+items.length<totalTracks) {
-      throw new Error(`Spotify playlist pagination returned an incomplete page at ${offset}`);
+
+    if (items.length < pageSize && offset + items.length < totalTracks) {
+      throw new Error(
+        `Spotify playlist pagination returned an incomplete page at ${offset}`,
+      );
     }
   }
+
   return {
-    type:'playlist', id, title:String(playlist.name||'Spotify Playlist'),
-    artworkUrl:validImages[0]?.url, totalTracks, tracks,
+    type: 'playlist',
+    id,
+    title: String(playlist.name || 'Spotify Playlist'),
+    artworkUrl: validImages[0]?.url,
+    totalTracks,
+    tracks,
   };
 }
 
