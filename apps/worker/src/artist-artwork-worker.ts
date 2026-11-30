@@ -99,3 +99,17 @@ export function shouldRefreshArtistArtwork(artist: ArtistRecord, now = new Date(
   if (!artist.artworkRefreshAfter) return true;
   return artist.artworkRefreshAfter.getTime() <= now.getTime();
 }
+
+export function shouldEnqueueArtistArtwork(
+  artist: ArtistRecord,
+  artworkFileExists: boolean,
+  now = new Date(),
+): boolean {
+  if (artworkFileExists) return shouldRefreshArtistArtwork(artist, now);
+  // Honor the negative-result cooldown only when no artwork has ever been saved.
+  // If metadata points to a missing file, enqueue immediately to repair it.
+  if (!artist.artworkPath && artist.artworkRefreshAfter) {
+    return shouldRefreshArtistArtwork(artist, now);
+  }
+  return true;
+}
