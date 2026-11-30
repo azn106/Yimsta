@@ -689,6 +689,94 @@ export class TrackPipelineProcessor {
     return fetchArtworkSafely(artworkUrl);
   }
 
+  /**
+   * Resolve and fetch the artwork for this track only. Prefer the resolver's
+   * canonical artwork URL, then the exact YouTube recording thumbnail, then
+   * an exact title/artist iTunes match. Every image download still uses the
+   * SSRF-safe artwork transport.
+   */
+  private async fetchSongArtworkBuffer(params: {
+    artworkUrl?: string | null;
+    youtubeUrl?: string | null;
+    title: string;
+    artist: string;
+  }): Promise<{ buffer: Buffer; mime?: string } | null> {
+    const supplied = await this.fetchValidArtworkBuffer(params.artworkUrl);
+    if (supplied?.buffer?.length) return supplied;
+
+    const fetchFn = this.deps.fetchFn ?? fetch;
+
+    if (params.youtubeUrl) {
+      const youtube = validateAndCanonicalizeYouTubeUrl(params.youtubeUrl, {
+        allowPlaylist: false,
+      });
+      if (youtube.valid && youtube.videoId && youtube.canonicalUrl) {
+        try {
+          const oembed = await fetchFn(
+            `https://www.youtube.com/oembed?url=${encodeURIComponent(youtube.canonicalUrl)}&format=json`,
+            { signal: AbortSignal.timeout(8000) },
+          );
+          if (oembed.ok) {
+            const metadata = (await oembed.json()) as { thumbnail_url?: unknown };
+            if (typeof metadata.thumbnail_url === 'string') {
+              const image = await this.fetchValidArtworkBuffer(metadata.thumbnail_url);
+              if (image?.buffer?.length) return image;
+            }
+          }
+        } catch {
+          // Try the canonical thumbnail endpoints for this same video below.
+        }
+
+        for (const quality of ['maxresdefault', 'sddefault', 'hqdefault']) {
+          const image = await this.fetchValidArtworkBuffer(
+            `https://i.ytimg.com/vi/${youtube.videoId}/${quality}.jpg`,
+          );
+          if (image?.buffer?.length) return image;
+        }
+      }
+    }
+
+    // iTunes is a fallback only: accept an exact title + artist match so a
+    // similarly named recording can never supply another song's cover.
+    try {
+      const query = encodeURIComponent(`${params.artist} ${params.title}`);
+      const response = await fetchFn(
+        `https://itunes.apple.com/search?term=${query}&entity=song&limit=10`,
+        { signal: AbortSignal.timeout(8000) },
+      );
+      if (response.ok) {
+        const payload = (await response.json()) as {
+          results?: Array<{
+            trackName?: string;
+            artistName?: string;
+            artworkUrl100?: string;
+          }>;
+        };
+        const expectedTitle = normalizeSongTitle(params.title);
+        const expectedArtist = params.artist.trim().toLocaleLowerCase();
+        const exactMatch = (payload.results ?? []).find((item) =>
+          typeof item.trackName === 'string' &&
+          typeof item.artistName === 'string' &&
+          normalizeSongTitle(item.trackName) === expectedTitle &&
+          item.artistName.trim().toLocaleLowerCase() === expectedArtist &&
+          typeof item.artworkUrl100 === 'string',
+        );
+        if (exactMatch?.artworkUrl100) {
+          const highResolutionUrl = exactMatch.artworkUrl100.replace(
+            /\\d+x\\d+bb(?=\\.)/i,
+            '600x600bb',
+          );
+          const image = await this.fetchValidArtworkBuffer(highResolutionUrl);
+          if (image?.buffer?.length) return image;
+        }
+      }
+    } catch {
+      // Artwork is optional; never fail an otherwise valid audio download.
+    }
+
+    return null;
+  }
+
   private async runInstrumentalSeparation(params: InstrumentalSeparationParams): Promise<string | null> {
     if (params.signal?.aborted) {
       throw new JobCancelledError(params.requestId ?? 'separation');
@@ -1220,7 +1308,12 @@ export class TrackPipelineProcessor {
 
       await this.assertNotCancelled(track.id, abortController.signal);
 
-      const artworkData = await this.fetchValidArtworkBuffer(track.artworkUrl);
+      const artworkData = await this.fetchSongArtworkBuffer({
+        artworkUrl: track.artworkUrl,
+        youtubeUrl: effectiveYoutubeUrl,
+        title: track.title,
+        artist: track.artist,
+      });
       if (artworkData?.buffer) {
         const isPng = artworkData.buffer.length >= 4 && artworkData.buffer[0] === 0x89 && artworkData.buffer[1] === 0x50;
         const isWebp =
