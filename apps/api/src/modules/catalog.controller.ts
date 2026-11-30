@@ -354,6 +354,26 @@ export class CatalogController {
     res.sendFile(resolved);
   }
 
+  @Get('artists/:id/artwork')
+  async getArtistArtwork(@Param('id', ParseIntPipe) id: number, @Res() res: Response) {
+    const artist = (await this.ctx.catalogRepo.listArtists()).find((entry) => entry.id === id);
+    if (!artist) {
+      res.status(404).json({ error: 'Artist not found', code: 'ARTIST_NOT_FOUND' });
+      return;
+    }
+    const resolved = await this.ctx.catalogService.resolveArtistArtworkFile(artist);
+    if (!resolved) {
+      res.status(404).json({ error: 'Artist artwork not found', code: 'ARTIST_ARTWORK_NOT_FOUND' });
+      return;
+    }
+    const ext = path.extname(resolved).toLowerCase();
+    const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.sendFile(resolved);
+  }
+
   @Get('artists')
   async listArtists(@Req() req: Request) {
     await requireUser(this.ctx, req);
