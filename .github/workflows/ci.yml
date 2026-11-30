@@ -87,7 +87,9 @@ jobs:
         run: |
           python3 -m py_compile apps/audio-engine/server.py apps/audio-engine/demucs_runner.py apps/audio-engine/transcoder.py
           python3 apps/audio-engine/tests/test_audio_engine.py -v
-      - name: Validate management UI JavaScript\n        run: node --check apps/web/app.js\n      - name: Validate Docker Compose configuration
+      - name: Validate management UI JavaScript
+        run: node --check apps/web/app.js
+      - name: Validate Docker Compose configuration
         run: |
           cp .env.example .env
           docker compose config --quiet
