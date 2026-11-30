@@ -92,7 +92,7 @@ export interface CatalogRepositoryPort {
   getOrCreateArtist(name: string): Promise<ArtistRecord>;
   updateArtistMetadata(
     id: number,
-    patch: Partial<Pick<ArtistRecord, 'artworkPath' | 'artworkSource' | 'artworkSourceUrl' | 'artworkVerified' | 'musicbrainzId'>>,
+    patch: Partial<Pick<ArtistRecord, 'artworkPath' | 'artworkSource' | 'artworkSourceUrl' | 'artworkVerified' | 'artworkFetchedAt' | 'artworkRefreshAfter' | 'artworkLibraryId' | 'musicbrainzId'>>,
   ): Promise<ArtistRecord | null>;
   getOrCreateAlbum(params: {
     artistId: number;
