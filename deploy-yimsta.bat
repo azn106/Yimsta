@@ -92,7 +92,32 @@ if errorlevel 1 (
 )
 
 echo.
-echo [5/6] Starting Yimsta services...
+echo [5/6] Preparing bind-mounted data/media folders and starting Yimsta services...
+if not exist "Yimsta Data" mkdir "Yimsta Data"
+if not exist "Yimsta Media" mkdir "Yimsta Media"
+
+set "YIMSTA_DATA_EMPTY=1"
+for /f "delims=" %%F in ('dir /b /a "Yimsta Data" 2^>nul') do set "YIMSTA_DATA_EMPTY=0"
+if "!YIMSTA_DATA_EMPTY!"=="1" (
+    set "LEGACY_STORAGE_VOL="
+    for %%V in (%COMPOSE_PROJECT%_yimsta_storage yimsta_yimsta_storage yimsta_storage) do (
+        if "!LEGACY_STORAGE_VOL!"=="" (
+            docker volume inspect "%%V" >nul 2>&1
+            if not errorlevel 1 set "LEGACY_STORAGE_VOL=%%V"
+        )
+    )
+    if not "!LEGACY_STORAGE_VOL!"=="" (
+        echo [INFO] Found legacy Docker volume "!LEGACY_STORAGE_VOL!". Checking for data to migrate into ".\Yimsta Data"...
+        docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% stop api worker audio-engine >nul 2>&1
+        docker run --rm -v "!LEGACY_STORAGE_VOL!:/from:ro" -v "%CD%\Yimsta Data:/to" --entrypoint sh redis:7-alpine -c "if ls -A /from | grep -q . && ! ls -A /to | grep -q .; then cp -a /from/. /to/; fi"
+        if errorlevel 1 (
+            echo [ERROR] Failed to copy legacy volume "!LEGACY_STORAGE_VOL!" into ".\Yimsta Data". Existing volume was preserved untouched.
+            goto FAILED
+        )
+        echo [INFO] Legacy volume check/migration finished. The original Docker volume "!LEGACY_STORAGE_VOL!" was preserved.
+    )
+)
+
 docker compose -p %COMPOSE_PROJECT% -f "%COMPOSE_FILE%" %COMPOSE_OVERLAY% up -d
 if errorlevel 1 (
     echo [ERROR] Deployment failed. Recent Yimsta logs:

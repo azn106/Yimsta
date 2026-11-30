@@ -14,6 +14,11 @@ x-extra-media-drives: &extra_media_drives
     target: /media/Drive 2
     bind:
       create_host_path: false
+  # - type: bind
+  #   source: H:/Karaoke
+  #   target: /media/Drive 3
+  #   bind:
+  #     create_host_path: false
 
 services:
   api:
