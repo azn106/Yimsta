@@ -96,6 +96,6 @@ export async function processArtistArtworkJob(params: {
 }
 
 export function shouldRefreshArtistArtwork(artist: ArtistRecord, now = new Date()): boolean {
-  if (!artist.artworkPath || !artist.artworkRefreshAfter) return true;
+  if (!artist.artworkRefreshAfter) return true;
   return artist.artworkRefreshAfter.getTime() <= now.getTime();
 }
