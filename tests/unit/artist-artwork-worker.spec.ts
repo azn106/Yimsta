@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CatalogRepositoryPort } from '@yimsta/domain';
-import { processArtistArtworkJob } from '../../apps/worker/src/artist-artwork-worker.js';
+import { processArtistArtworkJob, shouldRefreshArtistArtwork } from '../../apps/worker/src/artist-artwork-worker.js';
 import type { ArtistArtworkProviders } from '../../apps/worker/src/artist-artwork-providers.js';
 
 const MBID = '01234567-89ab-cdef-0123-456789abcdef';
@@ -102,4 +102,29 @@ describe('processArtistArtworkJob', () => {
     })).rejects.toThrow('Unable to safely fetch artist artwork');
     expect(repo.updateArtistMetadata).not.toHaveBeenCalled();
   });
+
+  it('honors the recorded retry time when no artwork has been found yet', () => {
+    const retryAfter = new Date('2026-12-07T00:00:00.000Z');
+    const artist = {
+      id: 8,
+      name: 'No Artwork Artist',
+      artworkPath: null,
+      artworkRefreshAfter: retryAfter,
+    };
+
+    expect(shouldRefreshArtistArtwork(artist, new Date('2026-12-01T00:00:00.000Z'))).toBe(false);
+    expect(shouldRefreshArtistArtwork(artist, retryAfter)).toBe(true);
+  });
+
+  it('allows immediate repair when a previously saved artwork file is missing', () => {
+    const artist = {
+      id: 9,
+      name: 'Missing Artwork File',
+      artworkPath: 'Artist/artist.jpg',
+      artworkRefreshAfter: new Date('2026-12-30T00:00:00.000Z'),
+    };
+
+    expect(shouldRefreshArtistArtwork(artist, new Date('2026-12-01T00:00:00.000Z'))).toBe(false);
+  });
+
 });
