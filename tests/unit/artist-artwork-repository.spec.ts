@@ -58,6 +58,18 @@ describe('artist artwork metadata repositories', () => {
     });
   });
 
+  it('counts both primary-artist and secondary-artist catalogue links', async () => {
+    const query = vi.fn().mockResolvedValue({
+      rows: [{ ...artistRow, song_count: 2 }],
+      rowCount: 1,
+    });
+    const repo = new PgCatalogRepository({ query } as unknown as DbHandle);
+
+    await expect(repo.listArtists()).resolves.toMatchObject([{ songCount: 2 }]);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('SELECT s.id AS song_id FROM songs'));
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('SELECT sa.song_id FROM song_artists'));
+  });
+
   it('updates only allow-listed artist metadata columns and returns the saved record', async () => {
     const query = vi.fn().mockResolvedValue({ rows: [artistRow], rowCount: 1 });
     const repo = new PgCatalogRepository({ query } as unknown as DbHandle);
