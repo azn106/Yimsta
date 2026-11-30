@@ -42,15 +42,12 @@ export class ArtistArtworkProviders {
   private readonly fetchImpl: typeof fetch;
   private readonly userAgent: string;
   private readonly minimumMusicBrainzIntervalMs: number;
-  private readonly musicBrainzRateLimitStore: NonNullable<ArtistArtworkProviderConfig['musicBrainzRateLimitStore']>;
+  private readonly musicBrainzRateLimitStore?: ArtistArtworkProviderConfig['musicBrainzRateLimitStore'];
 
   constructor(private readonly config: ArtistArtworkProviderConfig) {
     this.fetchImpl = config.fetchImpl ?? fetch;
     this.userAgent = config.userAgent ?? 'Yimsta/1.0 (https://github.com/azn106/Yimsta)';
     this.minimumMusicBrainzIntervalMs = Math.max(1000, config.minimumMusicBrainzIntervalMs ?? 1100);
-    if (!config.musicBrainzRateLimitStore) {
-      throw new Error('A shared Redis rate-limit store is required for MusicBrainz requests');
-    }
     this.musicBrainzRateLimitStore = config.musicBrainzRateLimitStore;
   }
 
@@ -73,6 +70,9 @@ export class ArtistArtworkProviders {
     // A Redis NX+PX lease is the cross-process request gate. We deliberately do not
     // release it after the HTTP call: its TTL spaces request starts even if a worker
     // crashes or a response takes longer than expected. Redis errors fail closed.
+    if (!this.musicBrainzRateLimitStore) {
+      throw new Error('A shared Redis rate-limit store is required for MusicBrainz requests');
+    }
     const key = 'yimsta:provider-rate-limit:musicbrainz';
     const token = crypto.randomUUID();
     while (true) {
