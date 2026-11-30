@@ -20,7 +20,7 @@ import {
   verifyValidMp3File,
 } from '@yimsta/domain';
 import { ArtistArtworkProviders } from './artist-artwork-providers.js';
-import { processArtistArtworkJob, shouldRefreshArtistArtwork } from './artist-artwork-worker.js';
+import { processArtistArtworkJob, shouldEnqueueArtistArtwork } from './artist-artwork-worker.js';
 import { AudioEngineClient, CancellationNotConfirmedError } from './audio-engine-client.js';
 import { TrackPipelineProcessor, YtDlpTrackExecutor } from './download-processor.js';
 import { withGlobalGpuLock } from './gpu-lock.js';
@@ -355,7 +355,7 @@ async function bootstrap(): Promise<void> {
     for (const artist of artists) {
       if (artist.songCount < 1) continue;
       const existingArtwork = await catalogService.resolveArtistArtworkFile(artist);
-      if ((existingArtwork || !artist.artworkPath) && !shouldRefreshArtistArtwork(artist, now)) continue;
+      if (!shouldEnqueueArtistArtwork(artist, Boolean(existingArtwork), now)) continue;
       await artistArtworkQueue.add(
         'refresh-artist-artwork',
         { artistId: artist.id },
