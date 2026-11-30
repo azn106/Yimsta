@@ -124,6 +124,10 @@ export interface PlaylistRecord {
   userId: number;
   name: string;
   description: string | null;
+  isPublic?: boolean;
+  coverPath?: string | null;
+  sourceType?: string | null;
+  sourceId?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -194,6 +198,8 @@ export interface DownloadJobRecord {
   admissionKey?: string | null;
   libraryId: number | null;
   sourceUrlOrQuery: string;
+  playlistId?: number | null;
+  playlistName?: string | null;
   status: 'queued' | 'downloading' | 'processing' | 'cancelling' | 'ready' | 'failed' | 'cancelled';
   totalTracks: number;
   completedTracks: number;

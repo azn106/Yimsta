@@ -48,6 +48,8 @@ export type ResolvedTrack = z.infer<typeof ResolvedTrackSchema>;
 export const CreateDownloadJobSchema = z.object({
   urlOrQuery: z.string().trim().min(1).max(500).optional(),
   libraryId: z.number().int().positive().optional(),
+  playlistId: z.number().int().positive().optional(),
+  playlistName: z.string().trim().min(1).max(100).optional(),
   tracks: z
     .array(
       z.object({
@@ -71,6 +73,7 @@ export const CreateDownloadJobSchema = z.object({
         artworkUrl: z.string().optional(),
         sessionId: z.string().optional(),
         queueItemId: z.number().int().positive().optional(),
+        position: z.number().int().nonnegative().optional(),
       }),
     )
     .max(100)

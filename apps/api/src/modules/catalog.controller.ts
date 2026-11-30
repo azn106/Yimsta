@@ -23,12 +23,12 @@ import type { Request, Response } from 'express';
 import {
   AddPlaylistSongsSchema,
   CreateLibrarySchema,
+  SpotifyPlaylistImportSchema,
   CreatePlaylistSchema,
-  SharePlaylistSchema,
   SongFilterQuerySchema,
   UpdatePlaylistSchema,
 } from '@yimsta/contracts';
-import { DomainAuthError } from '@yimsta/domain';
+import { DomainAuthError, resolveSpotifyEntity, searchSpotifyPlaylists } from '@yimsta/domain';
 import { extractGuestToken, requireAdmin, requireUser, tryOptionalUser } from '../runtime/auth-guards.js';
 import { YIMSTA_CONTEXT, type YimstaContext } from '../runtime/yimsta-context.js';
 
@@ -386,6 +386,157 @@ export class CatalogController {
     return { albums: await this.ctx.catalogRepo.listAlbums() };
   }
 
+  @Post('spotify/playlists/import')
+  async importSpotifyPlaylist(@Req() req: Request, @Body() body: unknown) {
+    const user = await requireUser(this.ctx, req);
+    const input = SpotifyPlaylistImportSchema.parse(body);
+    const rate = this.ctx.rateLimiter.consume(`spotify-playlist-import:${req.ip ?? 'local'}`);
+    if (!rate.allowed) throw new BadRequestException('Spotify playlist import rate limit exceeded');
+
+    let entity;
+    try {
+      entity = await resolveSpotifyEntity(input.url);
+    } catch (error) {
+      throw new BadRequestException(error instanceof Error ? error.message : 'Spotify playlist could not be resolved');
+    }
+    if (entity.type !== 'playlist' || !entity.id) {
+      throw new BadRequestException('The supplied Spotify URL must identify a playlist');
+    }
+    if (entity.tracks.length === 0) {
+      throw new BadRequestException('The Spotify playlist contains no retrievable tracks');
+    }
+    if (entity.tracks.length > 100) {
+      throw new BadRequestException('This import currently supports up to 100 retrievable tracks per playlist');
+    }
+
+    const ownedPlaylists = await this.ctx.catalogRepo.listPlaylistsForUser(user.sub);
+    const existingPlaylist = ownedPlaylists.find(
+      (entry) => entry.sourceType === 'spotify' && entry.sourceId === entity.id,
+    );
+    let playlist: Awaited<ReturnType<YimstaContext['catalogRepo']['createPlaylist']>>;
+    if (existingPlaylist) {
+      playlist = existingPlaylist;
+      const priorImports = this.ctx.pipelineRepo.listDownloadJobsForUser
+        ? (await this.ctx.pipelineRepo.listDownloadJobsForUser(user.sub)).filter((entry) => entry.job.playlistId === playlist.id)
+        : [];
+      if (priorImports.length > 0) {
+        return { playlist, jobs: priorImports, reusedExistingImport: true };
+      }
+    } else {
+      playlist = await this.ctx.catalogRepo.createPlaylist(
+        user.sub,
+        entity.title,
+        `Imported from Spotify by ${entity.artist ?? 'unknown owner'}`,
+        {
+          isPublic: false,
+          coverPath: entity.artworkUrl ?? null,
+          sourceType: 'spotify',
+          sourceId: entity.id,
+        },
+      );
+    }
+
+    const allSongs = await this.ctx.catalogRepo.listSongs();
+    const artists = await this.ctx.catalogRepo.listArtists();
+    const artistNames = new Map(artists.map((artist) => [artist.id, artist.name]));
+    const normalize = (value: string) =>
+      value.normalize('NFKC').toLocaleLowerCase().replace(/[^\\p{L}\\p{N}]+/gu, ' ').trim();
+
+    const reused: Array<{ songId: number; position: number }> = [];
+    const pendingTracks = entity.tracks.flatMap((track, position) => {
+      const expectedArtists = new Set((track.artists?.length ? track.artists : [track.artist]).map(normalize));
+      const candidate = allSongs.find((song) => {
+        if (!song.mainAudioPath) return false;
+        if (track.isrc && song.isrc && track.isrc === song.isrc) return true;
+        if (normalize(song.title) !== normalize(track.title)) return false;
+        if (!expectedArtists.has(normalize(artistNames.get(song.artistId) ?? ''))) return false;
+        return !track.duration || !song.duration || Math.abs(song.duration - track.duration) <= 8;
+      });
+      if (candidate) {
+        reused.push({ songId: candidate.id, position });
+        return [];
+      }
+      return [{
+        title: track.title,
+        artist: track.artist || 'Unknown Artist',
+        artists: track.artists,
+        album: track.album,
+        duration: track.duration ?? 0,
+        trackNumber: track.trackNumber,
+        totalTracks: track.totalTracks,
+        discNumber: track.discNumber,
+        releaseYear: track.releaseYear,
+        releaseDate: track.releaseDate,
+        isrc: track.isrc,
+        spotifyId: track.spotifyId,
+        provenance: 'spotify',
+        spotifyUrl: track.spotifyId ? `https://open.spotify.com/track/${track.spotifyId}` : undefined,
+        artworkUrl: track.artworkUrl,
+        position,
+      }];
+    });
+
+    if (reused.length > 0) {
+      await this.ctx.catalogRepo.addSongsToPlaylist(
+        playlist.id,
+        user.sub,
+        reused.map((entry) => entry.songId),
+        reused.map((entry) => entry.position),
+      );
+    }
+
+    if (pendingTracks.length === 0) {
+      return { playlist, job: null, tracks: [], reusedSongIds: reused.map((entry) => entry.songId) };
+    }
+
+    try {
+      const libraries = await this.ctx.catalogRepo.listLibraries();
+      const result = await this.ctx.pipelineService.createDownloadJob({
+        userId: user.sub,
+        defaultLibraryId: libraries[0]?.id ?? 1,
+        request: {
+          urlOrQuery: input.url,
+          playlistId: playlist.id,
+          playlistName: entity.title,
+          tracks: pendingTracks,
+        },
+      });
+      return {
+        playlist,
+        job: result.job,
+        tracks: result.tracks,
+        reusedSongIds: reused.map((entry) => entry.songId),
+      };
+    } catch (error) {
+      if (reused.length === 0 && !existingPlaylist) {
+        await this.ctx.catalogRepo.deletePlaylist(playlist.id, user.sub);
+      }
+      throw error;
+    }
+  }
+
+  @Get('spotify/playlists/search')
+  async searchPublicSpotifyPlaylists(
+    @Req() req: Request,
+    @Query('query') query = '',
+    @Query('limit') limit = '10',
+  ) {
+    await requireUser(this.ctx, req);
+    const term = query.trim();
+    if (term.length < 2 || term.length > 120) {
+      throw new BadRequestException('Spotify playlist search query must be 2–120 characters');
+    }
+    const parsedLimit = Number(limit);
+    if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 20) {
+      throw new BadRequestException('Spotify playlist search limit must be between 1 and 20');
+    }
+    const rate = this.ctx.rateLimiter.consume(`spotify-playlist-search:${req.ip ?? 'local'}`);
+    if (!rate.allowed) {
+      throw new BadRequestException('Spotify playlist search rate limit exceeded');
+    }
+    return { playlists: await searchSpotifyPlaylists(term, parsedLimit) };
+  }
+
   @Get('playlists')
   async listPlaylists(@Req() req: Request) {
     const user = await requireUser(this.ctx, req);
@@ -397,7 +548,7 @@ export class CatalogController {
     const user = await requireUser(this.ctx, req);
     const input = CreatePlaylistSchema.parse(body);
     return {
-      playlist: await this.ctx.catalogRepo.createPlaylist(user.sub, input.name, input.description),
+      playlist: await this.ctx.catalogRepo.createPlaylist(user.sub, input.name, input.description, { isPublic: input.isPublic }),
     };
   }
 
@@ -412,10 +563,16 @@ export class CatalogController {
         return s ? this.ctx.catalogService.toSongDto(s) : null;
       }),
     );
+    const importJobs = this.ctx.pipelineRepo.listDownloadJobsForUser
+      ? (await this.ctx.pipelineRepo.listDownloadJobsForUser(user.sub))
+          .filter((entry) => entry.job.playlistId === id)
+          .map((entry) => ({ job: entry.job, tracks: entry.tracks }))
+      : [];
     return {
       playlist: found.playlist,
       songIds: found.songIds,
       songs: songs.filter(Boolean),
+      imports: importJobs,
       sharedUserIds: found.sharedUserIds,
     };
   }
@@ -465,15 +622,8 @@ export class CatalogController {
   }
 
   @Post('playlists/:id/share')
-  async sharePlaylist(
-    @Req() req: Request,
-    @Param('id', ParseIntPipe) id: number,
-    @Body() body: unknown,
-  ) {
-    const user = await requireUser(this.ctx, req);
-    const input = SharePlaylistSchema.parse(body);
-    await this.ctx.catalogRepo.sharePlaylist(id, user.sub, input.userIds);
-    return { ok: true };
+  async sharePlaylist() {
+    throw new BadRequestException('Playlist sharing is not supported; playlists are private or public and only the owner can edit');
   }
 
   @Get('favorites')

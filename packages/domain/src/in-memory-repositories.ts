@@ -1250,42 +1250,37 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
   }
 
   async listPlaylistsForUser(userId: number): Promise<Array<PlaylistRecord & { songCount: number; shared: boolean }>> {
-    const sharedIds = new Set(
-      this.store.data.playlistShares.filter((ps) => ps.userId === userId).map((ps) => ps.playlistId),
-    );
     return this.store.data.playlists
-      .filter((p) => p.userId === userId || sharedIds.has(p.id))
+      .filter((p) => p.userId === userId || p.isPublic === true)
       .map((p) => ({
         ...p,
         songCount: this.store.data.playlistSongs.filter((ps) => ps.playlistId === p.id).length,
-        shared: p.userId !== userId,
+        shared: p.userId !== userId && p.isPublic === true,
       }));
   }
 
   async getPlaylistWithSongs(playlistId: number, userId: number) {
     const pl = this.store.data.playlists.find((p) => p.id === playlistId);
     if (!pl) return null;
-    const isShared = this.store.data.playlistShares.some(
-      (ps) => ps.playlistId === playlistId && ps.userId === userId,
-    );
-    if (pl.userId !== userId && !isShared) return null;
+    if (pl.userId !== userId && pl.isPublic !== true) return null;
     const songIds = this.store.data.playlistSongs
       .filter((ps) => ps.playlistId === playlistId)
       .sort((a, b) => a.position - b.position)
       .map((ps) => ps.songId);
-    const sharedUserIds = this.store.data.playlistShares
-      .filter((ps) => ps.playlistId === playlistId)
-      .map((ps) => ps.userId);
-    return { playlist: pl, songIds, sharedUserIds };
+    return { playlist: pl, songIds, sharedUserIds: [] };
   }
 
-  async createPlaylist(userId: number, name: string, description?: string | null): Promise<PlaylistRecord> {
+  async createPlaylist(userId: number, name: string, description?: string | null, options?: { isPublic?: boolean; coverPath?: string | null; sourceType?: string | null; sourceId?: string | null }): Promise<PlaylistRecord> {
     const now = new Date();
     const pl: PlaylistRecord = {
       id: this.store.data.counters.playlist++,
       userId,
       name,
       description: description ?? null,
+      isPublic: options?.isPublic ?? false,
+      coverPath: options?.coverPath ?? null,
+      sourceType: options?.sourceType ?? null,
+      sourceId: options?.sourceId ?? null,
       createdAt: now,
       updatedAt: now,
     };
@@ -1293,11 +1288,12 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
     return pl;
   }
 
-  async updatePlaylist(playlistId: number, userId: number, patch: { name?: string; description?: string | null }) {
+  async updatePlaylist(playlistId: number, userId: number, patch: { name?: string; description?: string | null; isPublic?: boolean }) {
     const pl = this.store.data.playlists.find((p) => p.id === playlistId && p.userId === userId);
     if (!pl) return null;
     if (patch.name !== undefined) pl.name = patch.name;
     if (patch.description !== undefined) pl.description = patch.description;
+    if (patch.isPublic !== undefined) pl.isPublic = patch.isPublic;
     pl.updatedAt = new Date();
     return pl;
   }
@@ -1311,13 +1307,13 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
     return true;
   }
 
-  async addSongsToPlaylist(playlistId: number, userId: number, songIds: number[]): Promise<void> {
+  async addSongsToPlaylist(playlistId: number, userId: number, songIds: number[], positions?: number[]): Promise<void> {
     const pl = this.store.data.playlists.find((p) => p.id === playlistId && p.userId === userId);
     if (!pl) throw new Error('Playlist not found or access denied');
     let nextPos = this.store.data.playlistSongs.filter((ps) => ps.playlistId === playlistId).length;
     for (const songId of songIds) {
       if (!this.store.data.playlistSongs.some((ps) => ps.playlistId === playlistId && ps.songId === songId)) {
-        this.store.data.playlistSongs.push({ playlistId, songId, position: nextPos++ });
+        this.store.data.playlistSongs.push({ playlistId, songId, position: positions?.[songIds.indexOf(songId)] ?? nextPos++ });
       }
     }
   }
@@ -1644,6 +1640,18 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
       track.error = params.error ?? null;
       track.aggregateVersion = params.outboxEvent.aggregateVersion;
       track.updatedAt = new Date();
+
+      if (params.status === 'ready' && params.songId != null && job?.playlistId) {
+        const existing = this.store.data.playlistSongs.find(
+          (entry) => entry.playlistId === job.playlistId && entry.songId === params.songId,
+        );
+        const position = track.position ?? 0;
+        if (existing) {
+          existing.position = Math.min(existing.position, position);
+        } else {
+          this.store.data.playlistSongs.push({ playlistId: job.playlistId, songId: params.songId, position });
+        }
+      }
 
       if (job && job.status !== 'cancelled' && job.status !== 'cancelling') {
         const sibs = this.store.data.downloadTrackJobs.filter((t) => t.downloadJobId === job.id);
