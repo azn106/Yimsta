@@ -97,76 +97,70 @@ describe('Stages 3/4/5/7: Pipeline Consolidation Regression Suite', () => {
     expect(topic.artist).toBe('SZA');
     expect(topic.title).toBe('Snooze');
 
+    const previousClientId = process.env.SPOTIFY_CLIENT_ID;
+    const previousClientSecret = process.env.SPOTIFY_CLIENT_SECRET;
+    process.env.SPOTIFY_CLIENT_ID = 'test-client-id';
+    process.env.SPOTIFY_CLIENT_SECRET = 'test-client-secret';
     resetSpotifyResolverCaches();
     const spotifyFetch = (async (input: string | URL) => {
-      const url = String(input);
-      if (url.includes('/api/token')) {
-        return new Response(
-          JSON.stringify({
-            accessToken: 'sp-token-1',
-            accessTokenExpirationTimestampMs: Date.now() + 600_000,
-          }),
-        );
+      const url = new URL(String(input));
+      if (url.hostname === 'accounts.spotify.com') {
+        return new Response(JSON.stringify({
+          access_token: 'sp-token-1',
+          expires_in: 600,
+        }));
       }
-      if (url.includes('open.spotify.com/playlist/')) {
-        return new Response(
-          '<html><head><title>Chill Mix - playlist by User | Spotify</title>' +
-            '<meta property="og:image" content="https://i.scdn.co/image/PLAYLIST_COVER_DO_NOT_USE" /></head></html>',
-        );
+      if (url.pathname === '/v1/playlists/pl123') {
+        return new Response(JSON.stringify({
+          name: 'Chill Mix',
+          images: [{ url: 'https://i.scdn.co/image/PLAYLIST_COVER_DO_NOT_USE', width: 640 }],
+          tracks: { total: 1 },
+        }));
       }
-      return new Response(
-        JSON.stringify({
-          data: {
-            playlistV2: {
-              name: 'Chill Mix',
-              images: { items: [{ sources: [{ url: 'https://i.scdn.co/image/PLAYLIST_COVER_DO_NOT_USE', width: 640 }] }] },
-              content: {
-                totalCount: 2,
-                pagingInfo: { offset: 0, limit: 100 },
-                items: [
-                  {
-                    uid: 'u1',
-                    itemV2: {
-                      data: {
-                        __typename: 'Track',
-                        uri: 'spotify:track:t1',
-                        name: 'Snooze',
-                        trackDuration: { totalMilliseconds: 202000 },
-                        artists: { items: [{ profile: { name: 'SZA' } }] },
-                        albumOfTrack: {
-                          name: 'SOS',
-                          date: { isoString: '2022-12-09T00:00:00Z' },
-                          coverArt: { sources: [{ url: 'https://i.scdn.co/image/TRACK_SOS_COVER', width: 640 }] },
-                        },
-                      },
-                    },
-                  },
-                  {
-                    uid: 'u1', // duplicate uid should be deduplicated
-                    itemV2: {
-                      data: {
-                        __typename: 'Track',
-                        uri: 'spotify:track:t1',
-                        name: 'Snooze',
-                        trackDuration: { totalMilliseconds: 202000 },
-                        artists: { items: [{ profile: { name: 'SZA' } }] },
-                        albumOfTrack: { name: 'SOS' },
-                      },
-                    },
-                  },
-                ],
+      if (url.pathname === '/v1/playlists/pl123/tracks') {
+        return new Response(JSON.stringify({
+          total: 1,
+          offset: 0,
+          limit: 100,
+          items: [{
+            track: {
+              id: 't1',
+              name: 'Snooze',
+              duration_ms: 202000,
+              track_number: 3,
+              disc_number: 1,
+              artists: [{ name: 'SZA' }],
+              external_ids: { isrc: 'USRC12204001' },
+              album: {
+                name: 'SOS',
+                release_date: '2022-12-09',
+                total_tracks: 23,
+                artists: [{ name: 'SZA' }],
+                images: [{ url: 'https://i.scdn.co/image/TRACK_SOS_COVER', width: 640 }],
               },
             },
-          },
-        }),
-      );
+          }],
+        }));
+      }
+      return new Response('{}', { status: 404 });
     }) as typeof fetch;
 
     const playlist = await resolveSpotifyPlaylist('pl123', spotifyFetch);
     expect(playlist.tracks).toHaveLength(1);
-    expect(playlist.tracks[0].album).toBe('SOS');
-    expect(playlist.tracks[0].artworkUrl).toBe('https://i.scdn.co/image/TRACK_SOS_COVER');
+    expect(playlist.tracks[0]).toMatchObject({
+      title: 'Snooze',
+      artist: 'SZA',
+      album: 'SOS',
+      artworkUrl: 'https://i.scdn.co/image/TRACK_SOS_COVER',
+      isrc: 'USRC12204001',
+      releaseDate: '2022-12-09',
+    });
     expect(playlist.tracks[0].album).not.toBe('Chill Mix');
+    if (previousClientId === undefined) delete process.env.SPOTIFY_CLIENT_ID;
+    else process.env.SPOTIFY_CLIENT_ID = previousClientId;
+    if (previousClientSecret === undefined) delete process.env.SPOTIFY_CLIENT_SECRET;
+    else process.env.SPOTIFY_CLIENT_SECRET = previousClientSecret;
+    resetSpotifyResolverCaches();
 
     const studio = scoreCandidate(
       { title: 'Snooze', artist: 'SZA', album: 'SOS', duration: 202 },
