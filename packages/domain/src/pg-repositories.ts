@@ -1520,11 +1520,15 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
 
   async listArtists(): Promise<Array<ArtistRecord & { songCount: number }>> {
     const res = await this.db.query(
-      `SELECT a.*, COUNT(DISTINCT sa.song_id)::int AS song_count
-       FROM artists a
-       LEFT JOIN song_artists sa ON sa.artist_id = a.id
-       GROUP BY a.id
-       ORDER BY a.name ASC`,
+      `SELECT a.*,
+              (SELECT COUNT(*)::int
+                 FROM (
+                   SELECT s.id AS song_id FROM songs s WHERE s.artist_id = a.id
+                   UNION
+                   SELECT sa.song_id FROM song_artists sa WHERE sa.artist_id = a.id
+                 ) artist_songs) AS song_count
+         FROM artists a
+        ORDER BY a.name ASC`,
     );
     return res.rows.map((r) => ({
       id: r.id,
