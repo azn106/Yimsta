@@ -410,12 +410,14 @@ export class CatalogController {
     }
 
     const ownedPlaylists = await this.ctx.catalogRepo.listPlaylistsForUser(user.sub);
-    let playlist = ownedPlaylists.find(
+    const existingPlaylist = ownedPlaylists.find(
       (entry) => entry.sourceType === 'spotify' && entry.sourceId === entity.id,
     );
-    if (playlist) {
+    let playlist: Awaited<ReturnType<YimstaContext['catalogRepo']['createPlaylist']>>;
+    if (existingPlaylist) {
+      playlist = existingPlaylist;
       const priorImports = this.ctx.pipelineRepo.listDownloadJobsForUser
-        ? (await this.ctx.pipelineRepo.listDownloadJobsForUser(user.sub)).filter((entry) => entry.job.playlistId === playlist!.id)
+        ? (await this.ctx.pipelineRepo.listDownloadJobsForUser(user.sub)).filter((entry) => entry.job.playlistId === playlist.id)
         : [];
       if (priorImports.length > 0) {
         return { playlist, jobs: priorImports, reusedExistingImport: true };
@@ -506,7 +508,7 @@ export class CatalogController {
         reusedSongIds: reused.map((entry) => entry.songId),
       };
     } catch (error) {
-      if (reused.length === 0 && !ownedPlaylists.some((entry) => entry.id === playlist!.id)) {
+      if (reused.length === 0 && !existingPlaylist) {
         await this.ctx.catalogRepo.deletePlaylist(playlist.id, user.sub);
       }
       throw error;
