@@ -38,14 +38,14 @@ describe('Default media mounts, additional drives, and strict /media path policy
     }
   });
 
-  it('configures ./Yimsta Data -> /data and ./Yimsta Media -> /media across api, worker, and audio-engine in docker-compose.yml without hardcoded extra drives', async () => {
+  it('configures Yimsta Data -> /data and ./Yimsta Media -> /media across api, worker, and audio-engine in docker-compose.yml without hardcoded extra drives', async () => {
     const composeRaw = await fs.readFile(path.resolve('docker-compose.yml'), 'utf8');
     const drivesExampleRaw = await fs.readFile(
       path.resolve('docker-compose.drives.yml.example'),
       'utf8',
     );
 
-    expect(composeRaw).toContain('source: ./Yimsta Data');
+    expect(composeRaw).toContain('source: Yimsta Data');
     expect(composeRaw).toContain('target: /data');
     expect(composeRaw).toContain('source: ./Yimsta Media');
     expect(composeRaw).toContain('target: /media');
@@ -55,7 +55,7 @@ describe('Default media mounts, additional drives, and strict /media path policy
     expect(composeRaw).not.toContain('H:/');
 
     // All three media-accessing services must share the /data and /media bind mounts.
-    expect(composeRaw.match(/source: \.\/Yimsta Data/g)?.length).toBe(3);
+    expect(composeRaw.match(/source: Yimsta Data/g)?.length).toBe(3);
     expect(composeRaw.match(/source: \.\/Yimsta Media/g)?.length).toBe(3);
 
     expect(drivesExampleRaw).toContain('target: /media/Drive 2');
