@@ -338,7 +338,13 @@ async function bootstrap(): Promise<void> {
       catalogRepo,
       providers: artistArtworkProviders,
     }),
-    { connection: redis, concurrency: 1 },
+    {
+      connection: redis,
+      concurrency: 1,
+      // BullMQ applies this limiter globally across workers sharing the queue.
+      // Global concurrency alone prevents overlap but does not enforce a 1 req/sec interval.
+      limiter: { max: 1, duration: 1_100 },
+    },
   );
 
   const enqueueStaleArtistArtwork = async () => {
