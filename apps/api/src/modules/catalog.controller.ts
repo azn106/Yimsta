@@ -409,17 +409,84 @@ export class CatalogController {
       throw new BadRequestException('This import currently supports up to 100 retrievable tracks per playlist');
     }
 
-    const playlist = await this.ctx.catalogRepo.createPlaylist(
-      user.sub,
-      entity.title,
-      `Imported from Spotify by ${entity.artist ?? 'unknown owner'}`,
-      {
-        isPublic: false,
-        coverPath: entity.artworkUrl ?? null,
-        sourceType: 'spotify',
-        sourceId: entity.id,
-      },
+    const ownedPlaylists = await this.ctx.catalogRepo.listPlaylistsForUser(user.sub);
+    let playlist = ownedPlaylists.find(
+      (entry) => entry.sourceType === 'spotify' && entry.sourceId === entity.id,
     );
+    if (playlist) {
+      const priorImports = this.ctx.pipelineRepo.listDownloadJobsForUser
+        ? (await this.ctx.pipelineRepo.listDownloadJobsForUser(user.sub)).filter((entry) => entry.job.playlistId === playlist!.id)
+        : [];
+      if (priorImports.length > 0) {
+        return { playlist, jobs: priorImports, reusedExistingImport: true };
+      }
+    } else {
+      playlist = await this.ctx.catalogRepo.createPlaylist(
+        user.sub,
+        entity.title,
+        `Imported from Spotify by ${entity.artist ?? 'unknown owner'}`,
+        {
+          isPublic: false,
+          coverPath: entity.artworkUrl ?? null,
+          sourceType: 'spotify',
+          sourceId: entity.id,
+        },
+      );
+    }
+
+    const allSongs = await this.ctx.catalogRepo.listSongs();
+    const artists = await this.ctx.catalogRepo.listArtists();
+    const artistNames = new Map(artists.map((artist) => [artist.id, artist.name]));
+    const normalize = (value: string) =>
+      value.normalize('NFKC').toLocaleLowerCase().replace(/[^\\p{L}\\p{N}]+/gu, ' ').trim();
+
+    const reused: Array<{ songId: number; position: number }> = [];
+    const pendingTracks = entity.tracks.flatMap((track, position) => {
+      const expectedArtists = new Set((track.artists?.length ? track.artists : [track.artist]).map(normalize));
+      const candidate = allSongs.find((song) => {
+        if (!song.mainAudioPath) return false;
+        if (track.isrc && song.isrc && track.isrc === song.isrc) return true;
+        if (normalize(song.title) !== normalize(track.title)) return false;
+        if (!expectedArtists.has(normalize(artistNames.get(song.artistId) ?? ''))) return false;
+        return !track.duration || !song.duration || Math.abs(song.duration - track.duration) <= 8;
+      });
+      if (candidate) {
+        reused.push({ songId: candidate.id, position });
+        return [];
+      }
+      return [{
+        title: track.title,
+        artist: track.artist || 'Unknown Artist',
+        artists: track.artists,
+        album: track.album,
+        duration: track.duration ?? 0,
+        trackNumber: track.trackNumber,
+        totalTracks: track.totalTracks,
+        discNumber: track.discNumber,
+        releaseYear: track.releaseYear,
+        releaseDate: track.releaseDate,
+        isrc: track.isrc,
+        spotifyId: track.spotifyId,
+        provenance: 'spotify',
+        spotifyUrl: track.spotifyId ? `https://open.spotify.com/track/${track.spotifyId}` : undefined,
+        artworkUrl: track.artworkUrl,
+        position,
+      }];
+    });
+
+    if (reused.length > 0) {
+      await this.ctx.catalogRepo.addSongsToPlaylist(
+        playlist.id,
+        user.sub,
+        reused.map((entry) => entry.songId),
+        reused.map((entry) => entry.position),
+      );
+    }
+
+    if (pendingTracks.length === 0) {
+      return { playlist, job: null, tracks: [], reusedSongIds: reused.map((entry) => entry.songId) };
+    }
+
     try {
       const libraries = await this.ctx.catalogRepo.listLibraries();
       const result = await this.ctx.pipelineService.createDownloadJob({
@@ -429,28 +496,19 @@ export class CatalogController {
           urlOrQuery: input.url,
           playlistId: playlist.id,
           playlistName: entity.title,
-          tracks: entity.tracks.map((track) => ({
-            title: track.title,
-            artist: track.artist || 'Unknown Artist',
-            artists: track.artists,
-            album: track.album,
-            duration: track.duration ?? 0,
-            trackNumber: track.trackNumber,
-            totalTracks: track.totalTracks,
-            discNumber: track.discNumber,
-            releaseYear: track.releaseYear,
-            releaseDate: track.releaseDate,
-            isrc: track.isrc,
-            spotifyId: track.spotifyId,
-            provenance: 'spotify',
-            spotifyUrl: track.spotifyId ? `https://open.spotify.com/track/${track.spotifyId}` : undefined,
-            artworkUrl: track.artworkUrl,
-          })),
+          tracks: pendingTracks,
         },
       });
-      return { playlist, job: result.job, tracks: result.tracks };
+      return {
+        playlist,
+        job: result.job,
+        tracks: result.tracks,
+        reusedSongIds: reused.map((entry) => entry.songId),
+      };
     } catch (error) {
-      await this.ctx.catalogRepo.deletePlaylist(playlist.id, user.sub);
+      if (reused.length === 0 && !ownedPlaylists.some((entry) => entry.id === playlist!.id)) {
+        await this.ctx.catalogRepo.deletePlaylist(playlist.id, user.sub);
+      }
       throw error;
     }
   }
