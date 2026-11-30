@@ -859,81 +859,31 @@ export function parseDurationSeconds(text?: string): number {
   return 0;
 }
 
-function isTopicChannel(uploader: string, queryOrArtist: string): boolean {
-  const cleanUploader = cleanString(uploader);
-  const cleanTarget = cleanString(queryOrArtist);
-  if (!cleanUploader.includes('topic')) return false;
-  const topicBase = cleanUploader.replace(/\btopic\b/g, '').trim();
-  if (!topicBase) return false;
-  if (cleanTarget) {
-    if (cleanTarget.includes(topicBase) || topicBase.includes(cleanTarget)) return true;
-    const tokens = topicBase.split(' ').filter((w) => w.length > 2);
-    if (tokens.length > 0 && tokens.every((t) => cleanTarget.includes(t))) return true;
-    return false;
-  }
-  return true;
+function isTopicChannel(uploader: string, targetArtist: string): boolean {
+  const cleanUploader = cleanString(uploader).replace(/\\btopic\\b/g, '').trim();
+  const cleanTarget = cleanString(targetArtist);
+  return Boolean(cleanTarget && cleanUploader && cleanUploader === cleanTarget && /\\btopic\\b/i.test(uploader));
 }
 
-const KNOWN_OFFICIAL_LABELS = [
-  'vevo',
-  'sony music',
-  'warner music',
-  'universal music',
-  'rca records',
-  'atlantic records',
-  'columbia records',
-  'interscope',
-  'def jam',
-  'republic records',
-  'epic records',
-  'capitol records',
-  'virgin records',
-  'island records',
-  'elektra',
-  'geffen records',
-  'motown',
-  'fueled by ramen',
-  'spinnin records',
-  'monstercat',
-  'ultra records',
-];
-
-function isOfficialArtistOrLabel(uploader: string, queryOrArtist: string): boolean {
-  const cleanUploader = cleanString(uploader.replace(/([a-z])([A-Z])/g, '$1 $2'));
-  const cleanTarget = cleanString(queryOrArtist);
-  if (!cleanUploader) return false;
-
-  if (cleanUploader.includes('vevo')) {
-    const vevoBase = cleanUploader.replace(/vevo/g, '').trim();
-    if (!cleanTarget || !vevoBase) return false;
-    const artistTokens = vevoBase.split(' ').filter((w) => w.length > 2);
-    return (
-      cleanTarget.includes(vevoBase) ||
-      (artistTokens.length > 0 && artistTokens.every((t) => cleanTarget.includes(t)))
-    );
-  }
-
-  for (const label of KNOWN_OFFICIAL_LABELS) {
-    if (cleanUploader.includes(label)) return true;
-  }
-
-  if (cleanTarget) {
-    if (cleanTarget.includes(cleanUploader) || cleanUploader.includes(cleanTarget)) return true;
-    const uploaderTokens = cleanUploader
-      .split(' ')
-      .filter((w) => w.length > 2 && w !== 'official');
-    if (uploaderTokens.length > 0 && uploaderTokens.every((t) => cleanTarget.includes(t))) {
-      return true;
-    }
-  }
-
-  return false;
+function isOfficialArtistOrLabel(uploader: string, targetArtist: string): boolean {
+  const cleanTarget = cleanString(targetArtist);
+  if (!cleanTarget) return false;
+  const cleanUploader = cleanString(
+    uploader.replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replace(/\\bvevo\\b/gi, '')
+      .replace(/\\bofficial\\b/gi, ''),
+  ).trim();
+  // A label-wide channel is not proof that it represents the requested artist.
+  // Only an artist-named channel (including its VEVO/Official suffix) is verified.
+  return Boolean(cleanUploader && cleanUploader === cleanTarget);
 }
 
 export async function searchYouTubeCandidates(
   query: string,
   fetchFn: typeof fetch = fetch,
+  targetArtist?: string,
 ): Promise<YouTubeCandidate[]> {
+  const artistIdentity = targetArtist?.trim() || detectTrackIntent(query, '').mainArtist;
   const candidates: YouTubeCandidate[] = [];
   const seenIds = new Set<string>();
 
@@ -1055,7 +1005,7 @@ export async function searchYouTubeCandidates(
             );
 
             const lowerTitle = title.toLowerCase();
-            let isTopic = isTopicChannel(artist, query);
+            let isTopic = isTopicChannel(artist, artistIdentity);
             let isOfficial = false;
             if (isUserChannel || musicVideoType === 'MUSIC_VIDEO_TYPE_UGC') {
               isTopic = false;
@@ -1067,7 +1017,7 @@ export async function searchYouTubeCandidates(
               musicVideoType === 'MUSIC_VIDEO_TYPE_OMV' ||
               musicVideoType === 'MUSIC_VIDEO_TYPE_ATV'
             ) {
-              isOfficial = isOfficialArtistOrLabel(artist, query);
+              isOfficial = isOfficialArtistOrLabel(artist, artistIdentity);
             }
 
             const thumb =
@@ -1137,8 +1087,8 @@ export async function searchYouTubeCandidates(
             const durSec = parseDurationSeconds(durationText);
             const lowerTitle = title.toLowerCase();
 
-            const isTopic = isTopicChannel(uploader, query);
-            const isOfficial = isTopic || isOfficialArtistOrLabel(uploader, query);
+            const isTopic = isTopicChannel(uploader, artistIdentity);
+            const isOfficial = isTopic || isOfficialArtistOrLabel(uploader, artistIdentity);
             const thumb = v.thumbnail?.thumbnails?.slice(-1)[0]?.url || '';
 
             if (seenIds.has(v.videoId)) {
@@ -1223,10 +1173,7 @@ export function scoreCandidate(
   );
   if (!hasTargetArtist) {
     primaryArtistMatched = true;
-  } else if (
-    cleanCandArtist.includes(cleanTargetArtist) ||
-    cleanCandTitle.includes(cleanTargetArtist)
-  ) {
+  } else if (cleanCandArtist.includes(cleanTargetArtist)) {
     score += 50;
     primaryArtistMatched = true;
   } else {
@@ -1245,13 +1192,11 @@ export function scoreCandidate(
   }
 
   if (targetIntent.featuredArtists.length > 0) {
-    for (const feat of targetIntent.featuredArtists) {
+    const featuredMatches = targetIntent.featuredArtists.filter((feat) => {
       const cleanFeat = cleanString(feat);
-      if (cleanFeat && (cleanCandTitle.includes(cleanFeat) || cleanCandArtist.includes(cleanFeat))) {
-        score += 15;
-        break;
-      }
-    }
+      return Boolean(cleanFeat && (cleanCandTitle.includes(cleanFeat) || cleanCandArtist.includes(cleanFeat)));
+    });
+    score += featuredMatches.length === targetIntent.featuredArtists.length ? 20 : -20;
   }
 
   // 3. Official Release / Topic / Label Bonuses
@@ -1365,7 +1310,7 @@ export async function matchSpotifyTrackToYouTube(
   const allCandidates: YouTubeCandidate[] = [];
   const seenIds = new Set<string>();
 
-  const primaryCandidates = await searchYouTubeCandidates(primaryQuery, fetchFn);
+  const primaryCandidates = await searchYouTubeCandidates(primaryQuery, fetchFn, targetIntent.mainArtist);
   for (const c of primaryCandidates) {
     if (!seenIds.has(c.id)) {
       seenIds.add(c.id);
@@ -1392,7 +1337,7 @@ export async function matchSpotifyTrackToYouTube(
     for (const altQuery of alternativeQueries) {
       if (altQuery === primaryQuery) continue;
       try {
-        const altCandidates = await searchYouTubeCandidates(altQuery, fetchFn);
+        const altCandidates = await searchYouTubeCandidates(altQuery, fetchFn, targetIntent.mainArtist);
         for (const c of altCandidates) {
           if (!seenIds.has(c.id)) {
             seenIds.add(c.id);
@@ -1673,7 +1618,7 @@ export class DefaultExternalResolver implements ExternalResolverPort {
         }
       }
     } catch {
-      // Fall back to YouTube Music / InnerTube candidates below
+      // Catalogue search remains metadata-only; YouTube is used only by the acquisition matcher.
     }
 
 

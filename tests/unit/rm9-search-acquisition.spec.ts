@@ -52,4 +52,79 @@ describe('RM9 catalogue search and source matching', () => {
       { fetchFn: fetchFn as typeof fetch },
     )).resolves.toBeNull();
   });
+  it('does not treat a label-wide channel as verification for an unrelated artist', async () => {
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('music.youtube.com')) {
+        return new Response(JSON.stringify({ contents: { sectionListRenderer: { contents: [] } } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        contents: {
+          twoColumnSearchResultsRenderer: {
+            primaryContents: {
+              sectionListRenderer: {
+                contents: [{
+                  itemSectionRenderer: {
+                    contents: [{
+                      videoRenderer: {
+                        videoId: 'abcdefghijk',
+                        title: { runs: [{ text: 'Wrong Song Official Audio' }] },
+                        ownerText: { runs: [{ text: 'Sony Music' }] },
+                        lengthText: { simpleText: '3:00' },
+                        thumbnail: { thumbnails: [] },
+                      },
+                    }],
+                  },
+                }],
+              },
+            },
+          },
+        },
+      }), { status: 200 });
+    });
+
+    const { searchYouTubeCandidates } = await import('@yimsta/domain');
+    const candidates = await searchYouTubeCandidates('SZA - Snooze', fetchFn as typeof fetch, 'SZA');
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]?.isOfficial).toBe(false);
+    expect(candidates[0]?.isTopic).toBe(false);
+  });
+
+  it('recognizes an exact matching Topic channel, not a partial artist-name collision', async () => {
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('music.youtube.com')) {
+        return new Response(JSON.stringify({ contents: { sectionListRenderer: { contents: [] } } }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        contents: {
+          twoColumnSearchResultsRenderer: {
+            primaryContents: {
+              sectionListRenderer: {
+                contents: [{
+                  itemSectionRenderer: {
+                    contents: ['SZA - Topic', 'SZA Fan Topic'].map((name, index) => ({
+                      videoRenderer: {
+                        videoId: index === 0 ? 'abcdefghijk' : 'lmnopqrstuv',
+                        title: { runs: [{ text: 'Snooze' }] },
+                        ownerText: { runs: [{ text: name }] },
+                        lengthText: { simpleText: '3:00' },
+                        thumbnail: { thumbnails: [] },
+                      },
+                    })),
+                  },
+                }],
+              },
+            },
+          },
+        },
+      }), { status: 200 });
+    });
+
+    const { searchYouTubeCandidates } = await import('@yimsta/domain');
+    const candidates = await searchYouTubeCandidates('SZA - Snooze', fetchFn as typeof fetch, 'SZA');
+    expect(candidates.find((candidate) => candidate.id === 'abcdefghijk')?.isTopic).toBe(true);
+    expect(candidates.find((candidate) => candidate.id === 'lmnopqrstuv')?.isTopic).toBe(false);
+  });
+
 });
