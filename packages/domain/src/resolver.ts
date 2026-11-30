@@ -891,7 +891,7 @@ export async function resolveSpotifyPlaylist(
   const pageSize = 100;
 
   while (true) {
-    const operationName = offset === 0 ? 'fetchPlaylist' : 'fetchPlaylistContents';
+    const operationName = 'fetchPlaylist';
     const url = buildSpotifyPathfinderUrl(operationName, hash, {
       uri: `spotify:playlist:${id}`,
       offset,
