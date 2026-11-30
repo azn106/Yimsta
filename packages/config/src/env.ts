@@ -37,6 +37,9 @@ const EnvInputSchema = z.object({
   DOWNLOADS_DIR: z.string().optional(),
   YTDLP_BIN_PATH: z.string().optional(),
   MUSIXMATCH_TOKEN_PATH: z.string().optional(),
+  FANART_TV_API_KEY: z.string().optional(),
+  FANART_TV_CLIENT_KEY: z.string().optional(),
+  AUDIODB_API_KEY: z.string().optional(),
 
   AUDIO_ENGINE_URL: z.string().default('http://localhost:8090'),
   AUDIO_ENGINE_TIMEOUT_MS: z.coerce.number().int().min(1000).default(600_000),
@@ -104,6 +107,9 @@ export interface YimstaConfig {
   outboxDispatchIntervalMs: number;
   outboxMaxRetries: number;
   storage: StoragePaths;
+  fanartTvApiKey?: string;
+  fanartTvClientKey?: string;
+  audioDbApiKey?: string;
 }
 
 export function resolveStoragePaths(baseDataDir: string, overrides?: Partial<StoragePaths>): StoragePaths {
@@ -253,5 +259,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): YimstaConfig {
     outboxDispatchIntervalMs: parsed.OUTBOX_DISPATCH_INTERVAL_MS,
     outboxMaxRetries: parsed.OUTBOX_MAX_RETRIES,
     storage,
+    fanartTvApiKey: parsed.FANART_TV_API_KEY?.trim() || undefined,
+    fanartTvClientKey: parsed.FANART_TV_CLIENT_KEY?.trim() || undefined,
+    audioDbApiKey: parsed.AUDIODB_API_KEY?.trim() || undefined,
   };
 }
