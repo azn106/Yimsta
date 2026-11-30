@@ -12,7 +12,7 @@ function jsonResponse(value: unknown, status = 200): Response {
 
 describe('ArtistArtworkProviders', () => {
   it('accepts only one exact high-confidence MusicBrainz artist match', async () => {
-    const fetchImpl = vi.fn(async () => jsonResponse({
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => jsonResponse({
       artists: [
         { id: MBID, name: 'Beyoncé', score: 100 },
         { id: '11234567-89ab-cdef-0123-456789abcdef', name: 'Beyonce Tribute', score: 99 },
@@ -58,7 +58,7 @@ describe('ArtistArtworkProviders', () => {
   });
 
   it('uses TheAudioDB only when Fanart.tv has no usable portrait', async () => {
-    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
       const url = String(input);
       if (url.includes('fanart.tv')) return jsonResponse({ artistthumb: [] });
       return jsonResponse({ artists: [{ strArtistThumb: 'https://images.example/fallback.jpg' }] });
