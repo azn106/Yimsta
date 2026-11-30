@@ -83,6 +83,9 @@ export const artists = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
+    index('artists_artwork_refresh_idx')
+      .on(table.artworkRefreshAfter)
+      .where(sql`${table.artworkRefreshAfter} IS NOT NULL`),
     uniqueIndex('artists_musicbrainz_uidx')
       .on(sql`LOWER(BTRIM(${table.musicbrainzId}))`)
       .where(sql`${table.musicbrainzId} IS NOT NULL AND BTRIM(${table.musicbrainzId}) <> ''`),
