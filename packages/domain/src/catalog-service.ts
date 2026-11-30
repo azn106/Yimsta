@@ -224,7 +224,7 @@ export class CatalogService {
     if (!artist.artworkLibraryId) {
       // Only old hash-based filenames belong to the shared artwork cache. A relative
       // artist-folder path must never fall back to a same-named cache file.
-      if (artist.artworkPath.includes('/') || artist.artworkPath.includes('\\\\')) return null;
+      if (artist.artworkPath.includes('/') || artist.artworkPath.includes('\\')) return null;
       return this.resolveArtworkFile(artist.artworkPath);
     }
     const library = await this.repo.findLibraryById(artist.artworkLibraryId);
