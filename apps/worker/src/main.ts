@@ -325,6 +325,7 @@ async function bootstrap(): Promise<void> {
 
   const catalogService = new CatalogService(catalogRepo, config.storage.artworkDir);
   const artistArtworkQueue = new Queue('yimsta-artist-artwork', { connection: redis });
+  await artistArtworkQueue.setGlobalConcurrency(1);
   const artistArtworkProviders = new ArtistArtworkProviders({
     fanartTvApiKey: config.fanartTvApiKey,
     fanartTvClientKey: config.fanartTvClientKey,
@@ -344,7 +345,9 @@ async function bootstrap(): Promise<void> {
     const artists = await catalogRepo.listArtists();
     const now = new Date();
     for (const artist of artists) {
-      if (artist.songCount < 1 || !shouldRefreshArtistArtwork(artist, now)) continue;
+      if (artist.songCount < 1) continue;
+      const existingArtwork = await catalogService.resolveArtistArtworkFile(artist);
+      if (existingArtwork && !shouldRefreshArtistArtwork(artist, now)) continue;
       await artistArtworkQueue.add(
         'refresh-artist-artwork',
         { artistId: artist.id },
