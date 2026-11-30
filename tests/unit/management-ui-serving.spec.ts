@@ -29,6 +29,7 @@ describe('Management UI static serving & SPA fallback', () => {
 
     handle = await createYimstaNestApp({
       mode: 'memory',
+      mediaLibraryRoot: tmpRoot,
       envOverride: {
         ...process.env,
         NODE_ENV: 'test',

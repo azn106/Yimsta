@@ -109,6 +109,7 @@ describe('Management UI authentication persistence in preview iframe mode', () =
 
     handle = await createYimstaNestApp({
       mode: 'memory',
+      mediaLibraryRoot: tmpRoot,
       envOverride: {
         ...process.env,
         NODE_ENV: 'development',

@@ -46,6 +46,7 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
 
     handle = await createYimstaNestApp({
       mode: 'memory',
+      mediaLibraryRoot: tmpRoot,
       envOverride: {
         ...process.env,
         NODE_ENV: 'test',

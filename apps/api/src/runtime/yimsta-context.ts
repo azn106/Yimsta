@@ -109,6 +109,7 @@ export interface YimstaSettingsStore {
 export interface YimstaContext {
   mode: 'memory' | 'postgres';
   config: YimstaConfig;
+  mediaLibraryRoot: string;
   logger: YimstaLogger;
   dbHandle: DbHandle | null;
   memoryStore: InMemoryYimstaStore | null;
@@ -321,6 +322,7 @@ export interface CreateYimstaContextOptions {
   queuePort?: JobQueueEnqueuePort;
   redisUnavailable?: boolean;
   pgUnavailable?: boolean;
+  mediaLibraryRoot?: string;
 }
 
 export async function createYimstaContext(
@@ -534,6 +536,7 @@ export async function createYimstaContext(
   const ctx: YimstaContext = {
     mode,
     config,
+    mediaLibraryRoot: options.mediaLibraryRoot ?? '/media',
     logger,
     dbHandle,
     memoryStore,

@@ -340,6 +340,7 @@ describe('Complete Job Cancellation Lifecycle Regression Suite', () => {
 
     const handle = await createYimstaNestApp({
       mode: 'memory',
+      mediaLibraryRoot: tmpRoot,
       redisUnavailable: true,
       enableBackgroundLoops: false,
       envOverride: {

@@ -61,6 +61,7 @@ describePostgres('RM2 PostgreSQL Room Queue Authorisation Regression Suite', () 
 
     handle = await createYimstaNestApp({
       mode: 'postgres',
+      mediaLibraryRoot: tmpRoot,
       redisUnavailable: true,
       envOverride: {
         ...process.env,

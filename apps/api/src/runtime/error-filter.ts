@@ -10,6 +10,7 @@ import { ZodError } from 'zod';
 import { CoordinationUnavailableError } from '@yimsta/db';
 import {
   DomainAuthError,
+  MediaPathPolicyError,
   PipelineValidationError,
   RoomCoordinationError,
   SessionDomainError,
@@ -22,6 +23,14 @@ export class YimstaExceptionFilter implements ExceptionFilter {
     const res = ctx.getResponse<Response>();
 
     if (exception instanceof DomainAuthError) {
+      res.status(exception.statusCode).json({
+        error: exception.message,
+        code: exception.code,
+      });
+      return;
+    }
+
+    if (exception instanceof MediaPathPolicyError) {
       res.status(exception.statusCode).json({
         error: exception.message,
         code: exception.code,

@@ -13,16 +13,132 @@ async function api(path, options={}) {
   }
   return data;
 }
+function openFolderBrowserDialog(initialPath='/media') {
+  return new Promise(resolve => {
+    const wrap = document.createElement('div');
+    wrap.className = 'dialog-backdrop';
+    wrap.innerHTML = `<div class="dialog folder-dialog" role="dialog" aria-modal="true" aria-labelledby="folder-dialog-title">
+      <div class="folder-dialog-head">
+        <div>
+          <h2 id="folder-dialog-title">Browse server media folders</h2>
+          <p class="muted" style="margin:4px 0 0;font-size:12px">Select <code>/media</code> or any available folder or mounted drive beneath <code>/media</code>. <code>/data</code> is reserved for Yimsta app data.</p>
+        </div>
+      </div>
+      <div class="folder-nav-bar">
+        <button type="button" class="pill-button" id="folder-up-btn" disabled>↑ Up</button>
+        <div class="folder-path-pill" id="folder-current-path">/media</div>
+      </div>
+      <div id="folder-error" class="error" hidden></div>
+      <div class="folder-list" id="folder-list"><div class="empty">Loading folders…</div></div>
+      <div class="dialog-actions">
+        <button type="button" class="pill-button" data-close>Cancel</button>
+        <button type="button" class="primary" id="folder-select-btn" disabled>Select current directory</button>
+      </div>
+    </div>`;
+    document.body.append(wrap);
+
+    const upBtn = wrap.querySelector('#folder-up-btn');
+    const pathEl = wrap.querySelector('#folder-current-path');
+    const errorEl = wrap.querySelector('#folder-error');
+    const listEl = wrap.querySelector('#folder-list');
+    const selectBtn = wrap.querySelector('#folder-select-btn');
+
+    let currentState = null;
+
+    const close = (value) => {
+      wrap.remove();
+      resolve(value);
+    };
+
+    wrap.querySelector('[data-close]').onclick = () => close(null);
+    wrap.addEventListener('click', (ev) => {
+      if (ev.target === wrap) close(null);
+    });
+    selectBtn.onclick = () => close(currentState?.currentPath || null);
+    upBtn.onclick = () => {
+      if (currentState?.canGoUp && currentState?.parentPath) {
+        loadFolder(currentState.parentPath);
+      }
+    };
+
+    async function loadFolder(targetPath, notice='') {
+      errorEl.hidden = !notice;
+      errorEl.textContent = notice;
+      listEl.innerHTML = '<div class="empty">Loading folders…</div>';
+      selectBtn.disabled = true;
+      upBtn.disabled = true;
+
+      try {
+        const query = targetPath ? '?path=' + encodeURIComponent(targetPath) : '';
+        const data = await api('/setup/folders' + query);
+        currentState = data;
+        pathEl.textContent = data.currentPath;
+        upBtn.disabled = !data.canGoUp;
+        selectBtn.disabled = false;
+
+        if (!data.directories || data.directories.length === 0) {
+          listEl.innerHTML = '<div class="empty">No subfolders inside this directory. Click “Select current directory” to use this path.</div>';
+          return;
+        }
+
+        listEl.innerHTML = data.directories.map((dir) => {
+          const badge = dir.isMount
+            ? '<span class="badge lrc">Mounted drive</span>'
+            : '<span class="badge">Folder</span>';
+          if (!dir.accessible) {
+            return `<div class="folder-item folder-item-disabled" aria-disabled="true">
+              <span class="folder-icon">📁</span>
+              <span class="folder-name">${esc(dir.name)}</span>
+              <span class="badge">Unavailable</span>
+              <small class="muted">${esc(dir.reason || 'Unreadable or unmounted')}</small>
+            </div>`;
+          }
+          return `<button type="button" class="folder-item" data-folder-path="${esc(dir.path)}">
+            <span class="folder-icon">📁</span>
+            <span class="folder-name">${esc(dir.name)}</span>
+            ${badge}
+          </button>`;
+        }).join('');
+
+        listEl.querySelectorAll('[data-folder-path]').forEach((btn) => {
+          btn.addEventListener('click', () => loadFolder(btn.dataset.folderPath));
+        });
+      } catch (err) {
+        if (targetPath && targetPath !== '/media') {
+          await loadFolder('/media', err.message + ' Showing /media instead.');
+          return;
+        }
+        currentState = null;
+        errorEl.hidden = false;
+        errorEl.textContent = err.message;
+        listEl.innerHTML = '<div class="empty">Unable to browse server folders.</div>';
+      }
+    }
+
+    const startPath = typeof initialPath === 'string' && initialPath.trim() ? initialPath.trim() : '/media';
+    loadFolder(startPath);
+  });
+}
+
 function authView(setup=false, error='') {
   app.innerHTML = `<main class="auth-wrap"><form class="auth-card" id="auth-form"><div class="auth-brand"><span class="brand-mark">Y</span><div><strong>Yimsta</strong><small>MANAGEMENT CONSOLE</small></div></div><h1>${setup?'Create your administrator':'Welcome back'}</h1><p class="sub">${setup?'Set up the first administrator and connect your music library.':'Sign in to manage your Yimsta backend.'}</p>
   ${setup?'<div class="field"><label>Administrator username</label><input name="username" minlength="2" maxlength="40" required autocomplete="username"></div>':''}
   ${setup?'':'<div class="field"><label>Username</label><input name="username" required autocomplete="username"></div>'}
   <div class="field"><label>Password</label><input name="password" type="password" minlength="${setup?6:1}" required autocomplete="${setup?'new-password':'current-password'}"></div>
-  ${setup?'<div class="field"><label>Library name</label><input name="libraryName" value="Main Karaoke Library" required></div><div class="field"><label>Library folder path on the Yimsta server</label><input name="libraryPath" placeholder="/media/music" required><small class="muted">This is a server-side path visible to the Yimsta container, not a path on this device.</small></div>':''}
+  ${setup?'<div class="field"><label>Library name (optional)</label><input name="libraryName" placeholder="Main Karaoke Library (default if blank)"></div><div class="field"><label>Library folder path on the Yimsta server</label><div class="path-input-row"><input name="libraryPath" value="/media" placeholder="/media"><button type="button" class="pill-button" id="browse-folder-btn">Browse Folder</button></div><small class="muted">Defaults to <code>/media</code>. Select <code>/media</code> or any subfolder or mounted drive beneath <code>/media</code>. <code>/data</code> is reserved for Yimsta app data.</small></div>':''}
   ${error?'<div class="error">'+esc(error)+'</div>':''}<button class="primary wide" type="submit">${setup?'Create administrator':'Sign in'}</button><p class="hint">Yimsta uses its existing API authentication and secure session cookie. No separate account system is created.</p></form></main>`;
+  if (setup) {
+    document.querySelector('#browse-folder-btn')?.addEventListener('click', async () => {
+      const pathInput = document.querySelector('input[name="libraryPath"]');
+      const selected = await openFolderBrowserDialog(pathInput?.value || '/media');
+      if (selected && pathInput) {
+        pathInput.value = selected;
+      }
+    });
+  }
   document.querySelector('#auth-form').addEventListener('submit', async e => {
     e.preventDefault(); const form = new FormData(e.currentTarget); const payload = Object.fromEntries(form.entries());
-    const button=e.currentTarget.querySelector('button'); button.disabled=true; button.textContent='Please wait…';
+    const button=e.currentTarget.querySelector('button[type="submit"]'); button.disabled=true; button.textContent='Please wait…';
     try {
       await api(setup?'/setup':'/auth/login',{method:'POST',body:JSON.stringify(payload)});
       let me;

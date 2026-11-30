@@ -31,6 +31,7 @@ describe('downloader job ownership and authorization', () => {
 
     const handle = await createYimstaNestApp({
       mode: 'memory',
+      mediaLibraryRoot: root,
       redisUnavailable: true,
       enableBackgroundLoops: false,
       envOverride: {

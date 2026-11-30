@@ -3,11 +3,21 @@ import { z } from 'zod';
 export const UserRoleSchema = z.enum(['admin', 'user']);
 export type UserRole = z.infer<typeof UserRoleSchema>;
 
+const optionalTrimmedDefault = (fallback: string, maxLen: number) =>
+  z.preprocess(
+    (value) => {
+      if (typeof value !== 'string') return value;
+      const trimmed = value.trim();
+      return trimmed.length === 0 ? undefined : trimmed;
+    },
+    z.string().min(1).max(maxLen).default(fallback),
+  );
+
 export const SetupRequestSchema = z.object({
   username: z.string().trim().min(2).max(40).regex(/^[a-zA-Z0-9._-]+$/),
   password: z.string().min(6).max(128),
-  libraryName: z.string().trim().min(1).max(80).default('Main Karaoke Library'),
-  libraryPath: z.string().trim().min(1).max(512),
+  libraryName: optionalTrimmedDefault('Main Karaoke Library', 80),
+  libraryPath: optionalTrimmedDefault('/media', 512),
 });
 export type SetupRequest = z.infer<typeof SetupRequestSchema>;
 

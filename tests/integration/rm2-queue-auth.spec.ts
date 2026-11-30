@@ -41,6 +41,7 @@ describe('RM2 HTTP & Socket.IO Room Queue Authorisation Integration Suite', () =
 
     handle = await createYimstaNestApp({
       mode: 'memory',
+      mediaLibraryRoot: tmpRoot,
       redisUnavailable: true,
       envOverride: {
         ...process.env,

@@ -11,6 +11,7 @@ import {
   ParseIntPipe,
   Patch,
   Post,
+  Query,
   Req,
   Res,
 } from '@nestjs/common';
@@ -21,6 +22,7 @@ import {
   SetupRequestSchema,
   UpdateUserRequestSchema,
 } from '@yimsta/contracts';
+import { browseMediaFolders, validateMediaLibraryPath } from '@yimsta/domain';
 import { extractUserToken, requireAdmin, requireUser } from '../runtime/auth-guards.js';
 import { YIMSTA_CONTEXT, type YimstaContext } from '../runtime/yimsta-context.js';
 
@@ -87,6 +89,25 @@ export class AuthController {
     };
   }
 
+  @Get('setup/folders')
+  async browseSetupFolders(@Query('path') folderPath?: string) {
+    const completed = await this.ctx.authService.isSetupCompleted();
+    if (completed) {
+      throw new HttpException(
+        {
+          error: 'Initial setup already completed; folder browser is disabled',
+          code: 'SETUP_ALREADY_COMPLETED',
+        },
+        HttpStatus.FORBIDDEN,
+      );
+    }
+
+    return browseMediaFolders(folderPath, {
+      allowedRoot: this.ctx.mediaLibraryRoot,
+      dataDir: this.ctx.config.storage.dataDir,
+    });
+  }
+
   @Post('setup')
   async completeSetup(
     @Req() req: Request,
@@ -102,10 +123,17 @@ export class AuthController {
     }
 
     const input = SetupRequestSchema.parse(body);
+    const validatedPath = await validateMediaLibraryPath(input.libraryPath, {
+      allowedRoot: this.ctx.mediaLibraryRoot,
+      dataDir: this.ctx.config.storage.dataDir,
+    });
     let createdLibraryId = 0;
 
     const result = await this.ctx.authService.completeSetup(
-      input,
+      {
+        ...input,
+        libraryPath: validatedPath.validPath,
+      },
       async (name, libPath) => {
         const lib = await this.ctx.catalogRepo.createLibrary(name, libPath);
         createdLibraryId = lib.id;

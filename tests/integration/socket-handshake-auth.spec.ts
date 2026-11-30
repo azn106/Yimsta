@@ -70,6 +70,7 @@ describe('Socket.IO pre-connect handshake auth & guest JTI invalidation', () => 
 
     handle = await createYimstaNestApp({
       mode: 'memory',
+      mediaLibraryRoot: tmpRoot,
       envOverride: {
         ...process.env,
         NODE_ENV: 'test',

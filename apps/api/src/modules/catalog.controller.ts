@@ -28,7 +28,7 @@ import {
   SongFilterQuerySchema,
   UpdatePlaylistSchema,
 } from '@yimsta/contracts';
-import { DomainAuthError } from '@yimsta/domain';
+import { DomainAuthError, validateMediaLibraryPath } from '@yimsta/domain';
 import { extractGuestToken, requireAdmin, requireUser, tryOptionalUser } from '../runtime/auth-guards.js';
 import { YIMSTA_CONTEXT, type YimstaContext } from '../runtime/yimsta-context.js';
 
@@ -72,11 +72,15 @@ export class CatalogController {
   async createLibrary(@Req() req: Request, @Body() body: unknown) {
     await requireAdmin(this.ctx, req);
     const input = CreateLibrarySchema.parse(body);
-    const existing = await this.ctx.catalogRepo.findLibraryByPath(input.path);
+    const validatedPath = await validateMediaLibraryPath(input.path, {
+      allowedRoot: this.ctx.mediaLibraryRoot,
+      dataDir: this.ctx.config.storage.dataDir,
+    });
+    const existing = await this.ctx.catalogRepo.findLibraryByPath(validatedPath.validPath);
     if (existing) {
       throw new BadRequestException('Library path already registered');
     }
-    const created = await this.ctx.catalogRepo.createLibrary(input.name, input.path);
+    const created = await this.ctx.catalogRepo.createLibrary(input.name, validatedPath.validPath);
     const scanResult = await this.ctx.catalogService.scanLibrary(created.id);
     return { library: created, scan: scanResult };
   }

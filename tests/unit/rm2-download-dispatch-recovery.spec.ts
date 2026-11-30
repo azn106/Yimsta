@@ -71,6 +71,7 @@ describe('RM2 Download Enqueue Lifecycle & Live Dispatch Recovery', () => {
 
     const handle = await createYimstaNestApp({
       mode: 'memory',
+      mediaLibraryRoot: tmpRoot,
       redisUnavailable: true,
       enableBackgroundLoops: opts?.enableBackgroundLoops ?? false,
       envOverride: {

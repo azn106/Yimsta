@@ -67,6 +67,7 @@ describePostgres('RM1 PostgreSQL Final Authentication & Guest Identity Regressio
 
     handle = await createYimstaNestApp({
       mode: 'postgres',
+      mediaLibraryRoot: tmpRoot,
       redisUnavailable: true,
       envOverride: {
         ...process.env,

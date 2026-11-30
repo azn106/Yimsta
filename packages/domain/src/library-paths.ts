@@ -397,3 +397,422 @@ export async function resolveReplacementTargetDir(params: {
     createIfMissing: true,
   });
 }
+
+export const DEFAULT_MEDIA_LIBRARY_ROOT = '/media';
+
+export type MediaPathPolicyErrorCode =
+  | 'INVALID_MEDIA_PATH'
+  | 'PATH_TRAVERSAL_REJECTED'
+  | 'MEDIA_PATH_FORBIDDEN'
+  | 'MEDIA_PATH_OUTSIDE_ROOT'
+  | 'SYMLINK_ESCAPE_REJECTED'
+  | 'MEDIA_ROOT_UNAVAILABLE'
+  | 'MEDIA_PATH_UNAVAILABLE'
+  | 'NOT_A_DIRECTORY';
+
+export class MediaPathPolicyError extends Error {
+  constructor(
+    public readonly statusCode: number,
+    public readonly code: MediaPathPolicyErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'MediaPathPolicyError';
+  }
+}
+
+export interface MediaPathPolicyOptions {
+  allowedRoot?: string;
+  dataDir?: string | null;
+}
+
+export interface ValidatedMediaPathResult {
+  allowedRoot: string;
+  validPath: string;
+  realRoot: string;
+  realPath: string;
+}
+
+export interface MediaFolderEntry {
+  name: string;
+  path: string;
+  accessible: boolean;
+  isMount: boolean;
+  reason?: string;
+}
+
+export interface MediaFolderBrowseResult {
+  rootPath: string;
+  currentPath: string;
+  parentPath: string | null;
+  canGoUp: boolean;
+  directories: MediaFolderEntry[];
+}
+
+function normalizePosixAbsolute(input: string): string {
+  const normalized = path.posix.normalize(input);
+  if (normalized.length > 1 && normalized.endsWith('/')) {
+    return normalized.slice(0, -1);
+  }
+  return normalized;
+}
+
+function isPosixSameOrChild(candidate: string, base: string): boolean {
+  const normCandidate = normalizePosixAbsolute(candidate);
+  const normBase = normalizePosixAbsolute(base);
+  if (normCandidate === normBase) return true;
+  return normBase === '/'
+    ? normCandidate.startsWith('/')
+    : normCandidate.startsWith(`${normBase}/`);
+}
+
+function isRealPathSameOrChild(candidate: string, base: string): boolean {
+  const rel = path.relative(base, candidate);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function assertLexicalPathInput(rawPath: string): string {
+  if (typeof rawPath !== 'string') {
+    throw new MediaPathPolicyError(400, 'INVALID_MEDIA_PATH', 'Library path must be a string');
+  }
+  const trimmed = rawPath.trim();
+  if (!trimmed) {
+    throw new MediaPathPolicyError(400, 'INVALID_MEDIA_PATH', 'Library path cannot be empty');
+  }
+  if (trimmed.includes('\0') || trimmed.includes('\\')) {
+    throw new MediaPathPolicyError(
+      400,
+      'INVALID_MEDIA_PATH',
+      'Library path contains unsupported characters',
+    );
+  }
+  const rawSegments = trimmed.split('/');
+  if (rawSegments.includes('..')) {
+    throw new MediaPathPolicyError(
+      400,
+      'PATH_TRAVERSAL_REJECTED',
+      'Path traversal ("..") is not permitted in library paths',
+    );
+  }
+  if (!trimmed.startsWith('/')) {
+    throw new MediaPathPolicyError(
+      400,
+      'MEDIA_PATH_OUTSIDE_ROOT',
+      'Library path must be an absolute path beneath "/media"',
+    );
+  }
+  return normalizePosixAbsolute(trimmed);
+}
+
+async function resolveForbiddenDataPaths(dataDir?: string | null): Promise<{
+  lexicalRoots: string[];
+  realRoots: string[];
+}> {
+  const lexicalRoots = ['/data'];
+  if (dataDir && dataDir.trim()) {
+    const absData = path.resolve(dataDir.trim());
+    if (!lexicalRoots.includes(absData)) {
+      lexicalRoots.push(absData);
+    }
+  }
+  const realRoots: string[] = [];
+  for (const candidate of lexicalRoots) {
+    try {
+      realRoots.push(await fs.realpath(candidate));
+    } catch {
+      realRoots.push(candidate);
+    }
+  }
+  return { lexicalRoots, realRoots };
+}
+
+function assertNotForbiddenDataPath(
+  candidatePath: string,
+  forbiddenRoots: string[],
+  isReal = false,
+): void {
+  for (const root of forbiddenRoots) {
+    const matched = isReal
+      ? isRealPathSameOrChild(candidatePath, root)
+      : isPosixSameOrChild(candidatePath, root);
+    if (matched) {
+      throw new MediaPathPolicyError(
+        403,
+        'MEDIA_PATH_FORBIDDEN',
+        '"/data" and its subdirectories are reserved for Yimsta application data and cannot be used as a music library',
+      );
+    }
+  }
+}
+
+async function verifyReadableDirectory(dirPath: string): Promise<fsSync.Stats> {
+  let stat: fsSync.Stats;
+  try {
+    stat = await fs.stat(dirPath);
+  } catch {
+    throw new MediaPathPolicyError(
+      400,
+      'MEDIA_PATH_UNAVAILABLE',
+      `Library folder "${dirPath}" does not exist or is not mounted`,
+    );
+  }
+  if (!stat.isDirectory()) {
+    throw new MediaPathPolicyError(
+      400,
+      'NOT_A_DIRECTORY',
+      `Library path "${dirPath}" is not a directory`,
+    );
+  }
+  if ((stat.mode & 0o444) === 0) {
+    throw new MediaPathPolicyError(
+      400,
+      'MEDIA_PATH_UNAVAILABLE',
+      `Library folder "${dirPath}" is unreadable or unavailable`,
+    );
+  }
+  try {
+    await fs.access(dirPath, fsSync.constants.R_OK);
+    await fs.readdir(dirPath);
+  } catch {
+    throw new MediaPathPolicyError(
+      400,
+      'MEDIA_PATH_UNAVAILABLE',
+      `Library folder "${dirPath}" is unavailable or cannot be read`,
+    );
+  }
+  return stat;
+}
+
+export async function validateMediaLibraryPath(
+  rawPath: string,
+  options: MediaPathPolicyOptions = {},
+): Promise<ValidatedMediaPathResult> {
+  const allowedRoot = normalizePosixAbsolute(options.allowedRoot ?? DEFAULT_MEDIA_LIBRARY_ROOT);
+  const forbidden = await resolveForbiddenDataPaths(options.dataDir);
+  const normalizedTarget = assertLexicalPathInput(rawPath);
+
+  assertNotForbiddenDataPath(normalizedTarget, forbidden.lexicalRoots, false);
+
+  if (!isPosixSameOrChild(normalizedTarget, allowedRoot)) {
+    throw new MediaPathPolicyError(
+      403,
+      'MEDIA_PATH_OUTSIDE_ROOT',
+      `Library path must be "${allowedRoot}" or a subdirectory beneath "${allowedRoot}"`,
+    );
+  }
+
+  let realRoot: string;
+  try {
+    const rootStat = await fs.stat(allowedRoot);
+    if (!rootStat.isDirectory()) {
+      throw new Error('Not a directory');
+    }
+    realRoot = await fs.realpath(allowedRoot);
+  } catch {
+    throw new MediaPathPolicyError(
+      400,
+      'MEDIA_ROOT_UNAVAILABLE',
+      `Media root "${allowedRoot}" is not available inside the container`,
+    );
+  }
+
+  // Reject dangling symlinks explicitly before stat() for clearer diagnostics
+  try {
+    await fs.lstat(normalizedTarget);
+  } catch {
+    throw new MediaPathPolicyError(
+      400,
+      'MEDIA_PATH_UNAVAILABLE',
+      `Library folder "${normalizedTarget}" does not exist or is not mounted`,
+    );
+  }
+
+  let realTarget: string;
+  try {
+    realTarget = await fs.realpath(normalizedTarget);
+  } catch {
+    throw new MediaPathPolicyError(
+      400,
+      'MEDIA_PATH_UNAVAILABLE',
+      `Library folder "${normalizedTarget}" is unavailable or has a broken link`,
+    );
+  }
+
+  assertNotForbiddenDataPath(realTarget, forbidden.realRoots, true);
+
+  if (!isRealPathSameOrChild(realTarget, realRoot)) {
+    throw new MediaPathPolicyError(
+      403,
+      'SYMLINK_ESCAPE_REJECTED',
+      `Symlink target resolves outside permitted media root "${allowedRoot}"`,
+    );
+  }
+
+  await verifyReadableDirectory(normalizedTarget);
+
+  return {
+    allowedRoot,
+    validPath: normalizedTarget,
+    realRoot,
+    realPath: realTarget,
+  };
+}
+
+function unescapeMountInfoPath(raw: string): string {
+  return raw.replace(/\\([0-7]{3})/g, (_, oct: string) =>
+    String.fromCharCode(parseInt(oct, 8)),
+  );
+}
+
+async function readActiveMountTargets(): Promise<Set<string>> {
+  const mounts = new Set<string>();
+  try {
+    const content = await fs.readFile('/proc/self/mountinfo', 'utf8');
+    for (const line of content.split('\n')) {
+      if (!line.trim()) continue;
+      const parts = line.split(' ');
+      if (parts.length >= 5) {
+        mounts.add(normalizePosixAbsolute(unescapeMountInfoPath(parts[4])));
+      }
+    }
+  } catch {
+    // Ignore when /proc/self/mountinfo is unavailable (non-Linux hosts).
+  }
+  return mounts;
+}
+
+export async function browseMediaFolders(
+  requestedPath?: string | null,
+  options: MediaPathPolicyOptions = {},
+): Promise<MediaFolderBrowseResult> {
+  const allowedRoot = normalizePosixAbsolute(options.allowedRoot ?? DEFAULT_MEDIA_LIBRARY_ROOT);
+  const targetInput =
+    typeof requestedPath === 'string' && requestedPath.trim().length > 0
+      ? requestedPath
+      : allowedRoot;
+
+  const validated = await validateMediaLibraryPath(targetInput, options);
+  const currentStat = await fs.stat(validated.validPath);
+  const forbidden = await resolveForbiddenDataPaths(options.dataDir);
+  const activeMounts = await readActiveMountTargets();
+
+  const rawEntries = await fs.readdir(validated.validPath, { withFileTypes: true });
+  const directories: MediaFolderEntry[] = [];
+
+  for (const entry of rawEntries) {
+    if (!entry.name || entry.name === '.' || entry.name === '..') continue;
+    const childPath = normalizePosixAbsolute(path.posix.join(validated.validPath, entry.name));
+
+    let lstat: fsSync.Stats;
+    try {
+      lstat = await fs.lstat(childPath);
+    } catch {
+      continue;
+    }
+
+    if (!lstat.isDirectory() && !lstat.isSymbolicLink()) {
+      continue;
+    }
+
+    if (lstat.isSymbolicLink()) {
+      // Never reveal symlinks pointing outside the media root or into /data.
+      try {
+        const realChild = await fs.realpath(childPath);
+        if (!isRealPathSameOrChild(realChild, validated.realRoot)) {
+          continue;
+        }
+        let hitsData = false;
+        for (const forbiddenReal of forbidden.realRoots) {
+          if (isRealPathSameOrChild(realChild, forbiddenReal)) {
+            hitsData = true;
+            break;
+          }
+        }
+        if (hitsData) {
+          continue;
+        }
+      } catch {
+        // Dangling symlink: hide if its raw target points outside allowedRoot or into /data.
+        try {
+          const linkTarget = await fs.readlink(childPath);
+          const resolvedLink = linkTarget.startsWith('/')
+            ? normalizePosixAbsolute(linkTarget)
+            : normalizePosixAbsolute(path.posix.resolve(validated.validPath, linkTarget));
+          if (
+            !isPosixSameOrChild(resolvedLink, allowedRoot) ||
+            forbidden.lexicalRoots.some((r) => isPosixSameOrChild(resolvedLink, r))
+          ) {
+            continue;
+          }
+        } catch {
+          continue;
+        }
+        directories.push({
+          name: entry.name,
+          path: childPath,
+          accessible: false,
+          isMount: false,
+          reason: 'Unavailable or disconnected mount',
+        });
+        continue;
+      }
+    }
+
+    let childStat: fsSync.Stats;
+    try {
+      childStat = await fs.stat(childPath);
+    } catch {
+      directories.push({
+        name: entry.name,
+        path: childPath,
+        accessible: false,
+        isMount: false,
+        reason: 'Unavailable or disconnected mount',
+      });
+      continue;
+    }
+
+    if (!childStat.isDirectory()) {
+      continue;
+    }
+
+    const isMount =
+      childStat.dev !== currentStat.dev ||
+      activeMounts.has(childPath) ||
+      activeMounts.has(await fs.realpath(childPath).catch(() => childPath));
+
+    try {
+      await verifyReadableDirectory(childPath);
+      directories.push({
+        name: entry.name,
+        path: childPath,
+        accessible: true,
+        isMount,
+      });
+    } catch {
+      directories.push({
+        name: entry.name,
+        path: childPath,
+        accessible: false,
+        isMount,
+        reason: 'Directory is unreadable or unavailable',
+      });
+    }
+  }
+
+  directories.sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }),
+  );
+
+  const canGoUp = validated.validPath !== validated.allowedRoot;
+  const parentPath = canGoUp ? normalizePosixAbsolute(path.posix.dirname(validated.validPath)) : null;
+
+  return {
+    rootPath: validated.allowedRoot,
+    currentPath: validated.validPath,
+    parentPath,
+    canGoUp,
+    directories,
+  };
+}
+

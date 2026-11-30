@@ -50,10 +50,14 @@ if not exist ".env" (
 )
 
 set "COMPOSE_OVERLAY="
+if exist "docker-compose.drives.yml" (
+    set "COMPOSE_OVERLAY=!COMPOSE_OVERLAY! -f docker-compose.drives.yml"
+    echo [INFO] Additional media drives configuration found ^(docker-compose.drives.yml^).
+)
 docker network inspect cloudflared_bridge >nul 2>&1
 if not errorlevel 1 (
     if exist "docker-compose.cloudflare.yml" (
-        set "COMPOSE_OVERLAY=-f docker-compose.cloudflare.yml"
+        set "COMPOSE_OVERLAY=!COMPOSE_OVERLAY! -f docker-compose.cloudflare.yml"
         echo [INFO] Cloudflare network found. Updating with optional tunnel attachment.
     )
 ) else (

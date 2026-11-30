@@ -1,0 +1,26 @@
+# Optional additional music drives overlay for Yimsta Architecture V1.0
+# Copy this file to `docker-compose.drives.yml` (gitignored) and adjust the
+# host drive paths below to match drives that actually exist on your machine.
+#
+# Rules:
+# - Always mount additional drives as subdirectories beneath `/media` (e.g., `/media/Drive 2`).
+# - Keep `create_host_path: false` so Docker never creates empty folders when a drive is missing.
+# - Attach the same mounts to `api`, `worker`, and `audio-engine` so all media services see identical paths.
+# - When `docker-compose.drives.yml` exists, `deploy-yimsta.bat` and `update-yimsta.bat` include it automatically.
+
+x-extra-media-drives: &extra_media_drives
+  - type: bind
+    source: G:/Music
+    target: /media/Drive 2
+    bind:
+      create_host_path: false
+
+services:
+  api:
+    volumes: *extra_media_drives
+
+  worker:
+    volumes: *extra_media_drives
+
+  audio-engine:
+    volumes: *extra_media_drives

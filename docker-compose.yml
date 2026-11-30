@@ -43,7 +43,16 @@ services:
       TORCH_HOME: /data/cache/torch
       HF_HOME: /data/cache/huggingface
     volumes:
-      - yimsta_storage:/data
+      - type: bind
+        source: ./Yimsta Data
+        target: /data
+        bind:
+          create_host_path: true
+      - type: bind
+        source: ./Yimsta Media
+        target: /media
+        bind:
+          create_host_path: true
     deploy:
       resources:
         reservations:
@@ -96,8 +105,16 @@ services:
       OUTBOX_DISPATCH_INTERVAL_MS: ${OUTBOX_DISPATCH_INTERVAL_MS:-500}
       OUTBOX_MAX_RETRIES: ${OUTBOX_MAX_RETRIES:-8}
     volumes:
-      - yimsta_storage:/data
-      - ./yimsta-media:/media
+      - type: bind
+        source: ./Yimsta Data
+        target: /data
+        bind:
+          create_host_path: true
+      - type: bind
+        source: ./Yimsta Media
+        target: /media
+        bind:
+          create_host_path: true
     healthcheck:
       test:
         - CMD-SHELL
@@ -140,8 +157,16 @@ services:
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (min 32 chars) in .env before starting Yimsta}
       GUEST_JWT_SECRET: ${GUEST_JWT_SECRET:?Set GUEST_JWT_SECRET (min 32 chars, distinct) in .env before starting Yimsta}
     volumes:
-      - yimsta_storage:/data
-      - ./yimsta-media:/media
+      - type: bind
+        source: ./Yimsta Data
+        target: /data
+        bind:
+          create_host_path: true
+      - type: bind
+        source: ./Yimsta Media
+        target: /media
+        bind:
+          create_host_path: true
     healthcheck:
       test: ["CMD-SHELL", "grep -qa 'apps/worker/dist/main.js' /proc/1/cmdline || exit 1"]
       interval: 15s
@@ -183,7 +208,6 @@ services:
 volumes:
   pgdata:
   redisdata:
-  yimsta_storage:
   caddy_data:
   caddy_config:
 

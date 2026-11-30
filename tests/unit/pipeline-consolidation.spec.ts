@@ -656,6 +656,7 @@ fs.copyFileSync(${JSON.stringify(realSamplePath)}, target);
 
     const handle: YimstaNestHandle = await createYimstaNestApp({
       mode: 'memory',
+      mediaLibraryRoot: apiDir,
       envOverride: {
         ...process.env,
         NODE_ENV: 'test',

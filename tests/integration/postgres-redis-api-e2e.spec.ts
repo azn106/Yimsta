@@ -101,6 +101,7 @@ describeLiveStack('Live PostgreSQL + Redis API and Socket.IO end-to-end verifica
 
     const appOptions = (suffix: string) => ({
       mode: 'postgres' as const,
+      mediaLibraryRoot: tmpRoot,
       envOverride: {
         ...process.env,
         NODE_ENV: 'test',
