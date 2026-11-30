@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export type ArtistArtworkProviderSource = 'fanart.tv' | 'theaudiodb';
@@ -15,6 +16,10 @@ export interface ArtistArtworkProviderConfig {
   userAgent?: string;
   minimumMusicBrainzIntervalMs?: number;
   fetchImpl?: typeof fetch;
+  /** Shared Redis store used to enforce the provider limit across all worker processes. */
+  musicBrainzRateLimitStore?: {
+    set(key: string, value: string, expiryMode: 'PX', ttl: number, existenceMode: 'NX'): Promise<string | null>;
+  };
 }
 
 interface MusicBrainzArtist {
@@ -37,12 +42,16 @@ export class ArtistArtworkProviders {
   private readonly fetchImpl: typeof fetch;
   private readonly userAgent: string;
   private readonly minimumMusicBrainzIntervalMs: number;
-  private lastMusicBrainzRequestAt = 0;
+  private readonly musicBrainzRateLimitStore: NonNullable<ArtistArtworkProviderConfig['musicBrainzRateLimitStore']>;
 
   constructor(private readonly config: ArtistArtworkProviderConfig) {
     this.fetchImpl = config.fetchImpl ?? fetch;
     this.userAgent = config.userAgent ?? 'Yimsta/1.0 (https://github.com/azn106/Yimsta)';
     this.minimumMusicBrainzIntervalMs = Math.max(1000, config.minimumMusicBrainzIntervalMs ?? 1100);
+    if (!config.musicBrainzRateLimitStore) {
+      throw new Error('A shared Redis rate-limit store is required for MusicBrainz requests');
+    }
+    this.musicBrainzRateLimitStore = config.musicBrainzRateLimitStore;
   }
 
   private async requestJson<T>(url: string, headers: Record<string, string> = {}): Promise<T | null> {
@@ -60,10 +69,27 @@ export class ArtistArtworkProviders {
     }
   }
 
+  private async acquireMusicBrainzRequestSlot(): Promise<void> {
+    // A Redis NX+PX lease is the cross-process request gate. We deliberately do not
+    // release it after the HTTP call: its TTL spaces request starts even if a worker
+    // crashes or a response takes longer than expected. Redis errors fail closed.
+    const key = 'yimsta:provider-rate-limit:musicbrainz';
+    const token = crypto.randomUUID();
+    while (true) {
+      const acquired = await this.musicBrainzRateLimitStore.set(
+        key,
+        token,
+        'PX',
+        this.minimumMusicBrainzIntervalMs,
+        'NX',
+      );
+      if (acquired === 'OK') return;
+      await delay(100);
+    }
+  }
+
   private async musicBrainzRequest(url: string): Promise<unknown | null> {
-    const waitMs = this.minimumMusicBrainzIntervalMs - (Date.now() - this.lastMusicBrainzRequestAt);
-    if (waitMs > 0) await delay(waitMs);
-    this.lastMusicBrainzRequestAt = Date.now();
+    await this.acquireMusicBrainzRequestSlot();
     return this.requestJson(url, { 'user-agent': this.userAgent });
   }
 
