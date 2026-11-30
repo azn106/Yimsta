@@ -3,6 +3,22 @@ import { ArtistArtworkProviders } from '../../apps/worker/src/artist-artwork-pro
 
 const MBID = '01234567-89ab-cdef-0123-456789abcdef';
 
+function createSharedRateLimitStore() {
+  const expirations = new Map<string, number>();
+  const acquisitions: number[] = [];
+  return {
+    acquisitions,
+    async set(key: string, _value: string, _expiryMode: 'PX', ttl: number, _existenceMode: 'NX') {
+      const now = Date.now();
+      const expiresAt = expirations.get(key) ?? 0;
+      if (expiresAt > now) return null;
+      expirations.set(key, now + ttl);
+      acquisitions.push(now);
+      return 'OK';
+    },
+  };
+}
+
 function jsonResponse(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), {
     status,
@@ -18,7 +34,7 @@ describe('ArtistArtworkProviders', () => {
         { id: '11234567-89ab-cdef-0123-456789abcdef', name: 'Beyonce Tribute', score: 99 },
       ],
     }));
-    const providers = new ArtistArtworkProviders({ fetchImpl, minimumMusicBrainzIntervalMs: 1000 });
+    const providers = new ArtistArtworkProviders({ fetchImpl, minimumMusicBrainzIntervalMs: 1000, musicBrainzRateLimitStore: createSharedRateLimitStore() });
     await expect(providers.resolveMusicBrainzArtist('Beyoncé')).resolves.toBe(MBID);
     expect(fetchImpl).toHaveBeenCalledOnce();
     expect(String(fetchImpl.mock.calls[0]?.[0])).toContain('musicbrainz.org/ws/2/artist/');
@@ -78,7 +94,7 @@ describe('ArtistArtworkProviders', () => {
 
   it('does not send MusicBrainz requests for ambiguous or unknown artist labels', async () => {
     const fetchImpl = vi.fn();
-    const providers = new ArtistArtworkProviders({ fetchImpl });
+    const providers = new ArtistArtworkProviders({ fetchImpl, musicBrainzRateLimitStore: createSharedRateLimitStore() });
     await expect(providers.resolveMusicBrainzArtist('Unknown Artist')).resolves.toBeNull();
     expect(fetchImpl).not.toHaveBeenCalled();
   });
