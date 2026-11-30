@@ -131,7 +131,8 @@ describe('runMigrations', () => {
           sql.startsWith('-- 0009_download_admission_limits.sql') ||
           sql.startsWith('-- 0010_guest_controller_download_admission.sql') ||
           sql.startsWith('-- 0011_music_catalog_foundation.sql') ||
-          sql.startsWith('-- 0012_lyrics_asset_history.sql'),
+          sql.startsWith('-- 0012_lyrics_asset_history.sql') ||
+          sql.startsWith('-- 0013_artist_artwork_metadata.sql'),
       ),
     ).toBe(false);
   });
