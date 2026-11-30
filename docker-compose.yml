@@ -44,7 +44,7 @@ services:
       HF_HOME: /data/cache/huggingface
     volumes:
       - type: bind
-        source: ./Yimsta Data
+        source: Yimsta Data
         target: /data
         bind:
           create_host_path: true
@@ -106,7 +106,7 @@ services:
       OUTBOX_MAX_RETRIES: ${OUTBOX_MAX_RETRIES:-8}
     volumes:
       - type: bind
-        source: ./Yimsta Data
+        source: Yimsta Data
         target: /data
         bind:
           create_host_path: true
@@ -158,7 +158,7 @@ services:
       GUEST_JWT_SECRET: ${GUEST_JWT_SECRET:?Set GUEST_JWT_SECRET (min 32 chars, distinct) in .env before starting Yimsta}
     volumes:
       - type: bind
-        source: ./Yimsta Data
+        source: Yimsta Data
         target: /data
         bind:
           create_host_path: true
