@@ -39,7 +39,7 @@ describe('ArtistArtworkProviders', () => {
   });
 
   it('selects the most-liked Fanart.tv artistthumb portrait', async () => {
-    const fetchImpl = vi.fn(async () => jsonResponse({
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => jsonResponse({
       artistthumb: [
         { url: 'https://images.example/low.jpg', likes: '2' },
         { url: 'https://images.example/high.jpg', likes: '19' },
