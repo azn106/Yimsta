@@ -19,6 +19,8 @@ import {
   QQMusicProviderAdapter,
   verifyValidMp3File,
 } from '@yimsta/domain';
+import { ArtistArtworkProviders } from './artist-artwork-providers.js';
+import { processArtistArtworkJob, shouldRefreshArtistArtwork } from './artist-artwork-worker.js';
 import { AudioEngineClient, CancellationNotConfirmedError } from './audio-engine-client.js';
 import { TrackPipelineProcessor, YtDlpTrackExecutor } from './download-processor.js';
 import { withGlobalGpuLock } from './gpu-lock.js';
@@ -322,6 +324,46 @@ async function bootstrap(): Promise<void> {
   const mediaRepo = new PgMediaAssetRepository(dbHandle);
 
   const catalogService = new CatalogService(catalogRepo, config.storage.artworkDir);
+  const artistArtworkQueue = new Queue('yimsta-artist-artwork', { connection: redis });
+  const artistArtworkProviders = new ArtistArtworkProviders({
+    fanartTvApiKey: config.fanartTvApiKey,
+    fanartTvClientKey: config.fanartTvClientKey,
+    audioDbApiKey: config.audioDbApiKey,
+  });
+  const artistArtworkWorker = new Worker(
+    'yimsta-artist-artwork',
+    async (job) => processArtistArtworkJob({
+      artistId: Number(job.data.artistId),
+      catalogRepo,
+      providers: artistArtworkProviders,
+    }),
+    { connection: redis, concurrency: 1 },
+  );
+
+  const enqueueStaleArtistArtwork = async () => {
+    const artists = await catalogRepo.listArtists();
+    const now = new Date();
+    for (const artist of artists) {
+      if (artist.songCount < 1 || !shouldRefreshArtistArtwork(artist, now)) continue;
+      await artistArtworkQueue.add(
+        'refresh-artist-artwork',
+        { artistId: artist.id },
+        {
+          jobId: `artist-${artist.id}`,
+          attempts: 3,
+          backoff: { type: 'exponential', delay: 5_000 },
+          removeOnComplete: true,
+          removeOnFail: true,
+        },
+      );
+    }
+  };
+  await enqueueStaleArtistArtwork();
+  const artistArtworkRefreshInterval = setInterval(() => {
+    void enqueueStaleArtistArtwork().catch((err) => {
+      logger.warn({ err }, 'Artist artwork refresh scheduling failed');
+    });
+  }, 6 * 60 * 60 * 1000);
   const mediaStorage = new MediaAssetStorage(
     config.storage.mediaRoot,
     config.storage.stagingRoot,
@@ -447,12 +489,15 @@ async function bootstrap(): Promise<void> {
   const shutdown = async () => {
     logger.info('Shutting down Yimsta Worker...');
     clearInterval(recoveryInterval);
+    clearInterval(artistArtworkRefreshInterval);
     workerShutdownController.abort();
     trackProcessor.abortAllActiveJobs();
     watcher.stop();
     await downloadWorker.close();
     await separationWorker.close();
     await scanWorker.close();
+    await artistArtworkWorker.close();
+    await artistArtworkQueue.close();
     await separationQueueEvents.close();
     await separationQueue.close();
     await downloadQueue.close();
