@@ -249,7 +249,7 @@ describe('RM9 catalogue search and source matching', () => {
     resetSpotifyResolverCaches();
     const fetchFn = vi.fn(async () => new Response('<html></html>', { status: 200 }));
     try {
-      await expect(resolveSpotifyPlaylist('test-playlist', fetchFn as typeof fetch))
+      await expect(resolveSpotifyPlaylist('testplaylist123', fetchFn as typeof fetch))
         .rejects.toThrow('did not expose its session payload');
       expect(fetchFn).toHaveBeenCalledTimes(1);
     } finally {
