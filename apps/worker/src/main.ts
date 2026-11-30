@@ -355,7 +355,7 @@ async function bootstrap(): Promise<void> {
     for (const artist of artists) {
       if (artist.songCount < 1) continue;
       const existingArtwork = await catalogService.resolveArtistArtworkFile(artist);
-      if (existingArtwork && !shouldRefreshArtistArtwork(artist, now)) continue;
+      if ((existingArtwork || !artist.artworkPath) && !shouldRefreshArtistArtwork(artist, now)) continue;
       await artistArtworkQueue.add(
         'refresh-artist-artwork',
         { artistId: artist.id },
