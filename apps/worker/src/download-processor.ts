@@ -763,7 +763,7 @@ export class TrackPipelineProcessor {
         );
         if (exactMatch?.artworkUrl100) {
           const highResolutionUrl = exactMatch.artworkUrl100.replace(
-            /\\d+x\\d+bb(?=\\.)/i,
+            /\d+x\d+bb(?=\.)/i,
             '600x600bb',
           );
           const image = await this.fetchValidArtworkBuffer(highResolutionUrl);
