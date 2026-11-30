@@ -97,50 +97,41 @@ describe('Stages 3/4/5/7: Pipeline Consolidation Regression Suite', () => {
     expect(topic.artist).toBe('SZA');
     expect(topic.title).toBe('Snooze');
 
-    const previousClientId = process.env.SPOTIFY_CLIENT_ID;
-    const previousClientSecret = process.env.SPOTIFY_CLIENT_SECRET;
-    process.env.SPOTIFY_CLIENT_ID = 'test-client-id';
-    process.env.SPOTIFY_CLIENT_SECRET = 'test-client-secret';
     resetSpotifyResolverCaches();
     const spotifyFetch = (async (input: string | URL) => {
       const url = new URL(String(input));
-      if (url.hostname === 'accounts.spotify.com') {
-        return new Response(JSON.stringify({
-          access_token: 'sp-token-1',
-          expires_in: 600,
-        }));
+      if (url.hostname === 'open.spotify.com') {
+        return new Response(`<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+          props: { pageProps: { state: { settings: { session: {
+            accessToken: 'anonymous-token',
+            accessTokenExpirationTimestampMs: Date.now() + 600_000,
+          } } } } },
+        })}</script>`, { status: 200 });
       }
-      if (url.pathname === '/v1/playlists/pl123') {
-        return new Response(JSON.stringify({
+      if (url.hostname === 'api-partner.spotify.com') {
+        return new Response(JSON.stringify({ data: { playlistV2: {
+          uri: 'spotify:playlist:pl123',
           name: 'Chill Mix',
-          images: [{ url: 'https://i.scdn.co/image/PLAYLIST_COVER_DO_NOT_USE', width: 640 }],
-          tracks: { total: 1 },
-        }));
-      }
-      if (url.pathname === '/v1/playlists/pl123/tracks') {
-        return new Response(JSON.stringify({
-          total: 1,
-          offset: 0,
-          limit: 100,
-          items: [{
-            track: {
-              id: 't1',
+          ownerV2: { data: { name: 'Playlist Owner' } },
+          images: { items: [{ sources: [{ url: 'https://i.scdn.co/image/PLAYLIST_COVER_DO_NOT_USE', width: 640 }] }] },
+          content: { totalCount: 1, items: [{
+            uid: 'u1',
+            itemV2: { data: {
+              __typename: 'Track',
+              uri: 'spotify:track:t1',
               name: 'Snooze',
-              duration_ms: 202000,
-              track_number: 3,
-              disc_number: 1,
-              artists: [{ name: 'SZA' }],
-              external_ids: { isrc: 'USRC12204001' },
-              album: {
+              trackDuration: { totalMilliseconds: 202000 },
+              trackNumber: 3,
+              artists: { items: [{ profile: { name: 'SZA' } }] },
+              albumOfTrack: {
                 name: 'SOS',
-                release_date: '2022-12-09',
-                total_tracks: 23,
-                artists: [{ name: 'SZA' }],
-                images: [{ url: 'https://i.scdn.co/image/TRACK_SOS_COVER', width: 640 }],
+                date: { isoString: '2022-12-09T00:00:00Z' },
+                tracks: { totalCount: 23 },
+                coverArt: { sources: [{ url: 'https://i.scdn.co/image/TRACK_SOS_COVER', width: 640 }] },
               },
-            },
-          }],
-        }));
+            } },
+          }] },
+        } } }), { status: 200 });
       }
       return new Response('{}', { status: 404 });
     }) as typeof fetch;
@@ -152,14 +143,9 @@ describe('Stages 3/4/5/7: Pipeline Consolidation Regression Suite', () => {
       artist: 'SZA',
       album: 'SOS',
       artworkUrl: 'https://i.scdn.co/image/TRACK_SOS_COVER',
-      isrc: 'USRC12204001',
       releaseDate: '2022-12-09',
     });
-    expect(playlist.tracks[0].album).not.toBe('Chill Mix');
-    if (previousClientId === undefined) delete process.env.SPOTIFY_CLIENT_ID;
-    else process.env.SPOTIFY_CLIENT_ID = previousClientId;
-    if (previousClientSecret === undefined) delete process.env.SPOTIFY_CLIENT_SECRET;
-    else process.env.SPOTIFY_CLIENT_SECRET = previousClientSecret;
+    expect(playlist.artworkUrl).toBe('https://i.scdn.co/image/PLAYLIST_COVER_DO_NOT_USE');
     resetSpotifyResolverCaches();
 
     const studio = scoreCandidate(
