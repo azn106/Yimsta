@@ -232,8 +232,21 @@ describe('Phase 3: Download & Instrumental Metadata, Artwork & Lyrics Parity', (
       defaultLibraryId: lib.id,
       logger: createLogger({ service: 'phase3-parity-test', level: 'error' }),
       previewMode: false,
-      fetchFn: async () => new Response('Not found', { status: 404 }),
-      fetchArtworkFn: async () => ({ buffer: jpegBuf, mime: 'image/jpeg' }),
+      fetchFn: async (input) => {
+        if (String(input).includes('youtube.com/oembed')) {
+          return new Response(
+            JSON.stringify({
+              thumbnail_url: 'https://i.ytimg.com/vi/good1234567/hqdefault.jpg',
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response('Not found', { status: 404 });
+      },
+      fetchArtworkFn: async (url) => {
+        expect(url).toBe('https://i.ytimg.com/vi/good1234567/hqdefault.jpg');
+        return { buffer: jpegBuf, mime: 'image/jpeg' };
+      },
     });
 
     const created = await pipelineService.createDownloadJob({
@@ -259,7 +272,7 @@ describe('Phase 3: Download & Instrumental Metadata, Artwork & Lyrics Parity', (
             spotifyId: '4iZ4pt7kvcaH6Yo8UoZ4s2',
             provenance: 'spotify',
             youtubeUrl: 'https://www.youtube.com/watch?v=good1234567',
-            artworkUrl: 'https://cover.example.com/sos.jpg',
+            artworkUrl: null,
           },
         ],
       },
