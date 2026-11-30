@@ -52,18 +52,20 @@ export class ArtistArtworkProviders {
   }
 
   private async requestJson<T>(url: string, headers: Record<string, string> = {}): Promise<T | null> {
-    try {
-      const response = await this.fetchImpl(url, {
-        method: 'GET',
-        headers: { accept: 'application/json', ...headers },
-        redirect: 'error',
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (!response.ok) return null;
-      return (await response.json()) as T;
-    } catch {
-      return null;
+    const response = await this.fetchImpl(url, {
+      method: 'GET',
+      headers: { accept: 'application/json', ...headers },
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000),
+    });
+    // A missing record is a valid negative lookup. Rate limits, provider outages,
+    // authentication failures and network/parse errors must fail the BullMQ job so
+    // retries can run instead of recording a false "no artwork" cooldown.
+    if (response.status === 404) return null;
+    if (!response.ok) {
+      throw new Error(`Artwork metadata provider returned HTTP ${response.status}`);
     }
+    return (await response.json()) as T;
   }
 
   private async acquireMusicBrainzRequestSlot(): Promise<void> {
