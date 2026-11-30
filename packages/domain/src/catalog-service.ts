@@ -221,7 +221,12 @@ export class CatalogService {
 
   async resolveArtistArtworkFile(artist: ArtistRecord): Promise<string | null> {
     if (!artist.artworkPath) return null;
-    if (!artist.artworkLibraryId) return this.resolveArtworkFile(artist.artworkPath);
+    if (!artist.artworkLibraryId) {
+      // Only old hash-based filenames belong to the shared artwork cache. A relative
+      // artist-folder path must never fall back to a same-named cache file.
+      if (artist.artworkPath.includes('/') || artist.artworkPath.includes('\\\\')) return null;
+      return this.resolveArtworkFile(artist.artworkPath);
+    }
     const library = await this.repo.findLibraryById(artist.artworkLibraryId);
     if (!library || path.isAbsolute(artist.artworkPath)) return null;
     const resolved = path.resolve(library.path, artist.artworkPath);
