@@ -77,7 +77,7 @@ describe('lyrics asset schema', () => {
 describe('runMigrations', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('applies all numbered migrations 0000-0012 in order and records checksums', async () => {
+  it('applies all numbered migrations 0000-0013 in order and records checksums', async () => {
     const fake = createFakePool();
     await runMigrations(fake.pool);
 
