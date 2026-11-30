@@ -2177,14 +2177,16 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
       }
 
       await client.query(
-        `INSERT INTO download_jobs (id, user_id, admission_key, library_id, source_url_or_query, status, total_tracks)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        `INSERT INTO download_jobs (id, user_id, admission_key, library_id, source_url_or_query, playlist_id, playlist_name, status, total_tracks)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
         [
           params.job.id,
           params.job.userId,
           params.job.admissionKey ?? null,
           params.job.libraryId,
           params.job.sourceUrlOrQuery,
+          params.job.playlistId ?? null,
+          params.job.playlistName ?? null,
           params.job.status,
           params.job.totalTracks,
         ],
@@ -2481,6 +2483,22 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
       );
       if (!upd.rows[0]) return null;
       const track = this.mapTrack(upd.rows[0]);
+      if (params.status === 'ready' && track.songId !== null) {
+        const playlistRes = await client.query(
+          'SELECT playlist_id FROM download_jobs WHERE id = $1',
+          [track.downloadJobId],
+        );
+        const playlistId = playlistRes.rows[0]?.playlist_id;
+        if (playlistId) {
+          await client.query(
+            `INSERT INTO playlist_songs (playlist_id, song_id, position)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (playlist_id, song_id)
+             DO UPDATE SET position = LEAST(playlist_songs.position, EXCLUDED.position)`,
+            [playlistId, track.songId, track.position ?? 0],
+          );
+        }
+      }
       await client.query(
         `UPDATE download_jobs dj
          SET completed_tracks = agg.completed_tracks,
@@ -2853,6 +2871,8 @@ export class PgPipelineRepository implements PipelineRepositoryPort {
       admissionKey: r.admission_key ?? null,
       libraryId: r.library_id,
       sourceUrlOrQuery: r.source_url_or_query,
+      playlistId: r.playlist_id ?? null,
+      playlistName: r.playlist_name ?? null,
       status: r.status,
       totalTracks: r.total_tracks,
       completedTracks: r.completed_tracks,

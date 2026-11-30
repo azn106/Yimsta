@@ -1645,6 +1645,18 @@ export class InMemoryPipelineRepository implements PipelineRepositoryPort {
       track.aggregateVersion = params.outboxEvent.aggregateVersion;
       track.updatedAt = new Date();
 
+      if (params.status === 'ready' && params.songId != null && job?.playlistId) {
+        const existing = this.store.data.playlistSongs.find(
+          (entry) => entry.playlistId === job.playlistId && entry.songId === params.songId,
+        );
+        const position = track.position ?? 0;
+        if (existing) {
+          existing.position = Math.min(existing.position, position);
+        } else {
+          this.store.data.playlistSongs.push({ playlistId: job.playlistId, songId: params.songId, position });
+        }
+      }
+
       if (job && job.status !== 'cancelled' && job.status !== 'cancelling') {
         const sibs = this.store.data.downloadTrackJobs.filter((t) => t.downloadJobId === job.id);
         job.completedTracks = sibs.filter((s) => s.status === 'ready').length;

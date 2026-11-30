@@ -338,6 +338,8 @@ export class PipelineService {
       admissionKey: params.admissionKey ?? (params.userId === null ? null : `user:${params.userId}`),
       libraryId,
       sourceUrlOrQuery: params.request.urlOrQuery || incomingTracks[0].title,
+      playlistId: params.request.playlistId ?? null,
+      playlistName: null,
       status: 'queued',
       totalTracks: incomingTracks.length,
       completedTracks: 0,

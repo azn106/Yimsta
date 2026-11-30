@@ -194,6 +194,8 @@ export interface DownloadJobRecord {
   admissionKey?: string | null;
   libraryId: number | null;
   sourceUrlOrQuery: string;
+  playlistId?: number | null;
+  playlistName?: string | null;
   status: 'queued' | 'downloading' | 'processing' | 'cancelling' | 'ready' | 'failed' | 'cancelled';
   totalTracks: number;
   completedTracks: number;
