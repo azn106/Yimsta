@@ -31,6 +31,19 @@ function createFakePool(applied = new Map<string, string>()) {
   return { pool: pool as unknown as Pool, client, statements, applied };
 }
 
+describe('artist artwork schema', () => {
+  it('models verified provider provenance and refresh scheduling', () => {
+    const cfg = getTableConfig(schema.artists);
+    expect(cfg.columns.map((column) => column.name)).toContain('artwork_source');
+    expect(cfg.columns.map((column) => column.name)).toContain('artwork_source_url');
+    expect(cfg.columns.map((column) => column.name)).toContain('artwork_verified');
+    expect(cfg.columns.map((column) => column.name)).toContain('artwork_fetched_at');
+    expect(cfg.columns.map((column) => column.name)).toContain('artwork_refresh_after');
+    expect(cfg.columns.map((column) => column.name)).toContain('artwork_library_id');
+    expect(cfg.indexes.map((entry) => entry.config.name)).toContain('artists_artwork_refresh_idx');
+  });
+});
+
 describe('lyrics asset schema', () => {
   it('models language-aware lyric formats, revisions, and one active asset per variant', () => {
     const cfg = getTableConfig(schema.lyricAssets);
