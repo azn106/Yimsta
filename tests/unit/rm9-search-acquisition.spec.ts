@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DefaultExternalResolver, matchSpotifyTrackToYouTube, resetSpotifyResolverCaches, resolveSpotifyPlaylist } from '@yimsta/domain';
+import { DefaultExternalResolver, matchSpotifyTrackToYouTube, resetSpotifyResolverCaches, resolveSpotifyPlaylist, scoreCandidate } from '@yimsta/domain';
 
 describe('RM9 catalogue search and source matching', () => {
   it('uses upstream offsets and returns catalogue metadata without leaking raw YouTube videos', async () => {
@@ -88,6 +88,25 @@ describe('RM9 catalogue search and source matching', () => {
     expect(candidates).toHaveLength(1);
     expect(candidates[0]?.isOfficial).toBe(false);
     expect(candidates[0]?.isTopic).toBe(false);
+  });
+
+  it('does not treat the artist name in a video title as uploader identity', async () => {
+    const result = scoreCandidate(
+      { title: 'Snooze', artist: 'SZA', duration: 180 },
+      {
+        id: 'abcdefghijk',
+        url: 'https://www.youtube.com/watch?v=abcdefghijk',
+        title: 'SZA - Snooze Official Audio',
+        artist: 'Sony Music',
+        duration: 180,
+        durationText: '3:00',
+        isTopic: false,
+        isOfficial: false,
+        hasOfficialAudioBadge: true,
+        thumbnailUrl: '',
+      },
+    );
+    expect(result.score).toBeLessThan(60);
   });
 
   it('recognizes an exact matching Topic channel, not a partial artist-name collision', async () => {
