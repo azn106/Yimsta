@@ -403,7 +403,7 @@ export class PipelineService {
         songId: null,
         sessionId: t.sessionId ?? null,
         queueItemId: t.queueItemId ?? null,
-        position: tracks.length,
+        position: t.position ?? tracks.length,
         error: null,
         aggregateVersion: 1,
         createdAt: now,

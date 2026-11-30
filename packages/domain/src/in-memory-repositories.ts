@@ -1307,13 +1307,13 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
     return true;
   }
 
-  async addSongsToPlaylist(playlistId: number, userId: number, songIds: number[]): Promise<void> {
+  async addSongsToPlaylist(playlistId: number, userId: number, songIds: number[], positions?: number[]): Promise<void> {
     const pl = this.store.data.playlists.find((p) => p.id === playlistId && p.userId === userId);
     if (!pl) throw new Error('Playlist not found or access denied');
     let nextPos = this.store.data.playlistSongs.filter((ps) => ps.playlistId === playlistId).length;
     for (const songId of songIds) {
       if (!this.store.data.playlistSongs.some((ps) => ps.playlistId === playlistId && ps.songId === songId)) {
-        this.store.data.playlistSongs.push({ playlistId, songId, position: nextPos++ });
+        this.store.data.playlistSongs.push({ playlistId, songId, position: positions?.[songIds.indexOf(songId)] ?? nextPos++ });
       }
     }
   }

@@ -2005,7 +2005,7 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
     return (res.rowCount ?? 0) > 0;
   }
 
-  async addSongsToPlaylist(playlistId: number, userId: number, songIds: number[]): Promise<void> {
+  async addSongsToPlaylist(playlistId: number, userId: number, songIds: number[], positions?: number[]): Promise<void> {
     const own = await this.db.query(
       'SELECT 1 FROM playlists WHERE id = $1 AND user_id = $2 LIMIT 1',
       [playlistId, userId],
@@ -2014,9 +2014,10 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
     for (let i = 0; i < songIds.length; i++) {
       await this.db.query(
         `INSERT INTO playlist_songs (playlist_id, song_id, position)
-         VALUES ($1, $2, COALESCE((SELECT MAX(position) + 1 FROM playlist_songs WHERE playlist_id = $1), 0))
-         ON CONFLICT DO NOTHING`,
-        [playlistId, songIds[i]],
+         VALUES ($1, $2, COALESCE($3, (SELECT MAX(position) + 1 FROM playlist_songs WHERE playlist_id = $1), 0))
+         ON CONFLICT (playlist_id, song_id)
+         DO UPDATE SET position = LEAST(playlist_songs.position, EXCLUDED.position)`,
+        [playlistId, songIds[i], positions?.[i] ?? null],
       );
     }
   }

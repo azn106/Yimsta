@@ -73,6 +73,7 @@ export const CreateDownloadJobSchema = z.object({
         artworkUrl: z.string().optional(),
         sessionId: z.string().optional(),
         queueItemId: z.number().int().positive().optional(),
+        position: z.number().int().nonnegative().optional(),
       }),
     )
     .max(100)

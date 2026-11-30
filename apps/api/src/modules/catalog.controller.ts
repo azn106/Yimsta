@@ -503,10 +503,16 @@ export class CatalogController {
         return s ? this.ctx.catalogService.toSongDto(s) : null;
       }),
     );
+    const importJobs = this.ctx.pipelineRepo.listDownloadJobsForUser
+      ? (await this.ctx.pipelineRepo.listDownloadJobsForUser(user.sub))
+          .filter((entry) => entry.job.playlistId === id)
+          .map((entry) => ({ job: entry.job, tracks: entry.tracks }))
+      : [];
     return {
       playlist: found.playlist,
       songIds: found.songIds,
       songs: songs.filter(Boolean),
+      imports: importJobs,
       sharedUserIds: found.sharedUserIds,
     };
   }
