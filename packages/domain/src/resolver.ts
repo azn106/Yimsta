@@ -406,42 +406,39 @@ export async function getSpotifyWebPlayerToken(
   fetchFn: typeof fetch = fetch,
 ): Promise<string> {
   const now = Date.now();
-  if (!forceRefresh && cachedWebPlayerToken && cachedWebPlayerToken.expiresAt > now + 30_000) {
+  if (!forceRefresh && cachedWebPlayerToken && cachedWebPlayerToken.expiresAt > now + 60_000) {
     return cachedWebPlayerToken.accessToken;
   }
 
-  const clientId = process.env.SPOTIFY_CLIENT_ID?.trim();
-  const clientSecret = process.env.SPOTIFY_CLIENT_SECRET?.trim();
-  if (!clientId || !clientSecret) {
-    throw new Error('Spotify playlist lookup requires SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET');
-  }
-
-  const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
-  const response = await fetchFn('https://accounts.spotify.com/api/token', {
-    method: 'POST',
+  // Spotify's public embed bootstrap exposes a short-lived anonymous session.
+  // No account login, OAuth grant, client ID, or client secret is used.
+  const response = await fetchFn('https://open.spotify.com/embed/track/4uLU6hMCjMI75M1A2tKUQC', {
     headers: {
-      Authorization: `Basic ${basicAuth}`,
-      'Content-Type': 'application/x-www-form-urlencoded',
+      'User-Agent': USER_AGENT,
+      Accept: 'text/html,application/xhtml+xml',
     },
-    body: 'grant_type=client_credentials',
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) {
-    throw new Error(
-      `Spotify client-credentials authentication failed (HTTP ${response.status})`,
-    );
+    throw new Error(`Spotify anonymous session bootstrap failed (HTTP ${response.status})`);
   }
-
-  const data = (await response.json()) as any;
-  if (typeof data.access_token !== 'string' || !data.access_token) {
-    throw new Error('Spotify token response did not contain an access token');
+  const html = await response.text();
+  const match = html.match(/<script id="__NEXT_DATA__" type="application\\/json">([^<]+)<\\/script>/);
+  if (!match) throw new Error('Spotify embed did not expose its session payload');
+  let payload: any;
+  try {
+    payload = JSON.parse(match[1]);
+  } catch {
+    throw new Error('Spotify embed session payload was not valid JSON');
   }
-
-  cachedWebPlayerToken = {
-    accessToken: data.access_token,
-    expiresAt: now + (Number(data.expires_in) || 3600) * 1000,
-  };
-  return data.access_token;
+  const session = payload?.props?.pageProps?.state?.settings?.session;
+  const accessToken = session?.accessToken;
+  const expiresAt = Number(session?.accessTokenExpirationTimestampMs);
+  if (typeof accessToken !== 'string' || !accessToken || !Number.isFinite(expiresAt) || expiresAt <= now) {
+    throw new Error('Spotify embed did not provide a valid anonymous access token');
+  }
+  cachedWebPlayerToken = { accessToken, expiresAt };
+  return accessToken;
 }
 
 export async function resolveSpotifyTrack(
@@ -757,130 +754,198 @@ export async function resolveSpotifyAlbum(
   };
 }
 
+export interface SpotifyPlaylistSearchResult {
+  id: string;
+  title: string;
+  owner: string;
+  artworkUrl?: string;
+  totalTracks: number;
+  sourceUrl: string;
+}
+
+function buildSpotifyPathfinderUrl(operationName: string, hash: string, variables: Record<string, unknown>): string {
+  const params = new URLSearchParams({
+    operationName,
+    variables: JSON.stringify(variables),
+    extensions: JSON.stringify({ persistedQuery: { version: 1, sha256Hash: hash } }),
+  });
+  return `https://api-partner.spotify.com/pathfinder/v1/query?${params.toString()}`;
+}
+
+function spotifyPathfinderHeaders(token: string): HeadersInit {
+  return {
+    Authorization: `Bearer ${token}`,
+    'User-Agent': USER_AGENT,
+    'app-platform': 'WebPlayer',
+    Origin: 'https://open.spotify.com',
+    Referer: 'https://open.spotify.com/',
+  };
+}
+
+function parseSpotifyPlaylistTrack(data: any): SpotifyResolvedTrack | null {
+  if (!data || data.__typename !== 'Track' || typeof data.name !== 'string') return null;
+  const artists = Array.isArray(data.artists?.items)
+    ? data.artists.items.map((a: any) => String(a?.profile?.name || '').trim()).filter(Boolean)
+    : [];
+  const album = data.albumOfTrack;
+  const sources = Array.isArray(album?.coverArt?.sources)
+    ? album.coverArt.sources.filter((s: any) => typeof s?.url === 'string' && isValidArtworkUrl(s.url))
+    : [];
+  sources.sort((a: any, b: any) => (Number(b.width) || 0) - (Number(a.width) || 0));
+  const releaseDate = typeof album?.date?.isoString === 'string' ? album.date.isoString.slice(0, 10) : undefined;
+  const durationMs = Number(data.trackDuration?.totalMilliseconds);
+  const uri = typeof data.uri === 'string' ? data.uri : '';
+  return {
+    title: data.name,
+    artist: artists.join(', ') || 'Unknown Artist',
+    artists,
+    albumArtist: artists[0],
+    album: typeof album?.name === 'string' ? album.name : 'Single',
+    duration: durationMs > 0 ? Math.round(durationMs / 1000) : undefined,
+    artworkUrl: sources[0]?.url,
+    trackNumber: Number(data.trackNumber) || undefined,
+    totalTracks: Number(album?.tracks?.totalCount) || undefined,
+    discNumber: Number(data.discNumber) || 1,
+    releaseDate,
+    releaseYear: releaseDate ? Number(releaseDate.slice(0, 4)) || undefined : undefined,
+    spotifyId: uri.startsWith('spotify:track:') ? uri.slice('spotify:track:'.length) : undefined,
+    provenance: 'spotify',
+  };
+}
+
+export async function searchSpotifyPlaylists(
+  query: string,
+  limit = 10,
+  fetchFn: typeof fetch = fetch,
+): Promise<SpotifyPlaylistSearchResult[]> {
+  const trimmed = query.trim();
+  if (trimmed.length < 2) return [];
+  const safeLimit = Math.min(20, Math.max(1, Math.floor(limit)));
+  const token = await getSpotifyWebPlayerToken(false, fetchFn);
+  const url = buildSpotifyPathfinderUrl(
+    'searchDesktop',
+    'eff59fa0a3d026b88b56fddbcf4bdfa16a186b8175a5c1a358c072e053c2e5b0',
+    {
+      searchTerm: trimmed,
+      offset: 0,
+      limit: safeLimit,
+      numberOfTopResults: 5,
+      includeAudiobooks: false,
+      includePreReleases: false,
+      includeAlbumPreReleases: false,
+      includeAuthors: false,
+      includeEpisodeContentRatingsV2: false,
+    },
+  );
+  let response = await fetchFn(url, { headers: spotifyPathfinderHeaders(token), signal: AbortSignal.timeout(12_000) });
+  if (response.status === 401) {
+    const refreshed = await getSpotifyWebPlayerToken(true, fetchFn);
+    response = await fetchFn(url, { headers: spotifyPathfinderHeaders(refreshed), signal: AbortSignal.timeout(12_000) });
+  }
+  if (!response.ok) throw new Error(`Spotify playlist search failed (HTTP ${response.status})`);
+  const payload = await response.json() as any;
+  if (Array.isArray(payload?.errors) && payload.errors.length) {
+    throw new Error('Spotify playlist search returned an unsupported response');
+  }
+  const sections = payload?.data?.searchV2?.playlists;
+  const entries = Array.isArray(sections?.items) ? sections.items : [];
+  const results: SpotifyPlaylistSearchResult[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const item = entry?.item?.data ?? entry?.data ?? entry;
+    const uri = typeof item?.uri === 'string' ? item.uri : '';
+    const id = uri.match(/^spotify:playlist:([A-Za-z0-9]+)$/)?.[1];
+    if (!id || seen.has(id) || typeof item?.name !== 'string') continue;
+    seen.add(id);
+    const sources = Array.isArray(item?.images?.items?.[0]?.sources) ? item.images.items[0].sources : [];
+    const images = sources.filter((s: any) => typeof s?.url === 'string' && isValidArtworkUrl(s.url));
+    images.sort((a: any, b: any) => (Number(b.width) || 0) - (Number(a.width) || 0));
+    results.push({
+      id,
+      title: item.name,
+      owner: String(item.ownerV2?.data?.name || item.owner?.name || 'Unknown owner'),
+      artworkUrl: images[0]?.url,
+      totalTracks: Number(item.content?.totalCount ?? item.tracks?.totalCount) || 0,
+      sourceUrl: `https://open.spotify.com/playlist/${id}`,
+    });
+    if (results.length >= safeLimit) break;
+  }
+  return results;
+}
+
 export async function resolveSpotifyPlaylist(
   id: string,
   fetchFn: typeof fetch = fetch,
 ): Promise<SpotifyResolvedEntity> {
+  if (!/^[A-Za-z0-9]{10,64}$/.test(id)) throw new Error('Invalid Spotify playlist ID');
   const token = await getSpotifyWebPlayerToken(false, fetchFn);
-  const headers = {
-    Authorization: `Bearer ${token}`,
-    'User-Agent': USER_AGENT,
-  };
-
-  const playlistResponse = await fetchFn(
-    `https://api.spotify.com/v1/playlists/${encodeURIComponent(id)}?fields=name,images,tracks(total)`,
-    { headers, signal: AbortSignal.timeout(12_000) },
-  );
-  if (!playlistResponse.ok) {
-    throw new Error(
-      `Spotify playlist metadata request failed (HTTP ${playlistResponse.status})`,
-    );
-  }
-
-  const playlist = (await playlistResponse.json()) as any;
-  const imageSources = Array.isArray(playlist.images) ? playlist.images : [];
-  const validImages = imageSources.filter(
-    (image: any) => typeof image?.url === 'string' && isValidArtworkUrl(image.url),
-  );
-  validImages.sort(
-    (a: any, b: any) => (Number(b.width) || 0) - (Number(a.width) || 0),
-  );
-
-  const totalTracks = Math.max(0, Number(playlist.tracks?.total) || 0);
+  const hash = 'a65e12194ed5fc443a1cdebed5fabe33ca5b07b987185d63c72483867ad13cb4';
   const tracks: SpotifyResolvedTrack[] = [];
+  const seenSlots = new Set<number>();
+  const seenTrackIds = new Set<string>();
+  let title = 'Spotify Playlist';
+  let owner = 'Unknown owner';
+  let artworkUrl: string | undefined;
+  let expectedTotal = 0;
+  let offset = 0;
   const pageSize = 100;
 
-  for (let offset = 0; offset < totalTracks; offset += pageSize) {
-    const pageResponse = await fetchFn(
-      `https://api.spotify.com/v1/playlists/${encodeURIComponent(id)}/tracks?limit=${pageSize}&offset=${offset}&fields=items(track(id,name,artists(name),album(name,artists(name),release_date,total_tracks,images),duration_ms,track_number,disc_number,external_ids(isrc))),total,offset,limit`,
-      { headers, signal: AbortSignal.timeout(15_000) },
-    );
-    if (!pageResponse.ok) {
-      throw new Error(
-        `Spotify playlist tracks request failed at offset ${offset} (HTTP ${pageResponse.status})`,
-      );
+  while (true) {
+    const operationName = offset === 0 ? 'fetchPlaylist' : 'fetchPlaylistContents';
+    const url = buildSpotifyPathfinderUrl(operationName, hash, {
+      uri: `spotify:playlist:${id}`,
+      offset,
+      limit: pageSize,
+      enableWatchFeedEntrypoint: false,
+      includeEpisodeContentRatingsV2: false,
+    });
+    let response = await fetchFn(url, { headers: spotifyPathfinderHeaders(token), signal: AbortSignal.timeout(15_000) });
+    if (response.status === 401) {
+      const refreshed = await getSpotifyWebPlayerToken(true, fetchFn);
+      response = await fetchFn(url, { headers: spotifyPathfinderHeaders(refreshed), signal: AbortSignal.timeout(15_000) });
     }
-
-    const page = (await pageResponse.json()) as any;
-    const items = Array.isArray(page.items) ? page.items : [];
+    if (!response.ok) throw new Error(`Spotify playlist request failed at offset ${offset} (HTTP ${response.status})`);
+    const payload = await response.json() as any;
+    if (Array.isArray(payload?.errors) && payload.errors.length) {
+      throw new Error(`Spotify playlist response error at offset ${offset}`);
+    }
+    const playlist = payload?.data?.playlistV2;
+    if (!playlist) throw new Error('Spotify did not return this public playlist');
+    if (offset === 0) {
+      title = String(playlist.name || title);
+      owner = String(playlist.ownerV2?.data?.name || owner);
+      expectedTotal = Math.max(0, Number(playlist.content?.totalCount) || 0);
+      const sources = playlist.images?.items?.[0]?.sources;
+      if (Array.isArray(sources)) {
+        const images = sources.filter((s: any) => typeof s?.url === 'string' && isValidArtworkUrl(s.url));
+        images.sort((a: any, b: any) => (Number(b.width) || 0) - (Number(a.width) || 0));
+        artworkUrl = images[0]?.url;
+      }
+    }
+    const items = Array.isArray(playlist.content?.items) ? playlist.content.items : [];
     if (items.length === 0) {
-      throw new Error(
-        `Spotify playlist pagination ended prematurely at ${offset}/${totalTracks}`,
-      );
+      if (offset < expectedTotal) throw new Error(`Spotify playlist is incomplete at ${offset}/${expectedTotal}`);
+      break;
     }
-
-    for (const entry of items) {
-      const track = entry?.track;
-      if (!track || typeof track.name !== 'string') continue;
-
-      const artists = Array.isArray(track.artists)
-        ? track.artists
-            .map((artist: any) => String(artist?.name || '').trim())
-            .filter(Boolean)
-        : [];
-      const albumArtists = Array.isArray(track.album?.artists)
-        ? track.album.artists
-            .map((artist: any) => String(artist?.name || '').trim())
-            .filter(Boolean)
-        : [];
-      const covers = Array.isArray(track.album?.images)
-        ? track.album.images.filter(
-            (image: any) =>
-              typeof image?.url === 'string' && isValidArtworkUrl(image.url),
-          )
-        : [];
-      covers.sort(
-        (a: any, b: any) => (Number(b.width) || 0) - (Number(a.width) || 0),
-      );
-
-      const releaseDate =
-        typeof track.album?.release_date === 'string'
-          ? track.album.release_date
-          : undefined;
-
-      tracks.push({
-        title: track.name,
-        artist: artists.join(', ') || 'Unknown Artist',
-        artists,
-        albumArtist: albumArtists[0] || artists[0],
-        album:
-          typeof track.album?.name === 'string' ? track.album.name : 'Single',
-        duration:
-          Number(track.duration_ms) > 0
-            ? Math.round(Number(track.duration_ms) / 1000)
-            : undefined,
-        artworkUrl: covers[0]?.url,
-        trackNumber: Number(track.track_number) || undefined,
-        totalTracks: Number(track.album?.total_tracks) || undefined,
-        discNumber: Number(track.disc_number) || undefined,
-        releaseDate,
-        releaseYear: releaseDate
-          ? Number(releaseDate.slice(0, 4)) || undefined
-          : undefined,
-        isrc:
-          typeof track.external_ids?.isrc === 'string'
-            ? track.external_ids.isrc
-            : undefined,
-        spotifyId: typeof track.id === 'string' ? track.id : undefined,
-        provenance: 'spotify',
-      });
+    for (let index = 0; index < items.length; index++) {
+      const slot = offset + index;
+      if (seenSlots.has(slot)) continue;
+      seenSlots.add(slot);
+      const raw = items[index]?.itemV2?.data;
+      const parsed = parseSpotifyPlaylistTrack(raw);
+      if (!parsed) continue;
+      const key = parsed.spotifyId || `${cleanString(parsed.artist)}::${cleanString(parsed.title)}`;
+      if (seenTrackIds.has(key)) continue;
+      seenTrackIds.add(key);
+      tracks.push(parsed);
     }
-
-    if (items.length < pageSize && offset + items.length < totalTracks) {
-      throw new Error(
-        `Spotify playlist pagination returned an incomplete page at ${offset}`,
-      );
+    offset += items.length;
+    if (offset >= expectedTotal || items.length < pageSize) {
+      if (offset < expectedTotal) throw new Error(`Spotify playlist pagination incomplete at ${offset}/${expectedTotal}`);
+      break;
     }
   }
-
-  return {
-    type: 'playlist',
-    id,
-    title: String(playlist.name || 'Spotify Playlist'),
-    artworkUrl: validImages[0]?.url,
-    totalTracks,
-    tracks,
-  };
+  return { type: 'playlist', id, title, artist: owner, artworkUrl, totalTracks: expectedTotal, tracks };
 }
 
 export async function resolveSpotifyEntity(
