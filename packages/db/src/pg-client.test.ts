@@ -31,6 +31,19 @@ function createFakePool(applied = new Map<string, string>()) {
   return { pool: pool as unknown as Pool, client, statements, applied };
 }
 
+describe('artist artwork schema', () => {
+  it('models verified provider provenance and refresh scheduling', () => {
+    const cfg = getTableConfig(schema.artists);
+    expect(cfg.columns.map((column) => column.name)).toContain('artwork_source');
+    expect(cfg.columns.map((column) => column.name)).toContain('artwork_source_url');
+    expect(cfg.columns.map((column) => column.name)).toContain('artwork_verified');
+    expect(cfg.columns.map((column) => column.name)).toContain('artwork_fetched_at');
+    expect(cfg.columns.map((column) => column.name)).toContain('artwork_refresh_after');
+    expect(cfg.columns.map((column) => column.name)).toContain('artwork_library_id');
+    expect(cfg.indexes.map((entry) => entry.config.name)).toContain('artists_artwork_refresh_idx');
+  });
+});
+
 describe('lyrics asset schema', () => {
   it('models language-aware lyric formats, revisions, and one active asset per variant', () => {
     const cfg = getTableConfig(schema.lyricAssets);
@@ -64,7 +77,7 @@ describe('lyrics asset schema', () => {
 describe('runMigrations', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('applies all numbered migrations 0000-0012 in order and records checksums', async () => {
+  it('applies all numbered migrations 0000-0013 in order and records checksums', async () => {
     const fake = createFakePool();
     await runMigrations(fake.pool);
 
@@ -82,6 +95,7 @@ describe('runMigrations', () => {
       '0010_guest_controller_download_admission.sql',
       '0011_music_catalog_foundation.sql',
       '0012_lyrics_asset_history.sql',
+      '0013_artist_artwork_metadata.sql',
     ]);
 
     const migrationSql = fake.statements.filter(
@@ -98,9 +112,10 @@ describe('runMigrations', () => {
         sql.startsWith('-- 0009_download_admission_limits.sql') ||
         sql.startsWith('-- 0010_guest_controller_download_admission.sql') ||
         sql.startsWith('-- 0011_music_catalog_foundation.sql') ||
-        sql.startsWith('-- 0012_lyrics_asset_history.sql'),
+        sql.startsWith('-- 0012_lyrics_asset_history.sql') ||
+        sql.startsWith('-- 0013_artist_artwork_metadata.sql'),
     );
-    expect(migrationSql).toHaveLength(13);
+    expect(migrationSql).toHaveLength(14);
 
     expect(fake.client.release).toHaveBeenCalledOnce();
     expect(fake.client.query).toHaveBeenCalledWith('SELECT pg_advisory_lock($1, $2)', [190352, 1]);
@@ -129,7 +144,8 @@ describe('runMigrations', () => {
           sql.startsWith('-- 0009_download_admission_limits.sql') ||
           sql.startsWith('-- 0010_guest_controller_download_admission.sql') ||
           sql.startsWith('-- 0011_music_catalog_foundation.sql') ||
-          sql.startsWith('-- 0012_lyrics_asset_history.sql'),
+          sql.startsWith('-- 0012_lyrics_asset_history.sql') ||
+          sql.startsWith('-- 0013_artist_artwork_metadata.sql'),
       ),
     ).toBe(false);
   });

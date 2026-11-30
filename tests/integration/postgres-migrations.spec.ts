@@ -273,7 +273,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
     });
   });
 
-  it('applies the complete schema (0000-0012) to an empty isolated schema and is safely repeatable', async () => {
+  it('applies the complete schema (0000-0013) to an empty isolated schema and is safely repeatable', async () => {
     await withIsolatedSchema(async (scoped) => {
       await runMigrations(scoped.pool);
 
@@ -324,7 +324,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const migrationCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(migrationCount.rows[0]?.count).toBe('13');
+      expect(migrationCount.rows[0]?.count).toBe('14');
 
       const replacementIndex = await scoped.query<{ indexname: string }>(
         `SELECT indexname FROM pg_indexes
@@ -341,6 +341,12 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
               ('users', 'public_id'),
               ('libraries', 'public_id'),
               ('artists', 'public_id'),
+              ('artists', 'artwork_source'),
+              ('artists', 'artwork_source_url'),
+              ('artists', 'artwork_verified'),
+              ('artists', 'artwork_fetched_at'),
+              ('artists', 'artwork_refresh_after'),
+              ('artists', 'artwork_library_id'),
               ('albums', 'public_id'),
               ('albums', 'musicbrainz_release_id'),
               ('albums', 'musicbrainz_release_group_id'),
@@ -360,7 +366,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
               ('lyric_assets', 'is_active')
             )`,
       );
-      expect(requiredColumns.rows).toHaveLength(20);
+      expect(requiredColumns.rows).toHaveLength(26);
 
       const pgConstraints = await scoped.query<{ conname: string; contype: string; def: string }>(
         `SELECT c.conname, c.contype::text AS contype, pg_get_constraintdef(c.oid) AS def
@@ -583,7 +589,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const repeatedCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(repeatedCount.rows[0]?.count).toBe('13');
+      expect(repeatedCount.rows[0]?.count).toBe('14');
     });
   });
 
@@ -611,7 +617,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
       const migrationCount = await scoped.query<{ count: string }>(
         'SELECT COUNT(*)::text AS count FROM schema_migrations',
       );
-      expect(migrationCount.rows[0]?.count).toBe('13');
+      expect(migrationCount.rows[0]?.count).toBe('14');
     });
   });
 
@@ -980,7 +986,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
     });
   });
 
-  it('upgrades a database with original 0000-0005 applied via runMigrations(), skips 0005 without checksum error, reconciles legacy rows, and enforces 0006-0012 idempotently', async () => {
+  it('upgrades a database with original 0000-0005 applied via runMigrations(), skips 0005 without checksum error, reconciles legacy rows, and enforces 0006-0013 idempotently', async () => {
     await withIsolatedSchema(async (scoped) => {
       await scoped.query(`
         CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -1060,6 +1066,7 @@ describe.skipIf(!databaseUrl)('PostgreSQL schema migrations', () => {
         '0010_guest_controller_download_admission.sql',
         '0011_music_catalog_foundation.sql',
         '0012_lyrics_asset_history.sql',
+        '0013_artist_artwork_metadata.sql',
       ]);
       const checksumByVersion = new Map(appliedRows.rows.map((r) => [r.version, r.checksum]));
       for (const file of priorFiles) {

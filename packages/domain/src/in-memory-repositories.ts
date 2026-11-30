@@ -942,9 +942,26 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
       id: this.store.data.counters.artist++,
       name: trimmed,
       artworkPath: null,
+      artworkSource: null,
+      artworkSourceUrl: null,
+      artworkVerified: false,
+      artworkFetchedAt: null,
+      artworkRefreshAfter: null,
+      artworkLibraryId: null,
+      musicbrainzId: null,
     };
     this.store.data.artists.push(created);
     return created;
+  }
+
+  async updateArtistMetadata(
+    id: number,
+    patch: Partial<Pick<ArtistRecord, 'artworkPath' | 'artworkSource' | 'artworkSourceUrl' | 'artworkVerified' | 'artworkFetchedAt' | 'artworkRefreshAfter' | 'artworkLibraryId' | 'musicbrainzId'>>,
+  ): Promise<ArtistRecord | null> {
+    const artist = this.store.data.artists.find((entry) => entry.id === id);
+    if (!artist) return null;
+    Object.assign(artist, patch);
+    return artist;
   }
 
   async getOrCreateAlbum(params: {

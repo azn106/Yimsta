@@ -9,7 +9,7 @@ import {
   parseArtists,
   isLrcContentValid,
 } from '@yimsta/shared';
-import { matchesSidecarLyricStem } from './library-paths.js';
+import { isPathWithinRoot, matchesSidecarLyricStem } from './library-paths.js';
 import type {
   SongDto,
   SongFilterQuery,
@@ -90,6 +90,10 @@ export interface CatalogRepositoryPort {
   updateLibraryScanTimestamp(id: number, at: Date): Promise<void>;
 
   getOrCreateArtist(name: string): Promise<ArtistRecord>;
+  updateArtistMetadata(
+    id: number,
+    patch: Partial<Pick<ArtistRecord, 'artworkPath' | 'artworkSource' | 'artworkSourceUrl' | 'artworkVerified' | 'artworkFetchedAt' | 'artworkRefreshAfter' | 'artworkLibraryId' | 'musicbrainzId'>>,
+  ): Promise<ArtistRecord | null>;
   getOrCreateAlbum(params: {
     artistId: number;
     title: string;
@@ -213,6 +217,26 @@ export class CatalogService {
     const full = path.resolve(this.artworkDir, safeBase);
     if (!full.startsWith(path.resolve(this.artworkDir))) return null;
     return fsSync.existsSync(full) ? full : null;
+  }
+
+  async resolveArtistArtworkFile(artist: ArtistRecord): Promise<string | null> {
+    if (!artist.artworkPath) return null;
+    if (!artist.artworkLibraryId) {
+      // Only old hash-based filenames belong to the shared artwork cache. A relative
+      // artist-folder path must never fall back to a same-named cache file.
+      if (artist.artworkPath.includes('/') || artist.artworkPath.includes('\\')) return null;
+      return this.resolveArtworkFile(artist.artworkPath);
+    }
+    const library = await this.repo.findLibraryById(artist.artworkLibraryId);
+    if (!library || path.isAbsolute(artist.artworkPath)) return null;
+    const resolved = path.resolve(library.path, artist.artworkPath);
+    if (!(await isPathWithinRoot(resolved, library.path))) return null;
+    try {
+      const stat = await fs.stat(resolved);
+      return stat.isFile() ? resolved : null;
+    } catch {
+      return null;
+    }
   }
 
   async toSongDto(song: SongRecord): Promise<SongDto> {

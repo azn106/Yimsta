@@ -76,10 +76,16 @@ export const artists = pgTable(
     artworkSource: text('artwork_source'),
     artworkSourceUrl: text('artwork_source_url'),
     artworkVerified: boolean('artwork_verified').notNull().default(false),
+    artworkFetchedAt: timestamp('artwork_fetched_at', { withTimezone: true }),
+    artworkRefreshAfter: timestamp('artwork_refresh_after', { withTimezone: true }),
+    artworkLibraryId: integer('artwork_library_id').references(() => libraries.id, { onDelete: 'set null' }),
     musicbrainzId: text('musicbrainz_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
+    index('artists_artwork_refresh_idx')
+      .on(table.artworkRefreshAfter)
+      .where(sql`${table.artworkRefreshAfter} IS NOT NULL`),
     uniqueIndex('artists_musicbrainz_uidx')
       .on(sql`LOWER(BTRIM(${table.musicbrainzId}))`)
       .where(sql`${table.musicbrainzId} IS NOT NULL AND BTRIM(${table.musicbrainzId}) <> ''`),
