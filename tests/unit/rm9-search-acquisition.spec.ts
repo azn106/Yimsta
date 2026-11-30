@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DefaultExternalResolver, matchSpotifyTrackToYouTube, resetSpotifyResolverCaches, resolveSpotifyPlaylist, scoreCandidate } from '@yimsta/domain';
+import { DefaultExternalResolver, matchSpotifyTrackToYouTube, resetSpotifyResolverCaches, resolveSpotifyPlaylist, searchSpotifyPlaylists, scoreCandidate } from '@yimsta/domain';
 
 describe('RM9 catalogue search and source matching', () => {
   it('uses upstream offsets and returns catalogue metadata without leaking raw YouTube videos', async () => {
@@ -146,71 +146,112 @@ describe('RM9 catalogue search and source matching', () => {
     expect(candidates.find((candidate) => candidate.id === 'lmnopqrstuv')?.isTopic).toBe(false);
   });
 
-  it('resolves Spotify playlists through the supported API with real offset pagination', async () => {
-    const oldId = process.env.SPOTIFY_CLIENT_ID;
-    const oldSecret = process.env.SPOTIFY_CLIENT_SECRET;
-    process.env.SPOTIFY_CLIENT_ID = 'test-client-id';
-    process.env.SPOTIFY_CLIENT_SECRET = 'test-client-secret';
+  it('resolves a public Spotify playlist anonymously and preserves playlist artwork separately', async () => {
     resetSpotifyResolverCaches();
-    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+    const calls: string[] = [];
+    const fetchFn = (async (input: RequestInfo | URL) => {
       const url = new URL(String(input));
-      if (url.hostname === 'accounts.spotify.com') {
-        return new Response(JSON.stringify({ access_token: 'test-access-token', expires_in: 3600 }), { status: 200 });
+      calls.push(url.toString());
+      if (url.hostname === 'open.spotify.com') {
+        return new Response(`<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+          props: { pageProps: { state: { settings: { session: {
+            accessToken: 'anonymous-token',
+            accessTokenExpirationTimestampMs: Date.now() + 600_000,
+          } } } } },
+        })}</script>`, { status: 200 });
       }
-      if (url.pathname === '/v1/playlists/test-playlist') {
-        return new Response(JSON.stringify({ name: 'Test Playlist', images: [], tracks: { total: 101 } }), { status: 200 });
-      }
-      if (url.pathname === '/v1/playlists/test-playlist/tracks') {
-        const offset = Number(url.searchParams.get('offset') || 0);
-        const count = offset === 0 ? 100 : 1;
-        const items = Array.from({ length: count }, (_, index) => ({
-          track: {
-            id: `track-${offset + index}`,
-            name: `Song ${offset + index}`,
-            artists: [{ name: 'Artist' }],
-            album: { name: 'Album', artists: [{ name: 'Artist' }], release_date: '2020-01-01', total_tracks: 12, images: [] },
-            duration_ms: 180000,
-            track_number: (offset + index) % 12 + 1,
-            disc_number: 1,
-            external_ids: { isrc: 'USABC2000001' },
-          },
-        }));
-        return new Response(JSON.stringify({ items, total: 101, offset, limit: 100 }), { status: 200 });
+      if (url.hostname === 'api-partner.spotify.com') {
+        return new Response(JSON.stringify({ data: { playlistV2: {
+          uri: 'spotify:playlist:pl123',
+          name: 'Chill Mix',
+          ownerV2: { data: { name: 'Playlist Owner' } },
+          images: { items: [{ sources: [{ url: 'https://i.scdn.co/image/PLAYLIST_COVER_DO_NOT_USE', width: 640 }] }] },
+          content: { totalCount: 1, items: [{
+            uid: 'slot-1',
+            itemV2: { data: {
+              __typename: 'Track',
+              uri: 'spotify:track:t1',
+              name: 'Snooze',
+              trackDuration: { totalMilliseconds: 202000 },
+              trackNumber: 3,
+              artists: { items: [{ profile: { name: 'SZA' } }] },
+              albumOfTrack: {
+                name: 'SOS',
+                date: { isoString: '2022-12-09T00:00:00Z' },
+                tracks: { totalCount: 23 },
+                coverArt: { sources: [{ url: 'https://i.scdn.co/image/TRACK_SOS_COVER', width: 640 }] },
+              },
+            } },
+          }] },
+        } } }), { status: 200 });
       }
       return new Response('{}', { status: 404 });
-    });
+    }) as typeof fetch;
 
-    try {
-      const playlist = await resolveSpotifyPlaylist('test-playlist', fetchFn as typeof fetch);
-      expect(playlist.title).toBe('Test Playlist');
-      expect(playlist.tracks).toHaveLength(101);
-      expect(playlist.tracks[100]).toMatchObject({ title: 'Song 100', artist: 'Artist', album: 'Album', isrc: 'USABC2000001' });
-      const trackOffsets = fetchFn.mock.calls
-        .map(([input]) => new URL(String(input)))
-        .filter((url) => url.pathname.endsWith('/tracks'))
-        .map((url) => url.searchParams.get('offset'));
-      expect(trackOffsets).toEqual(['0', '100']);
-      expect(fetchFn.mock.calls.some(([input]) => String(input).includes('api-partner.spotify.com'))).toBe(false);
-    } finally {
-      if (oldId === undefined) delete process.env.SPOTIFY_CLIENT_ID;
-      else process.env.SPOTIFY_CLIENT_ID = oldId;
-      if (oldSecret === undefined) delete process.env.SPOTIFY_CLIENT_SECRET;
-      else process.env.SPOTIFY_CLIENT_SECRET = oldSecret;
-      resetSpotifyResolverCaches();
-    }
+    const playlist = await resolveSpotifyPlaylist('pl123', fetchFn);
+    expect(playlist).toMatchObject({ title: 'Chill Mix', artist: 'Playlist Owner', totalTracks: 1 });
+    expect(playlist.artworkUrl).toBe('https://i.scdn.co/image/PLAYLIST_COVER_DO_NOT_USE');
+    expect(playlist.tracks).toHaveLength(1);
+    expect(playlist.tracks[0]).toMatchObject({
+      title: 'Snooze',
+      artist: 'SZA',
+      album: 'SOS',
+      artworkUrl: 'https://i.scdn.co/image/TRACK_SOS_COVER',
+    });
+    expect(calls.some((url) => url.includes('accounts.spotify.com'))).toBe(false);
+    expect(calls.some((url) => url.includes('/v1/playlists/'))).toBe(false);
+    resetSpotifyResolverCaches();
   });
 
-  it('does not fall back to embedded Spotify web-player credentials when API credentials are absent', async () => {
+  it('searches public Spotify playlists anonymously by name', async () => {
+    resetSpotifyResolverCaches();
+    const fetchFn = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.hostname === 'open.spotify.com') {
+        return new Response(`<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+          props: { pageProps: { state: { settings: { session: {
+            accessToken: 'anonymous-token',
+            accessTokenExpirationTimestampMs: Date.now() + 600_000,
+          } } } } },
+        })}</script>`, { status: 200 });
+      }
+      if (url.hostname === 'api-partner.spotify.com') {
+        return new Response(JSON.stringify({ data: { searchV2: { playlists: { items: [{
+          data: {
+            uri: 'spotify:playlist:public123',
+            name: 'Road Trip Mix',
+            ownerV2: { data: { name: 'Public Owner' } },
+            images: { items: [{ sources: [{ url: 'https://i.scdn.co/image/cover', width: 640 }] }] },
+            content: { totalCount: 42 },
+          },
+        }] } } } }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    const results = await searchSpotifyPlaylists('road trip', 5, fetchFn);
+    expect(results).toEqual([expect.objectContaining({
+      id: 'public123',
+      title: 'Road Trip Mix',
+      owner: 'Public Owner',
+      artworkUrl: 'https://i.scdn.co/image/cover',
+      totalTracks: 42,
+      sourceUrl: 'https://open.spotify.com/playlist/public123',
+    })]);
+    resetSpotifyResolverCaches();
+  });
+
+  it('does not require or call Spotify OAuth credentials', async () => {
     const oldId = process.env.SPOTIFY_CLIENT_ID;
     const oldSecret = process.env.SPOTIFY_CLIENT_SECRET;
     delete process.env.SPOTIFY_CLIENT_ID;
     delete process.env.SPOTIFY_CLIENT_SECRET;
     resetSpotifyResolverCaches();
-    const fetchFn = vi.fn();
+    const fetchFn = vi.fn(async () => new Response('<html></html>', { status: 200 }));
     try {
       await expect(resolveSpotifyPlaylist('test-playlist', fetchFn as typeof fetch))
-        .rejects.toThrow('requires SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET');
-      expect(fetchFn).not.toHaveBeenCalled();
+        .rejects.toThrow('did not expose its session payload');
+      expect(fetchFn).toHaveBeenCalledTimes(1);
     } finally {
       if (oldId === undefined) delete process.env.SPOTIFY_CLIENT_ID;
       else process.env.SPOTIFY_CLIENT_ID = oldId;
