@@ -860,9 +860,9 @@ export function parseDurationSeconds(text?: string): number {
 }
 
 function isTopicChannel(uploader: string, targetArtist: string): boolean {
-  const cleanUploader = cleanString(uploader).replace(/\\btopic\\b/g, '').trim();
+  const cleanUploader = cleanString(uploader).replace(/\btopic\b/g, '').trim();
   const cleanTarget = cleanString(targetArtist);
-  return Boolean(cleanTarget && cleanUploader && cleanUploader === cleanTarget && /\\btopic\\b/i.test(uploader));
+  return Boolean(cleanTarget && cleanUploader && cleanUploader === cleanTarget && /\btopic\b/i.test(uploader));
 }
 
 function isOfficialArtistOrLabel(uploader: string, targetArtist: string): boolean {
@@ -870,8 +870,8 @@ function isOfficialArtistOrLabel(uploader: string, targetArtist: string): boolea
   if (!cleanTarget) return false;
   const cleanUploader = cleanString(
     uploader.replace(/([a-z])([A-Z])/g, '$1 $2')
-      .replace(/\\bvevo\\b/gi, '')
-      .replace(/\\bofficial\\b/gi, ''),
+      .replace(/\bvevo\b/gi, '')
+      .replace(/\bofficial\b/gi, ''),
   ).trim();
   // A label-wide channel is not proof that it represents the requested artist.
   // Only an artist-named channel (including its VEVO/Official suffix) is verified.
