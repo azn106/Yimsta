@@ -1279,13 +1279,17 @@ export class InMemoryCatalogRepository implements CatalogRepositoryPort {
     return { playlist: pl, songIds, sharedUserIds };
   }
 
-  async createPlaylist(userId: number, name: string, description?: string | null): Promise<PlaylistRecord> {
+  async createPlaylist(userId: number, name: string, description?: string | null, options?: { isPublic?: boolean; coverPath?: string | null; sourceType?: string | null; sourceId?: string | null }): Promise<PlaylistRecord> {
     const now = new Date();
     const pl: PlaylistRecord = {
       id: this.store.data.counters.playlist++,
       userId,
       name,
       description: description ?? null,
+      isPublic: options?.isPublic ?? false,
+      coverPath: options?.coverPath ?? null,
+      sourceType: options?.sourceType ?? null,
+      sourceId: options?.sourceId ?? null,
       createdAt: now,
       updatedAt: now,
     };

@@ -23,12 +23,13 @@ import type { Request, Response } from 'express';
 import {
   AddPlaylistSongsSchema,
   CreateLibrarySchema,
+  SpotifyPlaylistImportSchema,
   CreatePlaylistSchema,
   SharePlaylistSchema,
   SongFilterQuerySchema,
   UpdatePlaylistSchema,
 } from '@yimsta/contracts';
-import { DomainAuthError, searchSpotifyPlaylists } from '@yimsta/domain';
+import { DomainAuthError, resolveSpotifyEntity, searchSpotifyPlaylists } from '@yimsta/domain';
 import { extractGuestToken, requireAdmin, requireUser, tryOptionalUser } from '../runtime/auth-guards.js';
 import { YIMSTA_CONTEXT, type YimstaContext } from '../runtime/yimsta-context.js';
 
@@ -384,6 +385,75 @@ export class CatalogController {
   async listAlbums(@Req() req: Request) {
     await requireUser(this.ctx, req);
     return { albums: await this.ctx.catalogRepo.listAlbums() };
+  }
+
+  @Post('spotify/playlists/import')
+  async importSpotifyPlaylist(@Req() req: Request, @Body() body: unknown) {
+    const user = await requireUser(this.ctx, req);
+    const input = SpotifyPlaylistImportSchema.parse(body);
+    const rate = this.ctx.rateLimiter.consume(`spotify-playlist-import:${req.ip ?? 'local'}`);
+    if (!rate.allowed) throw new BadRequestException('Spotify playlist import rate limit exceeded');
+
+    let entity;
+    try {
+      entity = await resolveSpotifyEntity(input.url);
+    } catch (error) {
+      throw new BadRequestException(error instanceof Error ? error.message : 'Spotify playlist could not be resolved');
+    }
+    if (entity.type !== 'playlist' || !entity.id) {
+      throw new BadRequestException('The supplied Spotify URL must identify a playlist');
+    }
+    if (entity.tracks.length === 0) {
+      throw new BadRequestException('The Spotify playlist contains no retrievable tracks');
+    }
+    if (entity.tracks.length > 100) {
+      throw new BadRequestException('This import currently supports up to 100 retrievable tracks per playlist');
+    }
+
+    const playlist = await this.ctx.catalogRepo.createPlaylist(
+      user.sub,
+      entity.title,
+      `Imported from Spotify by ${entity.artist ?? 'unknown owner'}`,
+      {
+        isPublic: false,
+        coverPath: entity.artworkUrl ?? null,
+        sourceType: 'spotify',
+        sourceId: entity.id,
+      },
+    );
+    try {
+      const libraries = await this.ctx.catalogRepo.listLibraries();
+      const result = await this.ctx.pipelineService.createDownloadJob({
+        userId: user.sub,
+        defaultLibraryId: libraries[0]?.id ?? 1,
+        request: {
+          urlOrQuery: input.url,
+          playlistId: playlist.id,
+          playlistName: entity.title,
+          tracks: entity.tracks.map((track) => ({
+            title: track.title,
+            artist: track.artist || 'Unknown Artist',
+            artists: track.artists,
+            album: track.album,
+            duration: track.duration ?? 0,
+            trackNumber: track.trackNumber,
+            totalTracks: track.totalTracks,
+            discNumber: track.discNumber,
+            releaseYear: track.releaseYear,
+            releaseDate: track.releaseDate,
+            isrc: track.isrc,
+            spotifyId: track.spotifyId,
+            provenance: 'spotify',
+            spotifyUrl: track.spotifyId ? `https://open.spotify.com/track/${track.spotifyId}` : undefined,
+            artworkUrl: track.artworkUrl,
+          })),
+        },
+      });
+      return { playlist, job: result.job, tracks: result.tracks };
+    } catch (error) {
+      await this.ctx.catalogRepo.deletePlaylist(playlist.id, user.sub);
+      throw error;
+    }
   }
 
   @Get('spotify/playlists/search')

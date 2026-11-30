@@ -1903,6 +1903,10 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
       userId: r.user_id,
       name: r.name,
       description: r.description,
+      isPublic: Boolean(r.is_public),
+      coverPath: r.cover_path ?? null,
+      sourceType: r.source_type ?? null,
+      sourceId: r.source_id ?? null,
       createdAt: new Date(r.created_at),
       updatedAt: new Date(r.updated_at),
       songCount: r.song_count,
@@ -1933,6 +1937,10 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
         userId: p.user_id,
         name: p.name,
         description: p.description,
+        isPublic: Boolean(p.is_public),
+        coverPath: p.cover_path ?? null,
+        sourceType: p.source_type ?? null,
+        sourceId: p.source_id ?? null,
         createdAt: new Date(p.created_at),
         updatedAt: new Date(p.updated_at),
       },
@@ -1945,10 +1953,11 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
     userId: number,
     name: string,
     description?: string | null,
+    options?: { isPublic?: boolean; coverPath?: string | null; sourceType?: string | null; sourceId?: string | null },
   ): Promise<PlaylistRecord> {
     const res = await this.db.query(
-      'INSERT INTO playlists (user_id, name, description) VALUES ($1, $2, $3) RETURNING *',
-      [userId, name, description ?? null],
+      'INSERT INTO playlists (user_id, name, description, is_public, cover_path, source_type, source_id) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *',
+      [userId, name, description ?? null, options?.isPublic ?? false, options?.coverPath ?? null, options?.sourceType ?? null, options?.sourceId ?? null],
     );
     const p = res.rows[0];
     return {
@@ -1956,6 +1965,10 @@ export class PgCatalogRepository implements CatalogRepositoryPort {
       userId: p.user_id,
       name: p.name,
       description: p.description,
+      isPublic: Boolean(p.is_public),
+      coverPath: p.cover_path ?? null,
+      sourceType: p.source_type ?? null,
+      sourceId: p.source_id ?? null,
       createdAt: new Date(p.created_at),
       updatedAt: new Date(p.updated_at),
     };

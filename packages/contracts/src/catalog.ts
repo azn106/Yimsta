@@ -12,6 +12,11 @@ export const CreatePlaylistSchema = z.object({
 });
 export type CreatePlaylistRequest = z.infer<typeof CreatePlaylistSchema>;
 
+export const SpotifyPlaylistImportSchema = z.object({
+  url: z.string().trim().min(1).max(500),
+});
+export type SpotifyPlaylistImportRequest = z.infer<typeof SpotifyPlaylistImportSchema>;
+
 export const UpdatePlaylistSchema = z.object({
   name: z.string().trim().min(1).max(100).optional(),
   description: z.string().trim().max(500).optional().nullable(),
