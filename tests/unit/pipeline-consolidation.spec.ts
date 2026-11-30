@@ -110,7 +110,7 @@ describe('Stages 3/4/5/7: Pipeline Consolidation Regression Suite', () => {
       }
       if (url.hostname === 'api-partner.spotify.com') {
         return new Response(JSON.stringify({ data: { playlistV2: {
-          uri: 'spotify:playlist:pl123',
+          uri: 'spotify:playlist:3cEYpjA9oz9GiPac4AsH4n',
           name: 'Chill Mix',
           ownerV2: { data: { name: 'Playlist Owner' } },
           images: { items: [{ sources: [{ url: 'https://i.scdn.co/image/PLAYLIST_COVER_DO_NOT_USE', width: 640 }] }] },
@@ -136,7 +136,7 @@ describe('Stages 3/4/5/7: Pipeline Consolidation Regression Suite', () => {
       return new Response('{}', { status: 404 });
     }) as typeof fetch;
 
-    const playlist = await resolveSpotifyPlaylist('pl123', spotifyFetch);
+    const playlist = await resolveSpotifyPlaylist('3cEYpjA9oz9GiPac4AsH4n', spotifyFetch);
     expect(playlist.tracks).toHaveLength(1);
     expect(playlist.tracks[0]).toMatchObject({
       title: 'Snooze',
