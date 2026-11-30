@@ -430,80 +430,6 @@ export async function getSpotifyWebPlayerToken(
   return data.access_token;
 }
 
-function parsePathfinderItems(
-  items: any[],
-  offset: number,
-  allTracks: SpotifyResolvedTrack[],
-  seenSlots: Set<number>,
-  seenUids?: Set<string>,
-): SpotifyResolvedTrack[] {
-  const result: SpotifyResolvedTrack[] = [];
-
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    const slotIndex = offset + i;
-    if (seenSlots.has(slotIndex)) continue;
-    seenSlots.add(slotIndex);
-
-    const itemUid = item?.uid;
-    if (itemUid && seenUids) {
-      if (seenUids.has(itemUid)) continue;
-      seenUids.add(itemUid);
-    }
-
-    const t = item?.itemV2?.data;
-    if (!t || t.__typename !== 'Track') continue;
-
-    const spotifyId = t.uri ? String(t.uri).replace('spotify:track:', '') : undefined;
-    const title = t.name || 'Unknown Title';
-    const artistsList: string[] =
-      t.artists?.items?.map((a: any) => a.profile?.name).filter(Boolean) || [];
-    const artist = artistsList.join(', ') || 'Unknown Artist';
-
-    // CRITICAL: NEVER assign playlist name or playlist artwork as track album/artwork!
-    const album = t.albumOfTrack?.name || 'Single';
-    const sources: any[] = t.albumOfTrack?.coverArt?.sources || [];
-    const bestSource = sources
-      .filter((s) => s?.url && isValidArtworkUrl(s.url))
-      .sort((a, b) => (Number(b.width) || 0) - (Number(a.width) || 0))[0];
-    const artworkUrl = bestSource?.url;
-
-    const releaseDateRaw =
-      typeof t.albumOfTrack?.date?.isoString === 'string' ? t.albumOfTrack.date.isoString : undefined;
-    let releaseYear: number | undefined;
-    if (releaseDateRaw) {
-      releaseYear = new Date(releaseDateRaw).getFullYear();
-    }
-
-    let duration: number | undefined;
-    if (t.trackDuration?.totalMilliseconds) {
-      duration = Math.round(t.trackDuration.totalMilliseconds / 1000);
-    }
-
-    result.push({
-      title,
-      artist,
-      artists: artistsList.length > 0 ? artistsList : [artist],
-      albumArtist: artistsList[0] || artist,
-      album,
-      duration,
-      artworkUrl,
-      releaseYear,
-      releaseDate: releaseDateRaw ? releaseDateRaw.slice(0, 10) : undefined,
-      trackNumber: typeof t.trackNumber === 'number' ? t.trackNumber : allTracks.length + result.length + 1,
-      totalTracks:
-        typeof t.albumOfTrack?.tracks?.totalCount === 'number'
-          ? t.albumOfTrack.tracks.totalCount
-          : undefined,
-      discNumber: t.discNumber || 1,
-      spotifyId,
-      provenance: 'spotify',
-    });
-  }
-
-  return result;
-}
-
 export async function resolveSpotifyTrack(
   id: string,
   fetchFn: typeof fetch = fetch,
@@ -1751,6 +1677,6 @@ export class DefaultExternalResolver implements ExternalResolverPort {
     }
 
 
-    return results.slice(offset, offset + limit);
+    return results.slice(0, limit);
   }
 }
