@@ -92,7 +92,7 @@ jobs:
           cp .env.example .env
           docker compose config --quiet
       - name: Build backend API and worker container images
-        run: docker compose build api worker
+        run: docker compose build api worker web
       - name: Smoke-test PostgreSQL, Redis, API, and Caddy startup
         run: |
           # The production Compose file expects this external network to be
@@ -116,7 +116,8 @@ jobs:
           test "$CADDY_HEALTH" = "healthy"
           curl --fail --silent --show-error http://127.0.0.1:80/api/health
           ROOT_STATUS="$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:80/)"
-          test "$ROOT_STATUS" = "404"
+          test "$ROOT_STATUS" = "200"
+          curl --fail --silent --show-error http://127.0.0.1:80/ | grep -q '<title>Yimsta · Management</title>'
           curl --fail --silent --show-error http://127.0.0.1:80/api/docs.json > /dev/null
           docker compose down --volumes --remove-orphans
 
