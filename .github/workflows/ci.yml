@@ -87,13 +87,13 @@ jobs:
         run: |
           python3 -m py_compile apps/audio-engine/server.py apps/audio-engine/demucs_runner.py apps/audio-engine/transcoder.py
           python3 apps/audio-engine/tests/test_audio_engine.py -v
-      - name: Validate Docker Compose configuration
+      - name: Validate management UI JavaScript\n        run: node --check apps/web/app.js\n      - name: Validate Docker Compose configuration
         run: |
           cp .env.example .env
           docker compose config --quiet
-      - name: Build backend API and worker container images
+      - name: Build API, worker, and management UI container images
         run: docker compose build api worker web
-      - name: Smoke-test PostgreSQL, Redis, API, and Caddy startup
+      - name: Smoke-test PostgreSQL, Redis, API, Caddy, and management UI startup
         run: |
           # The production Compose file expects this external network to be
           # provisioned by the host's Cloudflare Tunnel setup. CI creates it
