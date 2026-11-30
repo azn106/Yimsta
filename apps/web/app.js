@@ -62,7 +62,7 @@ async function runSongAction(action,id){
    const choices=playlists.map((p,i)=>i+': '+p.name).join('\\n');const selected=prompt('Choose playlist by number:\\n'+choices,'0');if(selected===null)return;const p=playlists[Number(selected)];if(!p)throw new Error('Invalid playlist selection.');await api('/playlists/'+p.id+'/songs',{method:'POST',body:JSON.stringify({songIds:[id]})});alert('Added to '+p.name);return;
   }
   if(action==='lyrics-lrc'||action==='lyrics-elrc'){
-   const format=action==='lyrics-lrc'?'lrc':'elrc';const lyric=await api('/songs/'+id+'/lyrics');const content=lyric[format]||'';const edited=await editTextDialog('Edit '+format.toUpperCase()+' · '+song.title,content);if(edited===null)return;await api('/songs/'+id+'/lyrics',{method:'PUT',body:JSON.stringify({format,content:edited})});await renderPage();return;
+   const format=action==='lyrics-lrc'?'lrc':'elrc';const lyric=await api('/songs/'+id+'/lyrics');const content=lyric[format]||'';const edited=await editTextDialog('Edit '+format.toUpperCase()+' · '+song.title,content);if(edited===null)return;if(!edited.trim())throw new Error('Lyrics cannot be saved empty. The current API does not provide a clear-lyrics action.');await api('/songs/'+id+'/lyrics',{method:'PUT',body:JSON.stringify({format,content:edited})});await renderPage();return;
   }
   if(action==='replace-audio'){
    const url=prompt('YouTube video URL for the replacement audio:');if(!url?.trim())return;const res=await api('/songs/'+id+'/replace-audio',{method:'POST',body:JSON.stringify({youtubeUrl:url.trim(),reSeparateInstrumental:true,refetchLyrics:false})});alert('Audio replacement job queued: '+(res.job?.id||'submitted'));return;
