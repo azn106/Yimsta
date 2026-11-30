@@ -4,8 +4,6 @@
   }
 }
 
-# Backend-only ingress. The independent Yimsta frontend calls the API and
-# Socket.IO endpoints; this service never hosts frontend assets.
 :80 {
   encode gzip zstd
 
@@ -15,6 +13,6 @@
   }
 
   handle {
-    respond "Yimsta backend API. See /api/docs for the OpenAPI documentation." 404
+    reverse_proxy web:80
   }
 }
