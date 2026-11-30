@@ -144,4 +144,27 @@ describe('ArtistArtworkProviders', () => {
     expect(Math.abs(starts[1]! - starts[0]!)).toBeGreaterThanOrEqual(990);
   });
 
+
+  it('propagates provider rate limits and server failures for BullMQ retry', async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({ error: 'temporarily unavailable' }, 503));
+    const providers = new ArtistArtworkProviders({
+      fanartTvApiKey: 'test-project-key',
+      fetchImpl,
+    });
+
+    await expect(providers.findPortrait(MBID)).rejects.toThrow('HTTP 503');
+  });
+
+  it('does not convert network failures into a permanent no-artwork result', async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new Error('network unavailable');
+    });
+    const providers = new ArtistArtworkProviders({
+      fanartTvApiKey: 'test-project-key',
+      fetchImpl,
+    });
+
+    await expect(providers.findPortrait(MBID)).rejects.toThrow('network unavailable');
+  });
+
 });
