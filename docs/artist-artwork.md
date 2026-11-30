@@ -1,6 +1,6 @@
 # Artist artwork pipeline (RM7)
 
-Yimsta resolves an artist's identity through MusicBrainz before requesting artwork. A MusicBrainz match is accepted only when there is one exact normalized artist-name match with a score of at least 95; ambiguous same-name matches are rejected. MusicBrainz requests use a descriptive User-Agent and are rate-limited to at most one request per second. The artwork queue has global concurrency 1 so multiple worker instances do not exceed that limit.
+Yimsta resolves an artist's identity through MusicBrainz before requesting artwork. A MusicBrainz match is accepted only when there is one exact normalized artist-name match with a score of at least 95; ambiguous same-name matches are rejected. MusicBrainz requests use a descriptive User-Agent and acquire a shared Redis `SET NX PX` request lease at the HTTP request boundary. The lease is held for the configured interval plus a network-scheduling safety margin, so the limit applies across worker processes and also spaces multiple MusicBrainz lookups made by one artwork job. Redis failures fail closed: Yimsta does not bypass the provider limit with a process-local fallback. The artwork queue also retains global concurrency 1 to avoid unnecessary concurrent artwork jobs; queue concurrency is not relied on as the provider rate limiter.
 
 ## Provider order
 
