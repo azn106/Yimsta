@@ -333,7 +333,7 @@ export class YtDlpTrackExecutor implements TrackDownloadExecutor {
       }
       sourceArg = check.canonicalUrl;
     } else {
-      sourceArg = `ytsearch1:${params.track.artist} ${params.track.title} audio`;
+      throw new Error('No verified YouTube recording URL was resolved for this track');
     }
 
     const bin = fsSync.existsSync(this.ytdlpBinPath) ? this.ytdlpBinPath : 'yt-dlp';
@@ -1153,10 +1153,15 @@ export class TrackPipelineProcessor {
             effectiveYoutubeUrl = matched.candidate.url;
           }
         } catch (matchErr) {
+          if (abortController.signal.aborted) throw new JobCancelledError(track.id);
           this.deps.logger.warn(
             { trackJobId, err: matchErr },
-            'YouTube scorer fallback; delegating search to executor',
+            'Verified YouTube source matching failed',
           );
+          throw new Error('Unable to verify a matching YouTube recording for this track', { cause: matchErr });
+        }
+        if (!effectiveYoutubeUrl) {
+          throw new Error('No sufficiently confident YouTube recording match was found');
         }
       }
 
