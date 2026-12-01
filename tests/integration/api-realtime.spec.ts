@@ -366,6 +366,40 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
     expect(reaped).toContain(roomAId);
   });
 
+  it('keeps socket room context when a client requests to leave a different room', async () => {
+    const created = await request(httpServer)
+      .post('/api/karaoke/sessions')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'Mismatched Leave Room' })
+      .expect(201);
+    const sessionId: string = created.body.session.id;
+
+    const socket = ioClient(`${baseUrl}/karaoke`, {
+      auth: { token: adminToken },
+      transports: ['websocket'],
+    });
+    await new Promise<void>((resolve, reject) => {
+      socket.once('connect', resolve);
+      socket.once('connect_error', reject);
+    });
+
+    const joined = await new Promise<any>((resolve) =>
+      socket.emit('room:join', { sessionId, role: 'stage' }, resolve),
+    );
+    expect(joined.ok).toBe(true);
+
+    // A leave request for another room must not remove the active room context.
+    socket.emit('room:leave', { sessionId: 'not-the-joined-room' });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    const heartbeat = await new Promise<any>((resolve) =>
+      socket.emit('host:heartbeat', { sessionId, fenceToken: joined.fenceToken }, resolve),
+    );
+    expect(heartbeat.ok).toBe(true);
+
+    socket.disconnect();
+  });
+
   it('delivers worker outbox events idempotently to promote queued downloads to playing', async () => {
     const createRoom = await request(httpServer)
       .post('/api/karaoke/sessions')

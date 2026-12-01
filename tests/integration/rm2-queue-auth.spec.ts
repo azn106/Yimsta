@@ -269,6 +269,80 @@ describe('RM2 HTTP & Socket.IO Room Queue Authorisation Integration Suite', () =
       .expect(200);
   });
 
+  it('removes a former host socket from room membership after host authority transfers', async () => {
+    const created = await request(httpServer)
+      .post('/api/karaoke/sessions')
+      .set('Authorization', `Bearer ${hostAToken}`)
+      .send({ name: 'Host Transfer Socket Room' })
+      .expect(201);
+    const roomId: string = created.body.session.id;
+
+    const hostA = await handle.ctx.usersRepo.findByUsername('hosta');
+    const hostB = await handle.ctx.usersRepo.findByUsername('hostb');
+    expect(hostA).not.toBeNull();
+    expect(hostB).not.toBeNull();
+
+    const formerHostSocket = ioClient(`${baseUrl}/karaoke`, {
+      auth: { token: hostAToken },
+      transports: ['websocket'],
+    });
+    await new Promise<void>((resolve, reject) => {
+      formerHostSocket.once('connect', resolve);
+      formerHostSocket.once('connect_error', reject);
+    });
+
+    const formerHostJoin = await emitJoin(formerHostSocket, roomId, 'host_remote');
+    expect(formerHostJoin.ok).toBe(true);
+
+    await handle.ctx.sessionCoordinator.transferHost({
+      sessionId: roomId,
+      newHostUserId: hostB!.id,
+      actingUserId: hostA!.id,
+      actingUserRole: 'user',
+      expectedFenceToken: formerHostJoin.fenceToken,
+    });
+
+    let formerHostReceivedState = false;
+    formerHostSocket.on('room:state', () => {
+      formerHostReceivedState = true;
+    });
+
+    // Session-state publication must prune the former host before broadcasting.
+    await handle.ctx.onSessionStateChanged?.(roomId);
+    expect(formerHostReceivedState).toBe(false);
+
+    const formerHostHeartbeat = await new Promise<any>((resolve) =>
+      formerHostSocket.emit(
+        'host:heartbeat',
+        { sessionId: roomId, fenceToken: formerHostJoin.fenceToken },
+        resolve,
+      ),
+    );
+    expect(formerHostHeartbeat.ok).toBe(false);
+
+    const newHostSocket = ioClient(`${baseUrl}/karaoke`, {
+      auth: { token: hostBToken },
+      transports: ['websocket'],
+    });
+    await new Promise<void>((resolve, reject) => {
+      newHostSocket.once('connect', resolve);
+      newHostSocket.once('connect_error', reject);
+    });
+
+    const newHostJoin = await emitJoin(newHostSocket, roomId, 'host_remote');
+    expect(newHostJoin.ok).toBe(true);
+
+    const newHostState = new Promise<unknown>((resolve) =>
+      newHostSocket.once('room:state', resolve),
+    );
+    await handle.ctx.onSessionStateChanged?.(roomId);
+    await newHostState;
+    expect(formerHostReceivedState).toBe(false);
+
+    formerHostSocket.disconnect();
+    newHostSocket.disconnect();
+  });
+
   it('enforces dual-credential non-host user room membership, singerName pinning, queued-only guest delete, and read-only display role', async () => {
     const createRoom = await request(httpServer)
       .post('/api/karaoke/sessions')
