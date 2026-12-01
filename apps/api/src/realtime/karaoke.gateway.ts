@@ -499,9 +499,12 @@ export class KaraokeGateway implements OnGatewayInit, OnGatewayConnection, OnGat
     @MessageBody() payload: unknown,
   ): Promise<void> {
     const parsed = SocketRoomLeaveSchema.safeParse(payload);
-    if (parsed.success) {
-      await client.leave(this.roomChannel(parsed.data.sessionId));
+    const joined = this.socketRoom.get(client.id);
+    if (!parsed.success || !joined || parsed.data.sessionId !== joined.sessionId) {
+      return;
     }
+
+    await client.leave(this.roomChannel(joined.sessionId));
     this.socketRoom.delete(client.id);
   }
 
@@ -632,6 +635,29 @@ export class KaraokeGateway implements OnGatewayInit, OnGatewayConnection, OnGat
           sessionId,
           !this.ctx.coordination.isRedisHealthy(),
         ));
+
+      // A user socket may remain connected after host authority is transferred.
+      // Remove it from the room before broadcasting the new state so the former
+      // host cannot continue receiving room updates through stale membership.
+      const channel = this.roomChannel(sessionId);
+      // fetchSockets() uses the configured Socket.IO adapter, so this also
+      // reaches sockets connected to other API instances.
+      const roomSockets = await this.server.in(channel).fetchSockets();
+      for (const client of roomSockets) {
+        const identity = (client.data as { yimstaIdentity?: SocketIdentity } | undefined)
+          ?.yimstaIdentity;
+        if (
+          identity?.kind !== 'user' ||
+          identity.userId === state.session.hostUserId ||
+          identity.userRole === 'admin'
+        ) {
+          continue;
+        }
+
+        await Promise.resolve(client.leave(channel)).catch(() => {});
+        this.socketRoom.delete(client.id);
+      }
+
       if (state.session.status === 'closed') {
         this.server.to(this.roomChannel(sessionId)).emit('room:closed', {
           sessionId,
