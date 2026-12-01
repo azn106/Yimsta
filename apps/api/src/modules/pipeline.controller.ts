@@ -55,8 +55,9 @@ export class PipelineController {
     }
 
     const input = ResolveQuerySchema.parse(body);
-    const tracks = await this.ctx.pipelineService.resolve(input.query, input.limit, input.offset);
-    return { tracks };
+    const tracks = await this.ctx.pipelineService.resolve(input.query, input.limit + 1, input.offset);
+    const hasMore = tracks.length > input.limit;
+    return { tracks: tracks.slice(0, input.limit), hasMore, nextOffset: input.offset + input.limit };
   }
 
   @Get('downloader/jobs')
