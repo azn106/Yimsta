@@ -58,25 +58,23 @@ describe('RM2 HTTP & Socket.IO Room Queue Authorisation Integration Suite', () =
         enqueueReplacement: vi.fn(async () => {}),
       },
       resolver: {
-        async resolveQuery(query: string) {
+        async resolveQuery(query: string, limit = 10, offset = 0) {
           if (onResolveHook) {
             const hook = onResolveHook;
             onResolveHook = null;
             await hook();
           }
-          return [
-            {
-              id: 'yt_mock1',
-              title: query,
-              artist: 'Mock Artist',
-              artists: ['Mock Artist'],
-              album: null,
-              duration: 180,
-              source: 'youtube',
-              youtubeUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
-              artworkUrl: null,
-            },
-          ];
+          return Array.from({ length: limit }, (_, index) => ({
+            id: `yt_mock${offset + index + 1}`,
+            title: `${query} ${offset + index + 1}`,
+            artist: 'Mock Artist',
+            artists: ['Mock Artist'],
+            album: null,
+            duration: 180,
+            source: 'youtube' as const,
+            youtubeUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+            artworkUrl: null,
+          }));
         },
       },
     });
@@ -153,6 +151,19 @@ describe('RM2 HTTP & Socket.IO Room Queue Authorisation Integration Suite', () =
       socket.emit('room:join', { sessionId, role }, resolve);
     });
   }
+
+  it('returns bounded downloader search pages with a next offset', async () => {
+    const response = await request(httpServer)
+      .post('/api/downloader/resolve')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ query: 'pagination test', limit: 2, offset: 5 })
+      .expect(201);
+
+    expect(response.body.tracks).toHaveLength(2);
+    expect(response.body.tracks[0].id).toBe('yt_mock6');
+    expect(response.body.hasMore).toBe(true);
+    expect(response.body.nextOffset).toBe(7);
+  });
 
   it('scopes GET /sessions to hosted rooms for non-admins and blocks unjoined non-host users across HTTP & Socket.IO', async () => {
     const createA = await request(httpServer)
