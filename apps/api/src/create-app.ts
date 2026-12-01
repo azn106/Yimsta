@@ -8,6 +8,12 @@ import { NestFactory } from '@nestjs/core';
 import { IoAdapter } from '@nestjs/platform-socket.io';
 import { createAdapter } from '@socket.io/redis-adapter';
 import { OUTBOX_REDIS_CHANNEL } from '@yimsta/contracts';
+
+const AUTH_REVOCATION_REDIS_CHANNEL = 'yimsta:auth-revocations';
+
+type AuthRevocationMessage =
+  | { kind: 'user'; userId: number; tokenJti?: string }
+  | { kind: 'guest'; sessionId: string; controllerId: string };
 import type { ConsistencyVerificationResult, StoredOutboxEvent } from '@yimsta/db';
 import cookieParser from 'cookie-parser';
 import express from 'express';
@@ -394,6 +400,137 @@ export async function createYimstaNestApp(
 
   const gateway = app.get(KaraokeGateway);
 
+  const localUserRevocation = ctx.onUserSessionRevoked;
+  ctx.onUserSessionRevoked = async (event) => {
+    await localUserRevocation?.(event);
+    if (ctx.redis) {
+      await ctx.redis.publish(
+        AUTH_REVOCATION_REDIS_CHANNEL,
+        JSON.stringify({ kind: 'user', ...event } satisfies AuthRevocationMessage),
+      );
+    }
+  };
+
+  const localGuestRevocation = ctx.onGuestControllerRevoked;
+  ctx.onGuestControllerRevoked = async (sessionId, controllerId) => {
+    await localGuestRevocation?.(sessionId, controllerId);
+    if (ctx.redis) {
+      await ctx.redis.publish(
+        AUTH_REVOCATION_REDIS_CHANNEL,
+        JSON.stringify({ kind: 'guest', sessionId, controllerId } satisfies AuthRevocationMessage),
+      );
+    }
+  };
+
+  const handleAuthRevocationMessage = (raw: string) => {
+    try {
+      const event = JSON.parse(raw) as AuthRevocationMessage;
+      if (event.kind === 'user' && Number.isSafeInteger(event.userId) && event.userId > 0) {
+        void gateway.invalidateUserSockets(event).catch((err) => {
+          ctx.logger.warn({ err }, 'Distributed user socket revocation failed');
+          void gateway.invalidateAllSockets();
+        });
+      } else if (
+        event.kind === 'guest' &&
+        typeof event.sessionId === 'string' &&
+        event.sessionId.length > 0 &&
+        typeof event.controllerId === 'string' &&
+        event.controllerId.length > 0
+      ) {
+        void gateway.invalidateGuestControllerSockets(event.sessionId, event.controllerId).catch((err) => {
+          ctx.logger.warn({ err }, 'Distributed guest socket revocation failed');
+          void gateway.invalidateAllSockets();
+        });
+      }
+    } catch (err) {
+      ctx.logger.warn({ err }, 'Ignored malformed distributed auth revocation message');
+    }
+  };
+
+  let authTransportEpoch = 0;
+  let authTransportRestore: Promise<void> | null = null;
+  let authTransportRetryTimer: NodeJS.Timeout | null = null;
+  let authTransportRetryDelayMs = 500;
+
+  const failClosedOnRedisLoss = () => {
+    authTransportEpoch += 1;
+    if (ctx.mode === 'postgres') ctx.authRevocationReady = false;
+    void gateway.invalidateAllSockets(
+      'AUTH_REVALIDATION_REQUIRED',
+      'Realtime authentication transport was interrupted; reconnect to continue',
+    );
+  };
+
+  const restoreAuthRevocationTransport = (): Promise<void> => {
+    if (ctx.mode !== 'postgres') return Promise.resolve();
+    if (authTransportRestore) return authTransportRestore;
+
+    const attemptEpoch = authTransportEpoch;
+    authTransportRestore = (async () => {
+      if (!ctx.redis || !ctx.redisSub || ctx.redis.status !== 'ready' || ctx.redisSub.status !== 'ready') {
+        ctx.authRevocationReady = false;
+        return;
+      }
+      try {
+        await ctx.redis.ping();
+        await ctx.redisSub.subscribe(
+          ...(options.enableBackgroundLoops
+            ? [OUTBOX_REDIS_CHANNEL, AUTH_REVOCATION_REDIS_CHANNEL]
+            : [AUTH_REVOCATION_REDIS_CHANNEL]),
+        );
+        await ctx.redisSub.ping();
+
+        // A close/reconnecting event invalidates this attempt even if both
+        // clients happen to report ready again before the awaited commands end.
+        if (
+          attemptEpoch === authTransportEpoch &&
+          ctx.redis.status === 'ready' &&
+          ctx.redisSub.status === 'ready'
+        ) {
+          ctx.authRevocationReady = true;
+          authTransportRetryDelayMs = 500;
+          if (authTransportRetryTimer) {
+            clearTimeout(authTransportRetryTimer);
+            authTransportRetryTimer = null;
+          }
+        } else {
+          ctx.authRevocationReady = false;
+          // A Redis reconnect can invalidate an otherwise successful restore
+          // attempt. Retry with backoff rather than spinning or losing the ready event.
+          if (
+            ctx.redis?.status === 'ready' &&
+            ctx.redisSub?.status === 'ready' &&
+            !authTransportRetryTimer
+          ) {
+            authTransportRetryTimer = setTimeout(() => {
+              authTransportRetryTimer = null;
+              void restoreAuthRevocationTransport();
+            }, authTransportRetryDelayMs);
+            authTransportRetryDelayMs = Math.min(authTransportRetryDelayMs * 2, 30_000);
+            authTransportRetryTimer.unref?.();
+          }
+        }
+      } catch (err) {
+        ctx.authRevocationReady = false;
+        ctx.logger.warn({ err }, 'Realtime auth revocation transport is not ready');
+        failClosedOnRedisLoss();
+        if (!authTransportRetryTimer) {
+          authTransportRetryTimer = setTimeout(() => {
+            authTransportRetryTimer = null;
+            void restoreAuthRevocationTransport();
+          }, authTransportRetryDelayMs);
+          authTransportRetryDelayMs = Math.min(authTransportRetryDelayMs * 2, 30_000);
+          authTransportRetryTimer.unref?.();
+        }
+      }
+    })().finally(() => {
+      authTransportRestore = null;
+    });
+
+    return authTransportRestore;
+  };
+
+
   let dispatchQueue: Promise<unknown> = Promise.resolve();
 
   const dispatchOutboxOnce = async () => {
@@ -491,6 +628,26 @@ export async function createYimstaNestApp(
     }>;
   };
 
+  if (ctx.redisSub) {
+    ctx.redisSub.on('message', (channel, message) => {
+      if (channel === OUTBOX_REDIS_CHANNEL) {
+        if (options.enableBackgroundLoops) void dispatchOutboxOnce().catch(() => {});
+      } else if (channel === AUTH_REVOCATION_REDIS_CHANNEL) {
+        handleAuthRevocationMessage(message);
+      }
+    });
+    ctx.redisSub.on('close', failClosedOnRedisLoss);
+    ctx.redisSub.on('reconnecting', failClosedOnRedisLoss);
+    ctx.redisSub.on('ready', () => { void restoreAuthRevocationTransport(); });
+    if (ctx.redisSub.status === 'ready') {
+      await restoreAuthRevocationTransport();
+    }
+  }
+  ctx.redis?.on('close', failClosedOnRedisLoss);
+  ctx.redis?.on('reconnecting', failClosedOnRedisLoss);
+  ctx.redis?.on('ready', () => { void restoreAuthRevocationTransport(); });
+  await restoreAuthRevocationTransport();
+
   const sweepStaleSessionsOnce = async (now = new Date()) => {
     const closed = await ctx.sessionCoordinator.sweepStaleSessions(now);
     for (const sessionId of closed) {
@@ -515,14 +672,7 @@ export async function createYimstaNestApp(
       });
     }, ctx.config.hostHeartbeatSweepIntervalMs);
 
-    if (ctx.redisSub) {
-      await ctx.redisSub.subscribe(OUTBOX_REDIS_CHANNEL).catch(() => {});
-      ctx.redisSub.on('message', (channel) => {
-        if (channel === OUTBOX_REDIS_CHANNEL) {
-          void dispatchOutboxOnce().catch(() => {});
-        }
-      });
-    }
+
   }
 
   return {
@@ -534,6 +684,10 @@ export async function createYimstaNestApp(
     async close() {
       if (outboxTimer) clearInterval(outboxTimer);
       if (reaperTimer) clearInterval(reaperTimer);
+      if (authTransportRetryTimer) {
+        clearTimeout(authTransportRetryTimer);
+        authTransportRetryTimer = null;
+      }
       await app.close();
       await ctx.close();
     },

@@ -101,6 +101,18 @@ export class KaraokeGateway implements OnGatewayInit, OnGatewayConnection, OnGat
     client.disconnect(true);
   }
 
+  async invalidateAllSockets(
+    code = 'AUTH_REVALIDATION_REQUIRED',
+    message = 'Authentication state could not be verified; reconnect to continue',
+  ): Promise<void> {
+    for (const client of Array.from(this.connectedSockets.values())) {
+      await this.disconnectSocketWithError(client, code, message);
+    }
+    this.socketIdentity.clear();
+    this.socketRoom.clear();
+    this.connectedSockets.clear();
+  }
+
   async invalidateUserSockets(event: { userId: number; tokenJti?: string }): Promise<void> {
     const entries = Array.from(this.socketIdentity.entries());
     for (const [clientId, identity] of entries) {
@@ -238,6 +250,17 @@ export class KaraokeGateway implements OnGatewayInit, OnGatewayConnection, OnGat
     this.authenticatedServers.add(server);
 
     server.use((client: Socket, next: (err?: Error) => void) => {
+      // Reject before the Socket.IO connect event. handleConnection remains a
+      // second guard, but Nest invokes it after the handshake has connected.
+      if (this.ctx.mode === 'postgres' && !this.ctx.authRevocationReady) {
+        const error = new Error(
+          'Realtime authentication is temporarily unavailable; your login session remains valid. Please reconnect shortly.',
+        ) as Error & { data?: Record<string, unknown> };
+        error.data = { code: 'AUTH_REVOCATION_UNAVAILABLE' };
+        next(error);
+        return;
+      }
+
       void this.authenticateClient(client)
         .then((identity) => {
           const data = (client.data ??= {}) as Record<string, unknown>;
@@ -348,6 +371,14 @@ export class KaraokeGateway implements OnGatewayInit, OnGatewayConnection, OnGat
   }
 
   async handleConnection(client: Socket): Promise<void> {
+    if (this.ctx.mode === 'postgres' && !this.ctx.authRevocationReady) {
+      await this.disconnectSocketWithError(
+        client,
+        'AUTH_REVOCATION_UNAVAILABLE',
+        'Realtime authentication is temporarily unavailable; your login session remains valid. Please reconnect shortly.',
+      );
+      return;
+    }
     const preAuthenticated = (client.data as { yimstaIdentity?: SocketIdentity } | undefined)
       ?.yimstaIdentity;
     if (preAuthenticated) {

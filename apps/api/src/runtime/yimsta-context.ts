@@ -115,6 +115,8 @@ export interface YimstaContext {
   memoryStore: InMemoryYimstaStore | null;
   redis: Redis | null;
   redisSub: Redis | null;
+  /** True only when distributed auth revocation is safe for realtime clients. */
+  authRevocationReady: boolean;
   downloadQueue: Queue | null;
   coordination: ResilientRoomCoordinator;
   outboxStore: OutboxStorePort;
@@ -357,23 +359,29 @@ export async function createYimstaContext(
     memoryStore = options.memoryStore ?? (memoryStore ?? new InMemoryYimstaStore());
   } else {
     if (!options.redisUnavailable) {
-      try {
-        redis = new Redis(config.redisUrl, {
-          maxRetriesPerRequest: null,
-          lazyConnect: true,
-        });
-        await redis.connect();
-        redisSub = redis.duplicate();
-        await redisSub.connect();
-        downloadQueue = new Queue('yimsta-download', { connection: redis });
-        scanQueue = new Queue('yimsta-library-scan', { connection: redis });
-      } catch (err) {
-        logger.warn({ err }, 'Redis initial connection failed — operating with PG fail-closed coordination');
-        redis?.disconnect();
-        redisSub?.disconnect();
-        redis = null;
-        redisSub = null;
+      redis = new Redis(config.redisUrl, {
+        maxRetriesPerRequest: null,
+        lazyConnect: true,
+      });
+      redisSub = redis.duplicate();
+
+      // Keep both clients alive when Redis is temporarily unavailable. ioredis
+      // continues its configured reconnect cycle; create-app gates realtime
+      // authentication until both clients are ready and the revocation channel
+      // subscription has been confirmed.
+      const initialConnections = await Promise.allSettled([
+        redis.connect(),
+        redisSub.connect(),
+      ]);
+      if (initialConnections.some((result) => result.status === 'rejected')) {
+        logger.warn(
+          { initialConnections },
+          'Redis initial connection unavailable — keeping clients alive for automatic recovery',
+        );
       }
+
+      downloadQueue = new Queue('yimsta-download', { connection: redis });
+      scanQueue = new Queue('yimsta-library-scan', { connection: redis });
     }
   }
 
@@ -542,6 +550,7 @@ export async function createYimstaContext(
     memoryStore,
     redis,
     redisSub,
+    authRevocationReady: activeMode === 'memory',
     downloadQueue,
     coordination,
     outboxStore,

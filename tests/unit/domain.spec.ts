@@ -98,6 +98,52 @@ describe('Architecture V1.0 Unit Invariants', () => {
     await expect(auth.deleteUser(users[0].id)).rejects.toThrow(DomainAuthError);
   });
 
+  it('rejects unsupported JWT headers and malformed guest claim relationships', async () => {
+    const store = new InMemoryYimstaStore();
+    const auth = new AuthService(new InMemoryUserRepository(store), {
+      jwtSecret: 'test-user-secret-32-characters-long',
+      guestJwtSecret: 'test-guest-secret-32-characters-long',
+    });
+    const issued = auth.issueGuestToken({
+      sessionId: 'sess-1',
+      controllerId: 'ctrl-1',
+      displayName: 'Alex',
+      clientType: 'singer',
+    });
+    const parts = issued.token.split('.');
+    const invalidHeader = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+    expect(() => auth.verifyGuestToken([invalidHeader, parts[1], parts[2]].join('.'))
+    ).toThrow('Unsupported JWT header');
+
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    payload.sub = 'guest:another-controller';
+    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    const crypto = await import('node:crypto');
+    const signingInput = `${parts[0]}.${body}`;
+    const signature = crypto.createHmac('sha256', 'test-guest-secret-32-characters-long')
+      .update(signingInput).digest('base64url');
+    expect(() => auth.verifyGuestToken(`${signingInput}.${signature}`))
+      .toThrow('Malformed guest JWT claims');
+  });
+
+  it('does not swallow persistent logout revocation failures', async () => {
+    const store = new InMemoryYimstaStore();
+    const usersRepo = new InMemoryUserRepository(store);
+    const auth = new AuthService(usersRepo, {
+      jwtSecret: 'test-user-secret-32-characters-long',
+      guestJwtSecret: 'test-guest-secret-32-characters-long',
+    });
+    const user = await usersRepo.createUser({
+      username: 'logout-user',
+      passwordHash: 'hash',
+      role: 'user',
+    });
+    const issued = await auth.issueAndPersistUserSession(user);
+    vi.spyOn(usersRepo, 'revokeUserSessionByJti').mockRejectedValueOnce(new Error('database unavailable'));
+    await expect(auth.logout(issued.token)).rejects.toThrow('database unavailable');
+    expect(await auth.logout('not-a-valid-token')).toEqual({ revoked: false });
+  });
+
   it('signs guestJwt with dedicated guest secret distinct from user secret', async () => {
     const store = new InMemoryYimstaStore();
     const auth = new AuthService(new InMemoryUserRepository(store), {

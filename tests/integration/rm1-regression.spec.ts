@@ -68,11 +68,11 @@ describePostgres('RM1 PostgreSQL Final Authentication & Guest Identity Regressio
     handle = await createYimstaNestApp({
       mode: 'postgres',
       mediaLibraryRoot: tmpRoot,
-      redisUnavailable: true,
       envOverride: {
         ...process.env,
         NODE_ENV: 'test',
         DATABASE_URL: databaseUrl,
+        REDIS_URL: process.env.TEST_REDIS_URL ?? 'redis://127.0.0.1:6379',
         PREVIEW_DATABASE_URL: scopedUrl.toString(),
         DATA_DIR: dataDir,
         PREVIEW_DATA_DIR: previewDataDir,
