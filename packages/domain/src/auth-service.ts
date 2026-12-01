@@ -51,6 +51,22 @@ export function verifyHs256Jwt<T>(
     throw new DomainAuthError(401, 'INVALID_TOKEN', 'Malformed JWT');
   }
   const [header, body, sig] = parts;
+  let parsedHeader: unknown;
+  try {
+    parsedHeader = JSON.parse(base64UrlDecode(header));
+  } catch {
+    throw new DomainAuthError(401, 'INVALID_TOKEN_HEADER', 'Corrupt JWT header');
+  }
+  if (
+    !parsedHeader ||
+    typeof parsedHeader !== 'object' ||
+    Array.isArray(parsedHeader) ||
+    (parsedHeader as Record<string, unknown>).alg !== 'HS256' ||
+    (parsedHeader as Record<string, unknown>).typ !== 'JWT'
+  ) {
+    throw new DomainAuthError(401, 'INVALID_TOKEN_HEADER', 'Unsupported JWT header');
+  }
+
   const signingInput = `${header}.${body}`;
   const expectedSig = base64UrlEncode(
     crypto.createHmac('sha256', secret).update(signingInput).digest(),
@@ -62,15 +78,19 @@ export function verifyHs256Jwt<T>(
     throw new DomainAuthError(401, 'INVALID_SIGNATURE', 'JWT signature verification failed');
   }
 
-  let parsed: any;
+  let parsed: unknown;
   try {
     parsed = JSON.parse(base64UrlDecode(body));
   } catch {
     throw new DomainAuthError(401, 'INVALID_PAYLOAD', 'Corrupt JWT payload');
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new DomainAuthError(401, 'INVALID_PAYLOAD', 'JWT payload must be an object');
+  }
 
+  const payload = parsed as Record<string, unknown>;
   const nowSec = Math.floor(Date.now() / 1000);
-  if (!options?.ignoreExpiration && (typeof parsed.exp !== 'number' || parsed.exp <= nowSec)) {
+  if (!options?.ignoreExpiration && (typeof payload.exp !== 'number' || payload.exp <= nowSec)) {
     throw new DomainAuthError(401, 'TOKEN_EXPIRED', 'JWT has expired');
   }
   return parsed as T;
@@ -292,7 +312,13 @@ export class AuthService {
     if (
       claims.type !== 'user' ||
       typeof claims.sub !== 'number' ||
+      !Number.isSafeInteger(claims.sub) ||
       claims.sub <= 0 ||
+      typeof claims.username !== 'string' ||
+      !claims.username.trim() ||
+      !['admin', 'user'].includes(claims.role) ||
+      typeof claims.iat !== 'number' ||
+      !Number.isFinite(claims.iat) ||
       typeof claims.jti !== 'string' ||
       claims.jti.length < 8
     ) {
@@ -348,23 +374,26 @@ export class AuthService {
 
   async logout(token?: string | null): Promise<{ revoked: boolean }> {
     if (!token) return { revoked: false };
+    let claims: UserJwtClaims;
     try {
-      const claims = verifyHs256Jwt<UserJwtClaims>(token, this.jwtSecret, { ignoreExpiration: true });
+      claims = verifyHs256Jwt<UserJwtClaims>(token, this.jwtSecret, { ignoreExpiration: true });
       if (
         claims.type !== 'user' ||
         typeof claims.sub !== 'number' ||
+        !Number.isSafeInteger(claims.sub) ||
         claims.sub <= 0 ||
         typeof claims.jti !== 'string' ||
         claims.jti.length < 8
       ) {
         return { revoked: false };
       }
-      const revoked = await this.usersRepo.revokeUserSessionByJti(claims.jti);
-      await this.onUserSessionRevoked?.({ userId: claims.sub, tokenJti: claims.jti });
-      return { revoked };
-    } catch {
-      return { revoked: false };
+    } catch (error) {
+      if (error instanceof DomainAuthError) return { revoked: false };
+      throw error;
     }
+    const revoked = await this.usersRepo.revokeUserSessionByJti(claims.jti);
+    await this.onUserSessionRevoked?.({ userId: claims.sub, tokenJti: claims.jti });
+    return { revoked };
   }
 
   issueGuestToken(params: {
@@ -400,8 +429,16 @@ export class AuthService {
     const claims = verifyHs256Jwt<GuestJwtClaims>(token, this.guestJwtSecret);
     if (
       claims.role !== 'guest' ||
-      !claims.sessionId ||
-      !claims.controllerId ||
+      typeof claims.sessionId !== 'string' ||
+      !claims.sessionId.trim() ||
+      typeof claims.controllerId !== 'string' ||
+      !claims.controllerId.trim() ||
+      claims.sub !== `guest:${claims.controllerId}` ||
+      typeof claims.displayName !== 'string' ||
+      !claims.displayName.trim() ||
+      !['singer', 'display'].includes(claims.clientType) ||
+      typeof claims.iat !== 'number' ||
+      !Number.isFinite(claims.iat) ||
       typeof claims.jti !== 'string' ||
       claims.jti.length < 8
     ) {

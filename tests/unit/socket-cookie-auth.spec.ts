@@ -130,6 +130,73 @@ describe('KaraokeGateway HttpOnly cookie authentication', () => {
     expect(rejectedErr).toBeInstanceOf(Error);
   });
 
+  it('rejects PostgreSQL Socket.IO handshakes before connect while revocation transport is unavailable', async () => {
+    const authService = {
+      authenticateUserToken: vi.fn(),
+      verifyUserToken: vi.fn(),
+      verifyGuestToken: vi.fn(),
+    };
+    const ctx = {
+      mode: 'postgres',
+      authRevocationReady: false,
+      authService,
+      usersRepo: { findById: vi.fn() },
+      onSessionStateChanged: null,
+    };
+    const gateway = new KaraokeGateway(ctx as any);
+
+    let middleware: ((socket: any, next: (err?: Error) => void) => void) | undefined;
+    gateway.afterInit({
+      use: vi.fn((fn) => { middleware = fn; }),
+    } as any);
+    const client = {
+      id: 'redis-unavailable-handshake',
+      data: {},
+      handshake: { auth: { token: 'valid-session-token' }, headers: {} },
+    };
+
+    const error = await new Promise<Error | undefined>((resolve) => {
+      middleware!(client, (err) => resolve(err));
+    });
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error & { data?: Record<string, unknown> }).data)
+      .toEqual({ code: 'AUTH_REVOCATION_UNAVAILABLE' });
+    expect(authService.authenticateUserToken).not.toHaveBeenCalled();
+  });
+
+  it('disconnects every authenticated socket when Redis authentication transport is lost', async () => {
+    const user = { id: 7, username: 'cookie-user', role: 'admin' };
+    const authService = {
+      verifyUserToken: vi.fn().mockReturnValue({
+        sub: user.id, username: user.username, role: user.role, jti: 'user-jti-1',
+      }),
+      verifyGuestToken: vi.fn(),
+    };
+    const ctx = {
+      authService,
+      usersRepo: { findById: vi.fn().mockResolvedValue(user) },
+      onSessionStateChanged: null,
+    };
+    const gateway = new KaraokeGateway(ctx as any);
+    const first = {
+      id: 'redis-loss-1',
+      handshake: { auth: { token: 'token-1' }, headers: {} },
+      emit: vi.fn(), disconnect: vi.fn(),
+    };
+    const second = {
+      id: 'redis-loss-2',
+      handshake: { auth: { token: 'token-2' }, headers: {} },
+      emit: vi.fn(), disconnect: vi.fn(),
+    };
+    await gateway.handleConnection(first as any);
+    await gateway.handleConnection(second as any);
+    await gateway.invalidateAllSockets();
+    expect(first.emit).toHaveBeenCalledWith('room:error', expect.objectContaining({ code: 'AUTH_REVALIDATION_REQUIRED' }));
+    expect(second.emit).toHaveBeenCalledWith('room:error', expect.objectContaining({ code: 'AUTH_REVALIDATION_REQUIRED' }));
+    expect(first.disconnect).toHaveBeenCalledWith(true);
+    expect(second.disconnect).toHaveBeenCalledWith(true);
+  });
+
   it('disconnects only superseded guest sockets when controller remains active with a new tokenJti', async () => {
     const authService = {
       verifyUserToken: vi.fn(),

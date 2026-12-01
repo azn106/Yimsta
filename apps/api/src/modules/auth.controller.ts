@@ -184,7 +184,14 @@ export class AuthController {
   async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const token = extractUserToken(req, 'yimsta_token');
     if (token) {
-      await this.ctx.authService.logout(token);
+      try {
+        await this.ctx.authService.logout(token);
+      } catch {
+        throw new HttpException(
+          { error: 'Logout could not be completed because session revocation is unavailable', code: 'LOGOUT_REVOCATION_UNAVAILABLE' },
+          HttpStatus.SERVICE_UNAVAILABLE,
+        );
+      }
     }
     clearAuthCookie(res, req, this.ctx);
     return { ok: true };
