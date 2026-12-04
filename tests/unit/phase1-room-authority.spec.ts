@@ -546,6 +546,15 @@ describe('Phase 1 — Room Authority, Redis Leases, Fencing & Transactional Muta
       const staleFence = 1;
       const queuedItemId = afterSong2.queue[1].id;
 
+      // Future tokens are invalid too: clients must present the exact current token.
+      await expect(
+        f.svc.enqueueSong({
+          sessionId: f.sessionId,
+          input: { songId: f.song2.id, fenceToken: currentFence + 1000 },
+          actor: hostActor,
+        }),
+      ).rejects.toMatchObject({ statusCode: 409, code: 'STALE_FENCE_TOKEN' });
+
       // Every room/queue mutation rejects stale fenceToken with 409 STALE_FENCE_TOKEN
       await expect(
         f.svc.enqueueSong({
@@ -610,6 +619,23 @@ describe('Phase 1 — Room Authority, Redis Leases, Fencing & Transactional Muta
           lrcOffsetMs: 0,
           elrcOffsetMs: 0,
           fenceToken: staleFence,
+          sentAtMs: Date.now(),
+        }),
+      ).rejects.toMatchObject({ statusCode: 409, code: 'STALE_FENCE_TOKEN' });
+
+      await expect(
+        f.svc.recordPlaybackSyncPulse({
+          sessionId: f.sessionId,
+          queueItemId: afterSong2.playback.queueItemId,
+          songId: f.song1.id,
+          playing: true,
+          positionSeconds: 10,
+          durationSeconds: 201,
+          variant: 'instrumental',
+          lyricsFormat: 'elrc',
+          lrcOffsetMs: 0,
+          elrcOffsetMs: 0,
+          fenceToken: currentFence + 1000,
           sentAtMs: Date.now(),
         }),
       ).rejects.toMatchObject({ statusCode: 409, code: 'STALE_FENCE_TOKEN' });
@@ -844,4 +870,58 @@ describe('Phase 1 — Room Authority, Redis Leases, Fencing & Transactional Muta
       );
     });
   });
+  describe('5. Fenced transactional outbox queue projections', () => {
+    it('fences ready projections and rolls back the queue projection, promotion, and fence together', async () => {
+      const f = await createRoomFixture();
+      const downloadJobId = 'dl-phase1-ready-projection';
+      await f.svc.enqueueDownloadPlaceholder({
+        sessionId: f.sessionId,
+        input: { title: 'Pending Track', artist: 'SZA' },
+        downloadJobId,
+        actor: {
+          kind: 'user',
+          userId: f.host.id,
+          userRole: f.host.role,
+          username: f.host.username,
+        },
+      });
+
+      const before = await f.svc.getSessionState(f.sessionId);
+      const event = {
+        eventType: 'media.track.ready',
+        payload: { downloadJobId, trackJobId: 'track-phase1-ready', songId: f.song1.id },
+      } as any;
+
+      vi.spyOn(f.sessionRepo, 'updateRoomState').mockRejectedValueOnce(
+        new Error('Simulated outbox projection transaction failure'),
+      );
+      await expect(f.svc.handleOutboxEvent(event)).rejects.toThrow(
+        'Simulated outbox projection transaction failure',
+      );
+
+      const rolledBack = await f.svc.getSessionState(f.sessionId);
+      expect(rolledBack.session.fenceToken).toBe(before.session.fenceToken);
+      expect(rolledBack.queue).toHaveLength(1);
+      expect(rolledBack.queue[0]).toMatchObject({
+        downloadJobId,
+        songId: null,
+        downloadStatus: 'queued',
+        status: 'queued',
+      });
+      expect(rolledBack.playback.songId).toBeNull();
+
+      const affected = await f.svc.handleOutboxEvent(event);
+      const committed = await f.svc.getSessionState(f.sessionId);
+      expect(affected).toEqual([f.sessionId]);
+      expect(committed.session.fenceToken).toBeGreaterThan(before.session.fenceToken);
+      expect(committed.queue[0]).toMatchObject({
+        downloadJobId,
+        songId: f.song1.id,
+        downloadStatus: 'ready',
+        status: 'playing',
+      });
+      expect(committed.playback.songId).toBe(f.song1.id);
+    });
+  });
+
 });

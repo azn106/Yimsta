@@ -1260,25 +1260,48 @@ export class PgSessionRepository implements SessionRepositoryPort {
     };
   }
 
+  async listQueueSessionIdsByDownloadJob(downloadJobId: string): Promise<string[]> {
+    const res = await this.db.query(
+      'SELECT DISTINCT session_id FROM queue_items WHERE download_job_id = $1 AND status IN (\'queued\', \'playing\') ORDER BY session_id ASC',
+      [downloadJobId],
+    );
+    return res.rows.map((row) => String(row.session_id));
+  }
+
   async updateQueueItemsByDownloadJob(
     downloadJobId: string,
     patch: Partial<QueueItemRecord>,
+    options?: { sessionId?: string; expectedFenceToken?: number },
   ): Promise<QueueItemRecord[]> {
     const sets: string[] = [];
     const vals: unknown[] = [downloadJobId];
     if (patch.downloadStatus !== undefined) {
       vals.push(patch.downloadStatus);
-      sets.push(`download_status = $${vals.length}`);
+      sets.push('download_status = $' + vals.length);
     }
     if (patch.songId !== undefined) {
       vals.push(patch.songId);
-      sets.push(`song_id = $${vals.length}`);
+      sets.push('song_id = $' + vals.length);
     }
     if (!sets.length) return [];
-    const res = await this.db.query(
-      `UPDATE queue_items SET ${sets.join(', ')}, updated_at = NOW() WHERE download_job_id = $1 RETURNING *`,
-      vals,
-    );
+
+    const where = ['download_job_id = $1', "status IN ('queued', 'playing')"];
+    if (options?.sessionId !== undefined) {
+      vals.push(options.sessionId);
+      where.push('session_id = $' + vals.length);
+    }
+    if (options?.expectedFenceToken !== undefined) {
+      vals.push(options.expectedFenceToken);
+      where.push(
+        'EXISTS (SELECT 1 FROM sessions s WHERE s.id = queue_items.session_id AND s.status = \'active\' AND s.fence_token = $' + vals.length + ')',
+      );
+    }
+
+    const sql = 'UPDATE queue_items SET ' + sets.join(', ') + ', updated_at = NOW() WHERE ' + where.join(' AND ') + ' RETURNING *';
+    const res = await this.db.query(sql, vals);
+    if (res.rows.length === 0 && options?.sessionId && options.expectedFenceToken !== undefined) {
+      await this.throwIfStaleSessionFence(options.sessionId, options.expectedFenceToken);
+    }
     return res.rows.map((r) => this.mapQueueItem(r));
   }
 

@@ -128,9 +128,11 @@ export interface SessionRepositoryPort {
     options?: { expectedFenceToken?: number },
   ): Promise<void>;
   findSongSummary(songId: number): Promise<{ song: SongRecord; artistName: string } | null>;
+  listQueueSessionIdsByDownloadJob(downloadJobId: string): Promise<string[]>;
   updateQueueItemsByDownloadJob(
     downloadJobId: string,
     patch: Partial<QueueItemRecord>,
+    options?: { sessionId?: string; expectedFenceToken?: number },
   ): Promise<QueueItemRecord[]>;
 }
 
@@ -172,7 +174,7 @@ export class SessionCoordinatorService {
     previousFenceToken: number,
     message = 'Mutation rejected due to stale fenceToken',
   ): void {
-    if (suppliedFenceToken !== undefined && suppliedFenceToken < previousFenceToken) {
+    if (suppliedFenceToken !== undefined && suppliedFenceToken !== previousFenceToken) {
       throw new SessionDomainError(409, 'STALE_FENCE_TOKEN', message);
     }
   }
@@ -532,7 +534,7 @@ export class SessionCoordinatorService {
       if (!session || session.status !== 'active') {
         throw new SessionDomainError(404, 'SESSION_NOT_ACTIVE', 'Session is not active');
       }
-      if (pulse.fenceToken < session.fenceToken) {
+      if (pulse.fenceToken !== session.fenceToken) {
         throw new SessionDomainError(
           409,
           'STALE_FENCE_TOKEN',
@@ -1308,7 +1310,9 @@ export class SessionCoordinatorService {
    * Workers NEVER directly mutate queue_items or sessions.
    */
   async handleOutboxEvent(event: StoredOutboxEvent): Promise<string[]> {
-    const affectedSessions = new Set<string>();
+    let downloadJobId: string | null = null;
+    let patch: Partial<QueueItemRecord> | null = null;
+    let promoteReady = false;
 
     if (
       event.eventType === 'download.track.queued' ||
@@ -1316,53 +1320,72 @@ export class SessionCoordinatorService {
       event.eventType === 'download.track.processing'
     ) {
       const payload = event.payload as unknown as DownloadTrackProcessingPayload;
-      const status =
-        event.eventType === 'download.track.queued'
-          ? 'queued'
-          : event.eventType === 'download.track.downloading'
-            ? 'downloading'
-            : payload.status ?? 'processing';
-
-      const updated = await this.repo.updateQueueItemsByDownloadJob(payload.downloadJobId, {
-        downloadStatus: status,
-      });
-      for (const item of updated) {
-        affectedSessions.add(item.sessionId);
-      }
+      downloadJobId = payload.downloadJobId;
+      patch = {
+        downloadStatus:
+          event.eventType === 'download.track.queued'
+            ? 'queued'
+            : event.eventType === 'download.track.downloading'
+              ? 'downloading'
+              : payload.status ?? 'processing',
+      };
     } else if (event.eventType === 'media.track.ready') {
       const payload = event.payload as unknown as MediaTrackReadyPayload;
-      const updated = await this.repo.updateQueueItemsByDownloadJob(payload.downloadJobId, {
-        songId: payload.songId,
-        downloadStatus: 'ready',
-      });
-
-      for (const item of updated) {
-        affectedSessions.add(item.sessionId);
-      }
-
-      for (const sessionId of affectedSessions) {
-        await this.coordinator.withRoomCoordination(sessionId, async (ctx) => {
-          const postCommit = await this.repo.withTransaction(async () => {
-            const queue = await this.repo.listQueue(sessionId);
-            const hasPlaying = queue.some((q) => q.status === 'playing' && q.songId !== null);
-            if (!hasPlaying) {
-              await ctx.assertLeaseValid?.({ verifyRemote: true });
-              await this.repo.advanceSessionFenceToken(sessionId, ctx.fenceToken);
-              return this.promoteNextReadyInRoom(sessionId, ctx.fenceToken);
-            }
-            return null;
-          });
-          postCommit?.();
-        });
-      }
+      downloadJobId = payload.downloadJobId;
+      patch = { songId: payload.songId, downloadStatus: 'ready' };
+      promoteReady = true;
     } else if (event.eventType === 'download.track.failed') {
       const payload = event.payload as unknown as DownloadTrackFailedPayload;
-      const updated = await this.repo.updateQueueItemsByDownloadJob(payload.downloadJobId, {
-        downloadStatus: 'failed',
+      downloadJobId = payload.downloadJobId;
+      patch = { downloadStatus: 'failed' };
+    }
+
+    if (!downloadJobId || !patch) return [];
+
+    const affectedSessions = new Set<string>();
+    const sessionIds = await this.repo.listQueueSessionIdsByDownloadJob(downloadJobId);
+
+    for (const sessionId of sessionIds) {
+      const coordinated = await this.coordinator.withRoomCoordination(sessionId, async (ctx) => {
+        const projection = await this.repo.withTransaction(async () => {
+          const session = await this.repo.findSessionById(sessionId, { forUpdate: true });
+          if (!session || session.status !== 'active') {
+            return { updated: false, postCommit: null as (() => void) | null };
+          }
+
+          // Ignore late worker events for queue items that have already been removed.
+          const currentQueue = await this.repo.listQueue(sessionId);
+          if (!currentQueue.some((item) => item.downloadJobId === downloadJobId)) {
+            return { updated: false, postCommit: null as (() => void) | null };
+          }
+
+          await ctx.assertLeaseValid?.({ verifyRemote: true });
+          await this.repo.advanceSessionFenceToken(sessionId, ctx.fenceToken);
+          const updated = await this.repo.updateQueueItemsByDownloadJob(downloadJobId, patch, {
+            sessionId,
+            expectedFenceToken: ctx.fenceToken,
+          });
+          if (updated.length === 0) {
+            return { updated: false, postCommit: null as (() => void) | null };
+          }
+
+          let postCommit: (() => void) | null = null;
+          if (promoteReady) {
+            const queue = await this.repo.listQueue(sessionId);
+            const hasPlaying = queue.some((item) => item.status === 'playing' && item.songId !== null);
+            if (!hasPlaying) {
+              postCommit = await this.promoteNextReadyInRoom(sessionId, ctx.fenceToken);
+            }
+          }
+
+          return { updated: true, postCommit };
+        });
+
+        projection.postCommit?.();
+        return projection.updated;
       });
-      for (const item of updated) {
-        affectedSessions.add(item.sessionId);
-      }
+
+      if (coordinated.result) affectedSessions.add(sessionId);
     }
 
     return Array.from(affectedSessions);
