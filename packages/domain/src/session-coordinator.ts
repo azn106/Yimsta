@@ -172,8 +172,13 @@ export class SessionCoordinatorService {
     previousFenceToken: number,
     message = 'Mutation rejected due to stale fenceToken',
   ): void {
-    if (suppliedFenceToken !== undefined && suppliedFenceToken < previousFenceToken) {
-      throw new SessionDomainError(409, 'STALE_FENCE_TOKEN', message);
+    if (suppliedFenceToken !== undefined && suppliedFenceToken !== previousFenceToken) {
+      const isStale = suppliedFenceToken < previousFenceToken;
+      throw new SessionDomainError(
+        409,
+        isStale ? 'STALE_FENCE_TOKEN' : 'FUTURE_FENCE_TOKEN',
+        message,
+      );
     }
   }
 
@@ -532,31 +537,22 @@ export class SessionCoordinatorService {
       if (!session || session.status !== 'active') {
         throw new SessionDomainError(404, 'SESSION_NOT_ACTIVE', 'Session is not active');
       }
-      if (pulse.fenceToken < session.fenceToken) {
+      if (pulse.fenceToken !== session.fenceToken) {
+        const isStale = pulse.fenceToken < session.fenceToken;
         throw new SessionDomainError(
           409,
-          'STALE_FENCE_TOKEN',
-          'Playback sync pulse rejected due to stale fenceToken',
+          isStale ? 'STALE_FENCE_TOKEN' : 'FUTURE_FENCE_TOKEN',
+          isStale
+            ? 'Playback sync pulse rejected due to stale fenceToken'
+            : 'Playback sync pulse rejected due to a future fenceToken',
         );
       }
       const roomState = await this.repo.getRoomState(pulse.sessionId);
-      const currentPlaybackEpoch = Math.max(
-        this.playbackEpochs.get(pulse.sessionId) ?? 0,
-        roomState?.playbackEpoch ?? 0,
-      );
-      if (pulse.playbackEpoch !== undefined && pulse.playbackEpoch < currentPlaybackEpoch) {
-        throw new SessionDomainError(
-          409,
-          'STALE_PLAYBACK_EPOCH',
-          'Playback sync pulse rejected due to stale playbackEpoch',
-        );
-      }
-
-      const prev = this.playbackSyncCache.get(pulse.sessionId);
+      const cached = this.playbackSyncCache.get(pulse.sessionId);
       if (
         pulse.playbackEpoch === undefined &&
         pulse.playing &&
-        (this.explicitlyPaused.has(pulse.sessionId) || (prev && !prev.lastPersistedPlaying))
+        (this.explicitlyPaused.has(pulse.sessionId) || (cached && !cached.lastPersistedPlaying))
       ) {
         throw new SessionDomainError(
           409,
@@ -564,6 +560,44 @@ export class SessionCoordinatorService {
           'Un-epoched playing pulse rejected while session is paused',
         );
       }
+      const currentPlaybackEpoch = Math.max(
+        this.playbackEpochs.get(pulse.sessionId) ?? 0,
+        roomState?.playbackEpoch ?? 0,
+      );
+      const suppliedPlaybackEpoch = pulse.playbackEpoch ?? 0;
+      if (suppliedPlaybackEpoch !== currentPlaybackEpoch) {
+        const isStale = suppliedPlaybackEpoch < currentPlaybackEpoch;
+        throw new SessionDomainError(
+          409,
+          isStale ? 'STALE_PLAYBACK_EPOCH' : 'FUTURE_PLAYBACK_EPOCH',
+          isStale
+            ? 'Playback sync pulse rejected due to stale playbackEpoch'
+            : 'Playback sync pulse rejected due to a future playbackEpoch',
+        );
+      }
+      const currentSeekEpoch = Math.max(
+        this.seekEpochs.get(pulse.sessionId) ?? 0,
+        roomState?.seekEpoch ?? 0,
+      );
+      const suppliedSeekEpoch = pulse.seekEpoch ?? 0;
+      if (suppliedSeekEpoch !== currentSeekEpoch) {
+        const isStale = suppliedSeekEpoch < currentSeekEpoch;
+        throw new SessionDomainError(
+          409,
+          isStale ? 'STALE_SEEK_EPOCH' : 'FUTURE_SEEK_EPOCH',
+          isStale
+            ? 'Playback sync pulse rejected due to stale seekEpoch'
+            : 'Playback sync pulse rejected due to a future seekEpoch',
+        );
+      }
+
+      const prev =
+        cached &&
+        cached.pulse.fenceToken === session.fenceToken &&
+        (cached.pulse.playbackEpoch ?? 0) === currentPlaybackEpoch &&
+        (cached.pulse.seekEpoch ?? 0) === currentSeekEpoch
+          ? cached
+          : undefined;
 
       const stateChanged =
         !prev ||
@@ -643,10 +677,19 @@ export class SessionCoordinatorService {
     const currentItem = queue.find((q) => q.status === 'playing' && q.songId !== null) ?? null;
     const activeSongId = currentItem?.songId ?? state?.currentSongId ?? null;
     const cachedSync = this.playbackSyncCache.get(sessionId);
+    const currentSeekEpoch = Math.max(this.seekEpochs.get(sessionId) ?? 0, state?.seekEpoch ?? 0);
+    const currentPlaybackEpoch = Math.max(
+      this.playbackEpochs.get(sessionId) ?? 0,
+      state?.playbackEpoch ?? 0,
+    );
+    const activeQueueItemId = currentItem?.id ?? state?.currentQueueItemId ?? null;
     const useCachedPos =
       cachedSync &&
       cachedSync.pulse.songId === activeSongId &&
-      cachedSync.pulse.fenceToken >= session.fenceToken;
+      cachedSync.pulse.queueItemId === activeQueueItemId &&
+      cachedSync.pulse.fenceToken === session.fenceToken &&
+      (cachedSync.pulse.seekEpoch ?? 0) === currentSeekEpoch &&
+      (cachedSync.pulse.playbackEpoch ?? 0) === currentPlaybackEpoch;
     const dbPositionSeconds =
       state?.positionMs && state.positionMs > 0
         ? state.positionMs / 1000
@@ -665,8 +708,8 @@ export class SessionCoordinatorService {
       elrcOffsetMs: state?.elrcOffsetMs ?? 0,
       fenceToken: session.fenceToken,
       sentAtMs: Date.now(),
-      seekEpoch: Math.max(this.seekEpochs.get(sessionId) ?? 0, state?.seekEpoch ?? 0),
-      playbackEpoch: Math.max(this.playbackEpochs.get(sessionId) ?? 0, state?.playbackEpoch ?? 0),
+      seekEpoch: currentSeekEpoch,
+      playbackEpoch: currentPlaybackEpoch,
     };
 
     return {

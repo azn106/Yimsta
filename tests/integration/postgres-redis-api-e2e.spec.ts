@@ -223,7 +223,11 @@ describeLiveStack('Live PostgreSQL + Redis API and Socket.IO end-to-end verifica
     stageSocket = await connectSocket(firstUrl, { token: adminToken });
     remoteSocket = await connectSocket(secondUrl, { token: adminToken });
 
-    const stageAck = await emitAck<{ ok: boolean; fenceToken: number }>(
+    const stageAck = await emitAck<{
+      ok: boolean;
+      fenceToken: number;
+      state: { playback: { seekEpoch?: number; playbackEpoch?: number } };
+    }>(
       stageSocket,
       'room:join',
       { sessionId, role: 'stage' },
@@ -256,6 +260,8 @@ describeLiveStack('Live PostgreSQL + Redis API and Socket.IO end-to-end verifica
       lrcOffsetMs: 0,
       elrcOffsetMs: 0,
       fenceToken: stageAck.fenceToken,
+      seekEpoch: stageAck.state.playback.seekEpoch,
+      playbackEpoch: stageAck.state.playback.playbackEpoch,
       sentAtMs: Date.now(),
     });
     expect(syncAck.ok).toBe(true);

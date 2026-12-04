@@ -129,19 +129,13 @@ export function shouldAcceptPlaybackSyncPulse<
   if (!pulse) return false;
   if (!sessionState) return true;
   if (pulse.sessionId !== sessionState.session.id) return false;
-  if (pulse.fenceToken < sessionState.session.fenceToken) return false;
-  if (
-    sessionState.playback.playbackEpoch !== undefined &&
-    pulse.playbackEpoch !== undefined &&
-    pulse.playbackEpoch < sessionState.playback.playbackEpoch
-  ) {
+  if (pulse.fenceToken !== sessionState.session.fenceToken) return false;
+  // Missing epochs are legacy epoch 0 only. Once the room advances, an epochless
+  // pulse must not be allowed to bypass the current playback/seek authority.
+  if ((pulse.playbackEpoch ?? 0) !== (sessionState.playback.playbackEpoch ?? 0)) {
     return false;
   }
-  if (
-    sessionState.playback.seekEpoch !== undefined &&
-    pulse.seekEpoch !== undefined &&
-    pulse.seekEpoch < sessionState.playback.seekEpoch
-  ) {
+  if ((pulse.seekEpoch ?? 0) !== (sessionState.playback.seekEpoch ?? 0)) {
     return false;
   }
   // If room state is paused and an epochless/older unpaused pulse arrives, never un-pause displays.

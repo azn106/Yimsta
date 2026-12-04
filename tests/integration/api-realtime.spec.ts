@@ -344,6 +344,8 @@ describe('Yimsta API & Socket.IO V1.0 Integration Suite', () => {
           lrcOffsetMs: 0,
           elrcOffsetMs: 0,
           fenceToken: stageAck.fenceToken,
+          seekEpoch: stageAck.state.playback.seekEpoch,
+          playbackEpoch: stageAck.state.playback.playbackEpoch,
           sentAtMs: Date.now(),
         },
         res,
